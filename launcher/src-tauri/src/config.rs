@@ -68,6 +68,8 @@ pub struct LaunchOptions {
     pub neural_denoiser: bool,
     pub vrs_mode: String,
     pub offload_cold_l0: bool,
+    pub frame_pacing: String,
+    pub frame_pacing_offset_ms: f32,
 }
 
 impl Default for LaunchOptions {
@@ -101,6 +103,8 @@ impl Default for LaunchOptions {
             neural_denoiser: false,
             vrs_mode: "off".into(),
             offload_cold_l0: false,
+            frame_pacing: "off".into(),
+            frame_pacing_offset_ms: 1.5,
         }
     }
 }
@@ -281,6 +285,15 @@ impl Config {
         ensure!(
             matches!(options.vrs_mode.as_str(), "off" | "1x2" | "2x2"),
             "Choose a supported VRS mode"
+        );
+        ensure!(
+            matches!(options.frame_pacing.as_str(), "off" | "stepped"),
+            "Choose a supported frame pacing mode"
+        );
+        ensure!(
+            options.frame_pacing_offset_ms.is_finite()
+                && (0.0..=4.0).contains(&options.frame_pacing_offset_ms),
+            "Frame pacing offset must be between 0.0 and 4.0 ms"
         );
         ensure!(
             options.mip_bias.is_none_or(f32::is_finite),

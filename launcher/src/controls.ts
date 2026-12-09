@@ -163,6 +163,28 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'framePacing',
+    label: 'Step Frame Pacing',
+    description:
+      'Suaviza el frame time escalonando dinámicamente entre 60 / 50 / 45 / 40 / 36 / 30 FPS con histéresis (p85 + offset) para eliminar micro-tirones en zonas pesadas (LARP_FRAME_PACING=stepped).',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['stepped', 'Stepped (Suavizado)'],
+    ],
+  },
+  {
+    key: 'framePacingOffsetMs',
+    label: 'Offset de Latencia Pacing (ms)',
+    description:
+      'Margen extra en milisegundos sumado al frame time p85 antes de elegir escalón (LARP_FRAME_PACING_OFFSET_MS). Valores de 1.0–2.0 ms eliminan oscilaciones a cambio de mínima latencia.',
+    control: 'slider',
+    min: 0.0,
+    max: 4.0,
+    step: 0.1,
+    unit: 'ms',
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
@@ -414,6 +436,8 @@ export const graphicsTabFields: string[] = [
   'resolution',
   'ultrawide',
   'frame_rate',
+  'framePacing',
+  'framePacingOffsetMs',
   'texture_detail',
   'vramGuard',
   'offloadColdL0',

@@ -34,6 +34,11 @@ Settings → Graphics adds **RT Bypass** (`Off` / `Hemisférico (Máx FPS)`):
 
 - **Hardware VRS (`LARP_VRS_MODE=off|1x2|2x2`):** Checks `D3D12_OPTIONS6.VariableShadingRateTier` at startup (Turing RTX 20-series supports Tier 2) and injects `RSSetShadingRate` on eligible 3D depth-tested raster passes (1–2 RTs: volumetrics, particles, smoke, water, transparents) while automatically forcing `1×1` on UI/HUD/post-FX (no depth), shadow/depth-only passes, and multi-RT G-Buffer geometry. Configurable per pixel-shader hash via `shader-replace/vrs_hashes.toml`.
 - **Cold Asset L0 Offload (`LARP_OFFLOAD_COLD_L0=1`):** Extends VRAM Guard by demoting cold read-only static `Shadow` buffers to system RAM (`L0`) starting at 85% VRAM and hinting cold non-RT / non-G-Buffer streamed textures with `D3D12_RESIDENCY_PRIORITY_MINIMUM` (restoring `NORMAL` below 75% VRAM) so Windows WDDM pages cold textures before active Render Targets or Frame Generation surfaces.
+- **Step Frame Pacing (`LARP_FRAME_PACING=stepped`, `LARP_FRAME_PACING_OFFSET_MS=0.0..4.0`):** Smooths frame times by stepping dynamically across `60 / 50 / 45 / 40 / 36 / 30 FPS` tiers using `p85 + offset` with `4`-frame step-down and `45`-frame step-up hysteresis.
+- **Upstream `clancy-larp` / `larpcity/larp` 8 GB VRAM & CPU ports (`v0.4.13-allan.4`):**
+  - Small host-copy packing (`LARP_PACK_COPIES`, auto-enabled on `< 10 GiB` GPUs, `larp #3169`): packs ≤ 192 KiB copies 4-per-256 KiB heap to cut D3D12 committed-resource overhead and VRAM fragmentation.
+  - CPU fence-wait `WaitOnAddress` hook (`LARP_OPT_FENCE_WAIT`, default on, `larp #4477`): replaces title busy-spin at `+0x4FB0AD0` with 64-iter spin + `WaitOnAddress` woken from `fence::set`.
+  - Immediate stale `Shadow` release on span invalidation (`larp #4726`), DirectStorage 4-class Realtime priority preservation (`larp #4014`), and decaying `console_insn` page-readable cache (`larp #4362`).
 
 ## DirectX 12 SM 6.10, `dx::linalg` INT8 & Neural Denoiser
 
@@ -59,6 +64,8 @@ Built-in auto-updates check and install SHA-256 verified `allan_win64.zip` relea
 ## References
 
 - https://github.com/skuza-oss/vodka
+- https://github.com/ka1qux/clancy-larp
+- https://github.com/larpcity/larp
 - https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/xemfg.md
 - https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/menu.md
 - https://github.com/intel/xess/releases/tag/v3.0.2

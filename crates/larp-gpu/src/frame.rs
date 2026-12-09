@@ -10,7 +10,7 @@
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,171 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 /// Final spin-wait margin before a frame-wait deadline (`1.5 ms`), trading
 /// negligible tail CPU spin for sub-millisecond frame pacing jitter.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+
+/// Discrete frame-time steps used by Step Frame Pacing (`LARP_FRAME_PACING=stepped`):
+/// 60 / 50 / 45 / 40 / 36 / 30 FPS in microseconds.
+const STEP_TIERS_US: [u64; 6] = [16_667, 20_000, 22_222, 25_000, 27_778, 33_333];
+const STEP_WINDOW: usize = 16;
+const STEP_DOWN_FRAMES: u8 = 4;
+const STEP_UP_FRAMES: u8 = 45;
+const STEP_UP_HEADROOM_US: u64 = 1_500;
+const STEP_OUTLIER_US: u64 = 250_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PacingMode {
+    Off,
+    Stepped,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PacingConfig {
+    mode: PacingMode,
+    offset_us: u64,
+}
+
+fn pacing_config() -> PacingConfig {
+    static CFG: OnceLock<PacingConfig> = OnceLock::new();
+    *CFG.get_or_init(|| {
+        let mode = match std::env::var("LARP_FRAME_PACING")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "stepped" | "step" | "1" | "on" => PacingMode::Stepped,
+            _ => PacingMode::Off,
+        };
+        let offset_ms = std::env::var("LARP_FRAME_PACING_OFFSET_MS")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.5)
+            .clamp(0.0, 4.0);
+        let offset_us = (offset_ms * 1000.0).round() as u64;
+        if mode == PacingMode::Stepped {
+            tracing::info!(
+                offset_ms,
+                "frame pacing: Stepped mode active (tiers 60/50/45/40/36/30 FPS)"
+            );
+        }
+        PacingConfig { mode, offset_us }
+    })
+}
+
+struct StepPacer {
+    samples_us: [u64; STEP_WINDOW],
+    len: usize,
+    cursor: usize,
+    tier_idx: usize,
+    down_streak: u8,
+    up_streak: u8,
+    last_flip: Option<Instant>,
+}
+
+impl StepPacer {
+    const fn new() -> Self {
+        Self {
+            samples_us: [0; STEP_WINDOW],
+            len: 0,
+            cursor: 0,
+            tier_idx: 0,
+            down_streak: 0,
+            up_streak: 0,
+            last_flip: None,
+        }
+    }
+
+    fn p85_us(&self) -> u64 {
+        if self.len == 0 {
+            return STEP_TIERS_US[0];
+        }
+        let mut sorted = [0u64; STEP_WINDOW];
+        sorted[..self.len].copy_from_slice(&self.samples_us[..self.len]);
+        sorted[..self.len].sort_unstable();
+        let idx = ((self.len - 1) * 85 + 50) / 100;
+        sorted[idx.min(self.len - 1)]
+    }
+
+    /// Feeds one unpaced frame work time (`work_us`) and returns the target
+    /// stepped frame interval in microseconds.
+    fn update(&mut self, work_us: u64, base_us: u64, offset_us: u64) -> u64 {
+        if work_us == 0 || work_us > STEP_OUTLIER_US {
+            self.down_streak = 0;
+            self.up_streak = 0;
+            return STEP_TIERS_US[self.tier_idx].max(base_us);
+        }
+        self.samples_us[self.cursor] = work_us;
+        self.cursor = (self.cursor + 1) % STEP_WINDOW;
+        if self.len < STEP_WINDOW {
+            self.len += 1;
+        }
+
+        let effective = self.p85_us().saturating_add(offset_us).max(base_us);
+        let desired = STEP_TIERS_US
+            .iter()
+            .position(|&t| t >= effective)
+            .unwrap_or(STEP_TIERS_US.len() - 1);
+
+        if desired > self.tier_idx {
+            self.up_streak = 0;
+            self.down_streak = self.down_streak.saturating_add(1);
+            if self.down_streak >= STEP_DOWN_FRAMES {
+                let prev = self.tier_idx;
+                self.tier_idx = desired;
+                self.down_streak = 0;
+                tracing::debug!(
+                    from_us = STEP_TIERS_US[prev],
+                    to_us = STEP_TIERS_US[self.tier_idx],
+                    p85_us = self.p85_us(),
+                    offset_us,
+                    "step frame pacing: stepped down tier"
+                );
+            }
+        } else if self.tier_idx > 0 {
+            self.down_streak = 0;
+            let faster_tier = STEP_TIERS_US[self.tier_idx - 1];
+            if effective.saturating_add(STEP_UP_HEADROOM_US) <= faster_tier {
+                self.up_streak = self.up_streak.saturating_add(1);
+                if self.up_streak >= STEP_UP_FRAMES {
+                    let prev = self.tier_idx;
+                    self.tier_idx -= 1;
+                    self.up_streak = 0;
+                    tracing::debug!(
+                        from_us = STEP_TIERS_US[prev],
+                        to_us = STEP_TIERS_US[self.tier_idx],
+                        p85_us = self.p85_us(),
+                        offset_us,
+                        "step frame pacing: recovered up tier"
+                    );
+                }
+            } else {
+                self.up_streak = 0;
+            }
+        } else {
+            self.down_streak = 0;
+            self.up_streak = 0;
+        }
+
+        STEP_TIERS_US[self.tier_idx].max(base_us)
+    }
+
+    fn compute_wait(&mut self, now: Instant, base: Duration, offset_us: u64) -> Duration {
+        let base_us = base.as_micros() as u64;
+        let Some(prev) = self.last_flip else {
+            return Duration::ZERO;
+        };
+        let work = now.saturating_duration_since(prev);
+        let work_us = work.as_micros() as u64;
+        let target_us = self.update(work_us, base_us, offset_us);
+        Duration::from_micros(target_us).saturating_sub(work)
+    }
+
+    fn mark_flipped(&mut self, now: Instant) {
+        self.last_flip = Some(now);
+    }
+}
+
+static STEP_PACER: Mutex<StepPacer> = Mutex::new(StepPacer::new());
 
 /// Splits a wait duration into `(coarse_sleep, spin_tail)`: sleeps up to
 /// [`SPIN_MARGIN`] before the deadline and spins the remaining tail.
@@ -186,6 +351,17 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    let pacing = pacing_config();
+    let step_active = pacing.mode == PacingMode::Stepped && !origin && limit >= clock_interval();
+    if step_active {
+        let paced = STEP_PACER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .compute_wait(Instant::now(), clock_interval(), pacing.offset_us);
+        if paced > wait {
+            wait = paced;
+        }
+    }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     let hr = if wait > limit {
         sleep_then_spin(limit);
@@ -195,6 +371,12 @@ pub(crate) extern "system" fn wait(
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
+    if step_active && hr == S_OK {
+        STEP_PACER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_flipped(Instant::now());
+    }
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};
@@ -273,5 +455,37 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(5));
 
         sleep_then_spin(Duration::MAX);
+    }
+
+    #[test]
+    fn step_pacer_flattens_sustained_load_and_recovers_with_hysteresis() {
+        let mut pacer = StepPacer::new();
+        let base_us = SIXTIETH.as_micros() as u64;
+        let offset_us = 1_500;
+
+        // 3 frames of 21 ms work + 1.5 ms offset = 22.5 ms (> 22.222 ms tier):
+        // must not step down before STEP_DOWN_FRAMES (4).
+        for _ in 0..(STEP_DOWN_FRAMES - 1) {
+            assert_eq!(pacer.update(21_000, base_us, offset_us), STEP_TIERS_US[0]);
+        }
+        // 4th consecutive frame steps down cleanly to 40 FPS (25_000 us).
+        assert_eq!(pacer.update(21_000, base_us, offset_us), 25_000);
+
+        // Single huge loading-screen spike (>250 ms) is ignored without stepping further down.
+        assert_eq!(pacer.update(400_000, base_us, offset_us), 25_000);
+
+        // Work drops back to 14 ms (14 + 1.5 + 1.5 headroom = 17.0 ms <= 22_222 us tier).
+        // Must hold steady until STEP_UP_FRAMES (45) after window clears.
+        for _ in 0..STEP_WINDOW {
+            let _ = pacer.update(14_000, base_us, offset_us);
+        }
+        let mut recovered = false;
+        for _ in 0..STEP_UP_FRAMES {
+            if pacer.update(14_000, base_us, offset_us) < 25_000 {
+                recovered = true;
+                break;
+            }
+        }
+        assert!(recovered, "pacer must step back up after sustained headroom");
     }
 }

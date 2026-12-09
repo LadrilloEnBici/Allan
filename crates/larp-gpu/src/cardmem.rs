@@ -436,6 +436,23 @@ pub(crate) fn tight_budget() -> bool {
     }
 }
 
+/// Whether small host copies (<=192 KiB) are packed into shared 256 KiB heaps
+/// (`crate::copyheaps`, ported from `larp #3169`): on automatically for cards
+/// under 10 GiB VRAM (`SHARE_UNDER`), overrideable via `LARP_PACK_COPIES=0|1`.
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| *BY_CARD.get_or_init(|| f.budget < SHARE_UNDER)),
+    })
+}
+
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's

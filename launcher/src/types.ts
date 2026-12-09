@@ -47,6 +47,8 @@ export interface LaunchOptions {
   neuralDenoiser: boolean
   vrsMode: string
   offloadColdL0: boolean
+  framePacing: string
+  framePacingOffsetMs: number
 }
 
 export interface Theme {

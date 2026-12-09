@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::object::{self, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
@@ -174,6 +174,73 @@ fn set_event(event: usize) {
     unsafe { windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void) };
 }
 
+type WakeAddress = unsafe extern "system" fn(*const c_void);
+type WaitAddress = unsafe extern "system" fn(*const c_void, *const c_void, usize, u32) -> i32;
+
+struct AddressWait {
+    wake: Option<WakeAddress>,
+    wait: Option<WaitAddress>,
+}
+
+fn address_wait() -> &'static AddressWait {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+
+    static API: OnceLock<AddressWait> = OnceLock::new();
+    API.get_or_init(|| {
+        let name = windows::core::w!("api-ms-win-core-synch-l1-2-0.dll");
+        // SAFETY: NUL-terminated API set name and procedure names; lives for process lifetime.
+        unsafe {
+            let mut module = GetModuleHandleW(name.as_ptr());
+            if module.is_null() {
+                module = LoadLibraryW(name.as_ptr());
+            }
+            if module.is_null() {
+                return AddressWait { wake: None, wait: None };
+            }
+            type Procedure = unsafe extern "system" fn() -> isize;
+            AddressWait {
+                wake: GetProcAddress(module, c"WakeByAddressAll".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WakeAddress>(proc)),
+                wait: GetProcAddress(module, c"WaitOnAddress".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WaitAddress>(proc)),
+            }
+        }
+    })
+}
+
+pub(crate) fn wake_address(addr: *const c_void) {
+    if let Some(wake) = address_wait().wake {
+        // SAFETY: live fence value address key for waking blocked waiters.
+        unsafe { wake(addr) };
+    }
+}
+
+/// Waits for `*addr` to change from `*cmp`, or sleeps `timeout_ms` if `WaitOnAddress` is unavailable.
+///
+/// # Safety
+/// `addr` and `cmp` must be valid, readable, and properly aligned for `size` bytes (1, 2, 4, or 8).
+pub unsafe fn wait_on_address(addr: *const c_void, cmp: *const c_void, size: usize, timeout_ms: u32) -> bool {
+    if let Some(wait) = address_wait().wait {
+        // SAFETY: caller upholds validity and alignment of `addr` and `cmp`.
+        unsafe { wait(addr, cmp, size, timeout_ms) != 0 }
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms)));
+        false
+    }
+}
+
+/// Whether to install the title's `WaitOnAddress` fence wait detour (`larp #4477`),
+/// enabled by default (`LARP_OPT_FENCE_WAIT=0` disables it).
+pub fn opt_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_OPT_FENCE_WAIT").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no")
+        )
+    })
+}
+
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
     object::answer(
         FENCE,
@@ -337,6 +404,7 @@ pub(crate) fn set(this: This, value: u64) {
         // concurrent D3D12 fence rewind can never let an older signal wake a
         // waiter registered after the rewind.
         fence.value.store(value, Ordering::Release);
+        wake_address((&raw const fence.value).cast());
         {
             let list = waiters.as_mut().unwrap();
             if !list.is_empty() {

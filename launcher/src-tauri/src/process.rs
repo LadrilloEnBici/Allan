@@ -421,6 +421,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env(
             "LARP_OFFLOAD_COLD_L0",
             if launch.offload_cold_l0 { "1" } else { "0" },
+        )
+        .env("LARP_FRAME_PACING", &launch.frame_pacing)
+        .env(
+            "LARP_FRAME_PACING_OFFSET_MS",
+            format!("{:.2}", launch.frame_pacing_offset_ms),
         );
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
