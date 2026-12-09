@@ -1,8 +1,15 @@
-# VODKA
+# Allan
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.7, commit `4cfce85`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
+- Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
+- Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
+- Disabled upstream auto-updater so custom builds are not overwritten.
+
+See [MANU.md](MANU.md) for Allan's build steps and technical notes.
+
+**This repository and its releases contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries (NVIDIA DLSS/Streamline, AMD FSR, Intel XeSS, MFG-Unlocker).** Supply your own copy of the Xbox Series title and external runtimes under their respective license terms. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
 ## Requirements
 
@@ -135,7 +142,10 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 
 ## License and credits
 
-VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+**Allan** and upstream **VODKA** are licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+
+- **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), provides the direct upstream base (`v0.4.7`, commit `4cfce857a424d3b28f400f40bdc81bf755816762`), including the Tauri v2 launcher, D3D12 optimizations, replacement shaders, and PGO/LTO performance work. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+- **Intel XeSS SDK** (`intel/xess`, v3.0.2) provides the optional external XeSS Frame Generation runtime pair (`libxess_fg.dll` and `libxell.dll`), supplied separately by the user under Intel's license terms and never bundled in this repository. [intel/xess](https://github.com/intel/xess/releases/tag/v3.0.2).
 
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).

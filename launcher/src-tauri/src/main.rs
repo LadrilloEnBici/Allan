@@ -3,6 +3,7 @@
 mod bindings;
 mod config;
 mod hardware;
+mod manu_mfg;
 mod process;
 mod runtimes;
 mod settings;
@@ -209,9 +210,7 @@ async fn import_runtime(
 
 #[tauri::command]
 async fn check_update() -> Reply<updater::UpdateInfo> {
-    async_runtime::spawn_blocking(|| reply(updater::check()))
-        .await
-        .map_err(|error| error.to_string())?
+    Err("Vodka Manu is a custom build. Automatic upstream updates are disabled to preserve its XeSS integration.".into())
 }
 
 #[tauri::command]
@@ -223,6 +222,7 @@ async fn install_update(
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         reply((|| {
+            ensure!(false, "Upstream installation is disabled in Vodka Manu");
             let _operation = state
                 .operations
                 .try_lock()

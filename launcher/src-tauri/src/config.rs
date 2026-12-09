@@ -57,6 +57,8 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    pub xess_frame_generation: String,
+    pub mfg_menu_key: String,
 }
 
 impl Default for LaunchOptions {
@@ -79,6 +81,8 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            xess_frame_generation: "off".into(),
+            mfg_menu_key: "insert".into(),
         }
     }
 }
@@ -197,6 +201,8 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         let options = &self.launch;
+        ensure!(matches!(options.xess_frame_generation.as_str(), "off" | "2x" | "3x" | "4x"), "Choose a supported XeSS frame multiplier");
+        ensure!(matches!(options.mfg_menu_key.as_str(), "keep" | "insert" | "backspace" | "f11"), "Choose a supported MFG menu key");
         ensure!(
             matches!(options.console.as_str(), "series-x" | "series-s"),
             "Choose a console"

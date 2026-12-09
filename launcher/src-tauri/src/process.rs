@@ -262,9 +262,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
     let launch = &config.launch;
-    if let Some(mfg) = resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
-    {
+    let mfg = resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?;
+    crate::manu_mfg::prepare(root, mfg.as_deref(), launch)?;
+    if let Some(mfg) = mfg {
         child.env("LARP_MFG_UNLOCKER", mfg);
+    }
+    if launch.xess_frame_generation != "off" {
+        child.env("LARP_UPSCALER", "dlss")
+            .env("LARP_FRAME_GENERATOR", "dlss")
+            .env("LARP_FRAME_GENERATION", "2x")
+            .env("LARP_REFLEX", "on");
     }
     if launch.resolution != DEFAULT {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
@@ -744,6 +751,40 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xess_bridge_uses_existing_cache_and_restores_normal_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("manu");
+        let game = temp.path().join("game");
+        for dir in [root.join("mfg/RTXMFG-XeSS"), root.join("streamline"), root.join("shader-replace"), game.clone()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for file in ["mfg/MFGUnlocker.dll", "mfg/RTXMFG-XeSS/libxess_fg.dll", "mfg/RTXMFG-XeSS/libxell.dll", "streamline/sl.interposer.dll"] {
+            fs::write(root.join(file), b"test").unwrap();
+        }
+        fs::write(game.join(GAME_EXE), b"test").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                cache_dir: temp.path().join("existing-cache"),
+                data_dir: temp.path().join("data"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.xess_frame_generation = "3x".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let vars: std::collections::HashMap<_, _> = child.get_envs().filter_map(|(k,v)| v.map(|v| (k.to_string_lossy().into_owned(),v.to_string_lossy().into_owned()))).collect();
+        assert_eq!(vars["LARP_FRAME_GENERATOR"], "dlss");
+        assert_eq!(vars["LARP_FRAME_GENERATION"], "2x");
+        assert_eq!(vars["LARP_UPSCALER"], "dlss");
+        assert_eq!(vars["LARP_CACHE_DIR"], config.paths.cache_dir.to_string_lossy());
+        config.launch.xess_frame_generation = "off".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(!child.get_envs().any(|(k,v)| k == "LARP_FRAME_GENERATOR" && v.is_some()));
+    }
 
     #[test]
     fn shader_progress_accepts_both_cli_formats() {

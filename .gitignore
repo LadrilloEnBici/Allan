@@ -2,6 +2,7 @@
 /dist/
 /Run-Bench.ps1
 node_modules/
+/launcher/.pnpm-store/
 /apps/launcher/src-tauri/target/
 /apps/launcher/dist/
 /launcher/src-tauri/target/
@@ -22,7 +23,9 @@ node_modules/
 # Local runtime downloads and game-derived data.
 /D3D12/
 /dlss/
+/dlss-int8/
 /fsr/
+/mfg/
 /streamline/
 /sdl3-license.txt
 /.cache/
@@ -33,3 +36,9 @@ node_modules/
 /logs/
 /saves/
 /storage/
+launcher-config.json
+*.manu-backup
+RTXMFG-*.json
+RTX40MFG-*.ini
+settings.ini
+bindings.ini

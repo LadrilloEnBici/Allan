@@ -36,6 +36,8 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  xessFrameGeneration: string
+  mfgMenuKey: string
 }
 
 export interface Theme {

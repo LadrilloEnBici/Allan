@@ -291,6 +291,9 @@ function dlssFgStackState(): {
 
 /** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
+  if (config.launch.xessFrameGeneration !== 'off' && ['upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker'].includes(key)) {
+    return { disabled: true, offHint: 'Controlled by experimental XeSS Frame Generation at launch. Turn XeSS off to use this setting.' }
+  }
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
@@ -2942,6 +2945,7 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
+  if (key === 'xessFrameGeneration' && value !== 'off') config.launch.useMfgUnlocker = true
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
@@ -3834,7 +3838,7 @@ function mountShell(): void {
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
+            <span class="wordmark-name" data-tauri-drag-region>VODKA MANU</span>
             <span class="wordmark-by" data-tauri-drag-region>by skuza</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
@@ -3979,7 +3983,7 @@ async function main(): Promise<void> {
   }
   drawUpdateUi()
   window.setTimeout(() => {
-    void checkForUpdates(false)
+    // Personal builds must not replace themselves with upstream binaries.
   }, 1200)
 
   void invoke<Hardware>('hardware_info')

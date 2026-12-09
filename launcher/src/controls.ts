@@ -72,6 +72,20 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 
 export const launchFields: LaunchFieldMeta[] = [
   {
+    key: 'xessFrameGeneration',
+    label: 'Intel XeSS Frame Generation (experimental)',
+    description: 'Uses MFG Unlocker with Intel XeSS. Overrides the upscaler to DLSS, enables the DLSS FG input and Reflex at launch. Restart the game after changing. Requires an RTX GPU and the bundled Intel runtimes. Off restores the normal settings below.',
+    control: 'select',
+    choices: [['off', 'Off'], ['2x', 'XeSS 2x'], ['3x', 'XeSS 3x'], ['4x', 'XeSS 4x']],
+  },
+  {
+    key: 'mfgMenuKey',
+    label: 'MFG Unlocker menu key',
+    description: 'Applied at the next game launch. Insert avoids the VODKA F9/F10 menus. Keep existing preserves the shortcut chosen in MFG Unlocker.',
+    control: 'select',
+    choices: [['insert', 'Insert'], ['backspace', 'Backspace'], ['f11', 'F11'], ['keep', 'Keep existing']],
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
@@ -333,6 +347,8 @@ export const postfxFields: string[] = [
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
+  'xessFrameGeneration',
+  'mfgMenuKey',
   'upscaler',
   'upscaler_mode',
   'dlssPreset',
