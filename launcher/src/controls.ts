@@ -89,7 +89,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vramGuard',
     label: 'VRAM Guard (8 GB)',
     description:
-      'Caps effective card budget and shrinks kept texture cache, D3D12MA texture blocks (16 MiB), and retirement lag to reduce 8 GB VRAM overflow with Frame Generation. Balanced: 6400 MB / 64 MiB cache. 8 GB XeFG: 6000 MB / 32 MiB cache.',
+      'Caps effective card budget, shrinks D3D12MA texture blocks (16 MiB) and kept cache, enables dynamic Auto-Mip Clamping on VRAM pressure, and demotes cold read-only shadows back to system RAM. Balanced: 6400 MB / auto-mip up to 1. 8 GB XeFG: 6000 MB / auto-mip up to 2.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],

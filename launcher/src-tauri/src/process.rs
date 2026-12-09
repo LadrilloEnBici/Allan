@@ -170,6 +170,8 @@ struct VramGuardProfile {
     kept_mips_mb: u64,
     tex_block_mb: u64,
     bury_lag: u64,
+    auto_texture_drop: u32,
+    pressure_relief: bool,
 }
 
 fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
@@ -179,12 +181,16 @@ fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
             kept_mips_mb: 64,
             tex_block_mb: 16,
             bury_lag: 24,
+            auto_texture_drop: 1,
+            pressure_relief: true,
         }),
         "aggressive" => Some(VramGuardProfile {
             card_budget_cap_mb: 6000,
             kept_mips_mb: 32,
             tex_block_mb: 16,
             bury_lag: 16,
+            auto_texture_drop: 2,
+            pressure_relief: true,
         }),
         _ => None,
     }
@@ -349,7 +355,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child
             .env("LARP_KEPT_MIPS_MB", profile.kept_mips_mb.to_string())
             .env("LARP_TEX_BLOCK_MB", profile.tex_block_mb.to_string())
-            .env("LARP_BURY_LAG", profile.bury_lag.to_string());
+            .env("LARP_BURY_LAG", profile.bury_lag.to_string())
+            .env("LARP_AUTO_TEXTURE_DROP", profile.auto_texture_drop.to_string())
+            .env("LARP_VRAM_PRESSURE_RELIEF", if profile.pressure_relief { "1" } else { "0" });
     }
     let effective_card_budget = match (launch.card_budget, vram_guard) {
         (Some(custom), Some(profile)) => Some(custom.min(profile.card_budget_cap_mb)),
@@ -909,6 +917,8 @@ mod tests {
         assert_eq!(vars["LARP_KEPT_MIPS_MB"], "64");
         assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
         assert_eq!(vars["LARP_BURY_LAG"], "24");
+        assert_eq!(vars["LARP_AUTO_TEXTURE_DROP"], "1");
+        assert_eq!(vars["LARP_VRAM_PRESSURE_RELIEF"], "1");
 
         config.launch.vram_guard = "aggressive".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
@@ -921,6 +931,8 @@ mod tests {
         assert_eq!(vars["LARP_KEPT_MIPS_MB"], "32");
         assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
         assert_eq!(vars["LARP_BURY_LAG"], "16");
+        assert_eq!(vars["LARP_AUTO_TEXTURE_DROP"], "2");
+        assert_eq!(vars["LARP_VRAM_PRESSURE_RELIEF"], "1");
 
         config.launch.card_budget = Some(5500);
         let child = prepare_command(&config, &root, Kind::Play).unwrap();

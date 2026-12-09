@@ -147,6 +147,8 @@ pub(crate) struct Shadow {
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
     pub(crate) place: crate::cardmem::placeline::Mark,
+    /// Whether this VRAM-resident shadow was marked LOW residency priority while cold.
+    cold_priority: std::sync::atomic::AtomicBool,
 }
 
 /// The host heap a copy's buffer is placed over, whole, and the buffers
@@ -2002,8 +2004,14 @@ impl Shadow {
     /// as [`loose`] notes each ask, so that [`let_go_idle`] lets it go only
     /// after the idle time from its last use.
     pub(crate) fn used_again(&self) {
-        if self.window {
+        if self.window || self.card.is_some() {
             crate::host::note_used(&self.used);
+        }
+        if self.cold_priority.load(Ordering::Relaxed) && self.cold_priority.swap(false, Ordering::Relaxed) {
+            set_residency_priority(
+                &self.buffer,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESIDENCY_PRIORITY_NORMAL,
+            );
         }
     }
 
@@ -2045,6 +2053,7 @@ impl Shadow {
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = larp_tracy::zone_fine!("mirror: refresh asked");
         self.place.asked(ask.who());
+        self.used_again();
         // The layer's card buffer: only held.
         if self.owned {
             self.owned_use(list, address, len, ask);
@@ -2187,6 +2196,7 @@ impl Shadow {
             held: Default::default(),
             slab: None,
             place: crate::cardmem::placeline::Mark::new(),
+            cold_priority: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -4836,6 +4846,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
                     // replaced (below), the mirrored copy.
                     Some(_) if shadow.uploaded.is_some() => {}
                     _ => {
+                        shadow.used_again();
                         note_small(shadow);
                         return Some(shadow.clone());
                     }
@@ -5290,6 +5301,157 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     old.place.promoted();
     crate::host::retire(old);
     true
+}
+
+/// Hint Windows VidMM about the residency priority of a single resource.
+/// Safe at any time: unlike `Evict`, it never invalidates live GPU addresses.
+fn set_residency_priority(
+    resource: &ID3D12Resource,
+    priority: windows::Win32::Graphics::Direct3D12::D3D12_RESIDENCY_PRIORITY,
+) {
+    use windows::Win32::Graphics::Direct3D12::{ID3D12Device1, ID3D12Pageable};
+    use windows::core::Interface;
+    let Some(host) = host() else { return };
+    if let Ok(dev1) = host.device.cast::<ID3D12Device1>()
+        && let Ok(pageable) = resource.cast::<ID3D12Pageable>()
+    {
+        let objects = [Some(pageable)];
+        let priorities = [priority];
+        // SAFETY: single valid pageable resource and matching priority array.
+        let _ = unsafe { dev1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
+    }
+}
+
+/// Build a system-RAM (`L0`) mirrored copy for a title buffer `[start, start + len)`
+/// without placing a VRAM twin, marked as spilled so `placeline::mover` may
+/// promote it back into VRAM later if it becomes hot under headroom.
+fn mirrored_system_only(start: u64, len: u64) -> Option<Shadow> {
+    let size = len.next_multiple_of(1 << 16);
+    let host = host()?;
+    let (buffer, data) = host.shared_buffer(crate::hostmem::Pool::Copies, size)?;
+    crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+    if size < CARD_LEAST {
+        SMALL[0].fetch_add(1, Ordering::Relaxed);
+    }
+    shadow.place.spilled();
+    Some(shadow)
+}
+
+/// Under active VRAM pressure (`LARP_VRAM_PRESSURE_RELIEF=1` and `used >= target`),
+/// demote cold, pure read-only VRAM-mirrored shadows back to system RAM (`L0`) up
+/// to `DEMOTE_PER_SWEEP` bytes per 1 s sweep, and hint remaining cold VRAM shadows
+/// as `D3D12_RESIDENCY_PRIORITY_LOW` so VidMM evicts them before hot render targets
+/// or Frame Generation buffers.
+pub(crate) fn demote_cold_carded() {
+    const DEMOTE_IDLE_MS: u64 = 4_000;
+    const DEMOTE_IDLE_FRAMES: u64 = 60;
+    const DEMOTE_PER_SWEEP: u64 = 64 << 20;
+
+    if !crate::cardmem::pressure_relief() {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else {
+        return;
+    };
+    if f.used < f.target() {
+        return;
+    }
+
+    let cold: Vec<Arc<Shadow>> = {
+        let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        carded.retain(|weak| {
+            let Some(copy) = weak.upgrade() else {
+                return false;
+            };
+            if !copy.owned
+                && !copy.window
+                && copy.card.is_some()
+                && crate::host::long_ago(copy.used.load(Ordering::Relaxed), DEMOTE_IDLE_MS, DEMOTE_IDLE_FRAMES)
+            {
+                out.push(copy);
+            }
+            true
+        });
+        out
+    };
+    if cold.is_empty() {
+        return;
+    }
+
+    let mut demoted_bytes = 0u64;
+    let mut demoted_count = 0u64;
+    let mut lowered_count = 0u64;
+
+    for copy in cold {
+        let (start, len) = copy.span();
+        let bytes = len.next_multiple_of(1 << 16);
+        let read_only = copy
+            .card
+            .as_ref()
+            .is_some_and(|c| c.before.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+            && !copy.writes_pending()
+            && !crate::host::flights_write(start as usize, (start + len) as usize);
+
+        let can_demote = read_only
+            && demoted_bytes.saturating_add(bytes) <= DEMOTE_PER_SWEEP
+            && Arc::strong_count(&copy) == 2
+            && crate::host::references(&copy.buffer) == 1;
+
+        if can_demote
+            && let Some(replacement) = mirrored_system_only(start, len)
+        {
+            let replacement = Arc::new(replacement);
+            let swapped = {
+                let mut map = buffers_mut();
+                let entry = map
+                    .range_mut((start, 0)..=(start, usize::MAX))
+                    .map(|(_, entry)| entry)
+                    .find(|entry| entry.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, &copy)));
+                if let Some(entry) = entry
+                    && crate::host::long_ago(copy.used.load(Ordering::Relaxed), DEMOTE_IDLE_MS, DEMOTE_IDLE_FRAMES)
+                    && !copy.writes_pending()
+                    && copy
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| c.before.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+                {
+                    let old = entry.shadow.replace(replacement.clone()).expect("matched the old shadow");
+                    crate::descriptor::stage::changed(start, entry.end);
+                    Some(old)
+                } else {
+                    None
+                }
+            };
+            if let Some(old) = swapped {
+                crate::cardmem::placeline::note(&replacement);
+                crate::host::retire(old);
+                demoted_bytes += bytes;
+                demoted_count += 1;
+                continue;
+            }
+        }
+
+        if !copy.cold_priority.swap(true, Ordering::Relaxed) {
+            set_residency_priority(
+                &copy.buffer,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESIDENCY_PRIORITY_LOW,
+            );
+            lowered_count += 1;
+        }
+    }
+
+    if demoted_count > 0 || lowered_count > 0 {
+        tracing::debug!(
+            demoted_count,
+            demoted_mib = (demoted_bytes as f64) / ((1 << 20) as f64),
+            lowered_count,
+            "card memory: VRAM pressure relief demoted cold shadows / lowered residency priority"
+        );
+    }
 }
 
 /// For device-removed reports: the copy of title memory whose host range

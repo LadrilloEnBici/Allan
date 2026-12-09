@@ -1855,6 +1855,38 @@ pub(crate) fn submission() {
     with_mips(|m| m.store.trim());
 }
 
+/// Under active VRAM pressure relief (`LARP_VRAM_PRESSURE_RELIEF=1`), drop all
+/// unreferenced kept textures when usage reaches or exceeds the VRAM target so
+/// D3D12MA texture blocks can empty and return to Windows sooner.
+pub(crate) fn purge_kept_under_pressure() {
+    if !crate::cardmem::pressure_relief() {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else {
+        return;
+    };
+    if f.used < f.target() {
+        return;
+    }
+    let frame = crate::frame::current();
+    let (dropped, bytes) = with_mips(|m| {
+        let mut count = 0u64;
+        let mut total = 0u64;
+        while let Some(b) = m.store.drop_oldest(frame) {
+            count += 1;
+            total += b;
+        }
+        (count, total)
+    });
+    if dropped > 0 {
+        tracing::debug!(
+            dropped,
+            mib = (bytes as f64) / ((1 << 20) as f64),
+            "card memory: purged kept textures under VRAM pressure"
+        );
+    }
+}
+
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
 /// answered from the store is still read and detiled as before, and the
 /// hash of each piece it detiles is compared with the hash of what filled

@@ -4,7 +4,10 @@
 
 This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
 - Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
-- **VRAM Guard (8 GB)** launcher profiles (`Off` / `8 GB Balanced` / `8 GB XeFG`) that cap `--card-budget` (6400 MB / 6000 MB) and tune `LARP_KEPT_MIPS_MB`, `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` to leave headroom for Frame Generation on 8 GB GPUs.
+- **VRAM Guard (8 GB)** (`Off` / `8 GB Balanced` / `8 GB XeFG`) across both launcher and engine (`vodka.exe`):
+  - Caps `--card-budget` (6400 MB / 6000 MB) and tunes `LARP_KEPT_MIPS_MB`, `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG`.
+  - **Dynamic Auto-Mip Clamping (`LARP_AUTO_TEXTURE_DROP=1|2`)** with hysteresis (`>=90%` for 3 s steps mip drop up; `<=78%` for 8 s restores full detail, always preserving the player's manual `texture_detail` floor).
+  - **Active VRAM Pressure Relief (`LARP_VRAM_PRESSURE_RELIEF=1`)**: purges unused kept mip cache, speeds up empty 128 MiB spare heap release (5 s → 1 s), demotes cold read-only `Shadow` buffers from VRAM back to system RAM (`L0`) up to 64 MiB/s (eligible for `placeline` re-promotion when room returns), and hints remaining cold VRAM shadows as `D3D12_RESIDENCY_PRIORITY_LOW`.
 - Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
 - Disabled upstream auto-updater so custom builds are not overwritten.
 

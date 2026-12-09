@@ -64,6 +64,8 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+/// Faster spare reclamation when active 8 GB VRAM pressure relief is enabled.
+const SPARE_IDLE_PRESSURE_MS: u64 = 1_000;
 
 /// Where a buffer's memory is and how it is reached.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,8 +275,8 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
-fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+fn spare_idle(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
 /// Releases a cold, fully empty DEFAULT heap under local memory pressure.
@@ -284,11 +286,12 @@ pub(crate) fn trim_idle_card_spare() {
     if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
         return;
     }
+    let idle_ms = if crate::cardmem::pressure_relief() { SPARE_IDLE_PRESSURE_MS } else { SPARE_IDLE_MS };
     let now = crate::host::now_ms();
     let released = {
         let mut pools = pools();
         pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
+            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now, idle_ms)))
             .and_then(Option::take)
     };
     release(Kind::Card, released);
@@ -300,11 +303,12 @@ mod tests {
 
     #[test]
     fn trim_requires_a_continuously_empty_spare() {
-        assert!(!spare_idle(None, 20_000));
-        assert!(!spare_idle(Some(1_000), 999));
-        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
-        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
-        assert!(!spare_idle(Some(6_001), 6_001));
+        assert!(!spare_idle(None, 20_000, SPARE_IDLE_MS));
+        assert!(!spare_idle(Some(1_000), 999, SPARE_IDLE_MS));
+        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1, SPARE_IDLE_MS));
+        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS, SPARE_IDLE_MS));
+        assert!(!spare_idle(Some(6_001), 6_001, SPARE_IDLE_MS));
+        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_PRESSURE_MS, SPARE_IDLE_PRESSURE_MS));
     }
 }
 

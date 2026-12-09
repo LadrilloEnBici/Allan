@@ -148,9 +148,17 @@ struct Look {
     figures: Option<Figures>,
     heaps: u64,
     placed: u64,
+    auto_drop: AutoDropState,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look {
+    frame: 0,
+    at: None,
+    figures: None,
+    heaps: 0,
+    placed: 0,
+    auto_drop: AutoDropState::new(),
+});
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -174,10 +182,28 @@ fn refresh_look(l: &mut Look) {
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
-    (l.frame, l.at) = (frame, Some(Instant::now()));
+    let now = Instant::now();
+    (l.frame, l.at) = (frame, Some(now));
     add(LOOKS, 1);
-    if l.figures.is_some_and(|f| f.used > f.target()) {
-        add(LOOKS_OVER, 1);
+    if let Some(f) = l.figures {
+        if f.used > f.target() {
+            add(LOOKS_OVER, 1);
+        }
+        let max_drop = auto_texture_drop_max();
+        if max_drop > 0 {
+            let prev = l.auto_drop.level;
+            let next = l.auto_drop.update(now, f, max_drop);
+            if next != prev {
+                AUTO_TEXTURE_DROP.store(u64::from(next), Relaxed);
+                tracing::info!(
+                    used_mb = f.used >> 20,
+                    budget_mb = f.budget >> 20,
+                    target_mb = f.target() >> 20,
+                    "card memory: auto texture drop {prev} -> {next} (effective {})",
+                    texture_drop()
+                );
+            }
+        }
     }
 }
 
@@ -196,8 +222,95 @@ pub(crate) fn figures() -> Option<Figures> {
 /// whole with their resource have no bands and keep every level.
 static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
 
+/// Dynamic mip drop levels driven by VRAM pressure (`LARP_AUTO_TEXTURE_DROP`).
+static AUTO_TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
+
 /// Whether the title's band choice is the layer's (`stream_band` placed).
 static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Maximum automatic texture drop levels (`LARP_AUTO_TEXTURE_DROP=1|2|off`, default off).
+fn auto_texture_drop_max() -> u32 {
+    static MAX: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| parse_auto_texture_drop(std::env::var("LARP_AUTO_TEXTURE_DROP").ok().as_deref()))
+}
+
+fn parse_auto_texture_drop(raw: Option<&str>) -> u32 {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true" | "balanced") => 1,
+        Some("2" | "aggressive" | "max") => MOST_TEXTURE_DROP,
+        _ => 0,
+    }
+}
+
+/// Whether active 8 GB VRAM pressure relief (aggressive mip purge, fast spare heap
+/// release, cold shadow demotion to system RAM, and LOW residency hints) is enabled.
+/// Controlled by `LARP_VRAM_PRESSURE_RELIEF=1` (default off).
+pub(crate) fn pressure_relief() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_VRAM_PRESSURE_RELIEF")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
+const AUTO_DROP_RAISE_DWELL: Duration = Duration::from_secs(3);
+const AUTO_DROP_SEVERE_DWELL: Duration = Duration::from_secs(4);
+const AUTO_DROP_LOWER_DWELL: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy)]
+struct AutoDropState {
+    level: u32,
+    high_since: Option<Instant>,
+    low_since: Option<Instant>,
+}
+
+impl AutoDropState {
+    const fn new() -> Self {
+        Self { level: 0, high_since: None, low_since: None }
+    }
+
+    fn update(&mut self, now: Instant, f: Figures, max_drop: u32) -> u32 {
+        let cap = max_drop.min(MOST_TEXTURE_DROP);
+        if cap == 0 || f.budget == 0 {
+            self.level = 0;
+            self.high_since = None;
+            self.low_since = None;
+            return 0;
+        }
+        if self.level > cap {
+            self.level = cap;
+        }
+        let high_pct = if self.level == 0 { 90 } else { 95 };
+        let high_mark = if self.level == 0 {
+            f.target().min(f.budget / 100 * high_pct)
+        } else {
+            f.budget / 100 * high_pct
+        };
+        let low_mark = f.budget / 100 * 78;
+
+        if self.level < cap && f.used >= high_mark {
+            self.low_since = None;
+            let since = *self.high_since.get_or_insert(now);
+            let dwell = if self.level == 0 { AUTO_DROP_RAISE_DWELL } else { AUTO_DROP_SEVERE_DWELL };
+            if now.saturating_duration_since(since) >= dwell {
+                self.level += 1;
+                self.high_since = None;
+            }
+        } else if self.level > 0 && f.used <= low_mark {
+            self.high_since = None;
+            let since = *self.low_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= AUTO_DROP_LOWER_DWELL {
+                self.level -= 1;
+                self.low_since = None;
+            }
+        } else {
+            self.high_since = None;
+            self.low_since = None;
+        }
+        self.level
+    }
+}
 
 /// The player's texture detail: `levels` below the title's choice.
 pub fn ask_texture_drop(levels: u32) {
@@ -211,10 +324,10 @@ pub fn ask_texture_drop(levels: u32) {
 /// coarsest stays.
 const MOST_TEXTURE_DROP: u32 = 2;
 
-/// The levels below the title's choice; read at every band the title
-/// chooses.
+/// The effective levels below the title's choice (higher of manual setting and
+/// dynamic VRAM-pressure drop); read at every band the title chooses.
 pub fn texture_drop() -> u32 {
-    TEXTURE_DROP.load(Relaxed) as u32
+    (TEXTURE_DROP.load(Relaxed).max(AUTO_TEXTURE_DROP.load(Relaxed)) as u32).min(MOST_TEXTURE_DROP)
 }
 
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
@@ -378,4 +491,52 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn figs(budget_mb: u64, used_mb: u64) -> Figures {
+        Figures { budget: budget_mb << 20, system: budget_mb << 20, used: used_mb << 20 }
+    }
+
+    #[test]
+    fn parse_auto_texture_drop_modes() {
+        assert_eq!(parse_auto_texture_drop(None), 0);
+        assert_eq!(parse_auto_texture_drop(Some("0")), 0);
+        assert_eq!(parse_auto_texture_drop(Some("off")), 0);
+        assert_eq!(parse_auto_texture_drop(Some("1")), 1);
+        assert_eq!(parse_auto_texture_drop(Some("balanced")), 1);
+        assert_eq!(parse_auto_texture_drop(Some("2")), 2);
+        assert_eq!(parse_auto_texture_drop(Some("aggressive")), 2);
+    }
+
+    #[test]
+    fn auto_drop_hysteresis_steps_up_and_recovers_cleanly() {
+        let mut s = AutoDropState::new();
+        let t0 = Instant::now();
+        // Brief spike under 3s does not trigger drop.
+        assert_eq!(s.update(t0, figs(6000, 5600), 2), 0);
+        assert_eq!(s.update(t0 + Duration::from_secs(2), figs(6000, 5600), 2), 0);
+        // Dropping into mid band resets dwell timer.
+        assert_eq!(s.update(t0 + Duration::from_secs(3), figs(6000, 5000), 2), 0);
+        // Sustained >=90% for 3s steps 0 -> 1.
+        let t1 = t0 + Duration::from_secs(4);
+        assert_eq!(s.update(t1, figs(6000, 5500), 2), 0);
+        assert_eq!(s.update(t1 + Duration::from_secs(3), figs(6000, 5500), 2), 1);
+        // Sustained >=95% for 4s steps 1 -> 2 when max_drop == 2.
+        let t2 = t1 + Duration::from_secs(4);
+        assert_eq!(s.update(t2, figs(6000, 5750), 2), 1);
+        assert_eq!(s.update(t2 + Duration::from_secs(3), figs(6000, 5750), 2), 1);
+        assert_eq!(s.update(t2 + Duration::from_secs(4), figs(6000, 5750), 2), 2);
+        // Recovery requires <=78% sustained for 8s per step.
+        let t3 = t2 + Duration::from_secs(5);
+        assert_eq!(s.update(t3, figs(6000, 4600), 2), 2);
+        assert_eq!(s.update(t3 + Duration::from_secs(7), figs(6000, 4600), 2), 2);
+        assert_eq!(s.update(t3 + Duration::from_secs(8), figs(6000, 4600), 2), 1);
+        let t4 = t3 + Duration::from_secs(9);
+        assert_eq!(s.update(t4, figs(6000, 4500), 2), 1);
+        assert_eq!(s.update(t4 + Duration::from_secs(8), figs(6000, 4500), 2), 0);
+    }
 }
