@@ -17,7 +17,7 @@ This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, a
   - Probes hardware/driver SM 6.10 and LinAlg INT8 support (`vodka gpu-caps`, surfaced in **PC Setup**), automatically falling back to stock SM 6.6 if unsupported.
   - Ships a 3-layer 16×16 INT8 MLP `cs_6_10` compute shader (`shaders/replace/neural_denoiser_int8.cs610.hlsl`, `groupshared` weights, dummy INT8 weights binary), `neural_denoiser.toml` (`entry_hash` + `skip_hashes` with Enhanced Barrier UAV/SRV reconciliation), and optional `LARP_DUMP_DENOISER=1` training-pair dumper.
 - Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
-- Disabled upstream auto-updater so custom builds are not overwritten.
+- Built-in auto-updater synced directly with GitHub Releases (`LadrilloEnBici/Allan`, `allan_win64.zip` + `SHA256SUMS.txt`), preserving user configs, saves, caches, and runtimes.
 
 See [MANU.md](MANU.md) for Allan's build steps and technical notes.
 

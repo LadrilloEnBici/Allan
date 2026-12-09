@@ -3521,7 +3521,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     }
     case 'check-update':
-      await checkForUpdates(true)
+      if (updateInfo?.updateAvailable && !updateDismissed) {
+        await installUpdate()
+      } else {
+        await checkForUpdates(true)
+      }
       break
     case 'install-update':
       await installUpdate()
@@ -3534,11 +3538,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (GitHub Releases: LadrilloEnBici/Allan)
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.0'
+  const version = boot?.appVersion || '0.4.13-allan.2'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3549,10 +3553,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `VODKA v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `Allan v${updateInfo.latestVersion} is available — click to download and install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `VODKA v${version} — check for updates (GitHub, mirror git.gtahub.st)`
+      railBtn.title = `Allan v${version} — check GitHub (LadrilloEnBici/Allan) for updates`
     }
   }
 
@@ -3592,7 +3596,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>VODKA v${esc(updateInfo.latestVersion)} is available</strong>
+          <strong>Allan v${esc(updateInfo.latestVersion)} is available</strong>
           <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -3620,7 +3624,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`VODKA v${info.currentVersion} is up to date.`)
+      setNotice(`Allan v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -4283,7 +4287,7 @@ async function main(): Promise<void> {
   }
   drawUpdateUi()
   window.setTimeout(() => {
-    // Personal builds must not replace themselves with upstream binaries.
+    void checkForUpdates(false)
   }, 1200)
 
   // First start: open PC Setup once so new users see the recommended fixes.

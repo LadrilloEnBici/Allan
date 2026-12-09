@@ -83,6 +83,7 @@ export interface UpdateInfo {
   releaseName: string
   releaseUrl: string
   notes: string
+  assetName?: string | null
   assetUrl: string | null
   assetSize: number | null
   checksumsUrl: string | null

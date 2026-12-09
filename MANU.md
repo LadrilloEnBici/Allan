@@ -48,7 +48,7 @@ The portable launcher configuration points to the original cache and shader-repl
 In `launcher`, install locked pnpm dependencies, run `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build`.
 In `launcher/src-tauri`, run `cargo test --locked` and `cargo build --release --locked`.
 Copy `target/release/larp-launcher.exe` to the portable package as `vodka-launcher.exe`.
-Upstream auto-updates are disabled to preserve the custom build.
+Built-in auto-updates check and install SHA-256 verified `allan_win64.zip` releases directly from `https://github.com/LadrilloEnBici/Allan`.
 
 ## References
 
