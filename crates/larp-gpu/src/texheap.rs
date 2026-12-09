@@ -42,6 +42,22 @@ use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_S
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
 use windows::core::{HRESULT, Interface};
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DefragCandidate {
+    pub(crate) index: u32,
+    pub(crate) _pad: u32,
+    pub(crate) cookie: u64,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DefragStats {
+    pub(crate) bytes_moved: u64,
+    pub(crate) bytes_freed: u64,
+    pub(crate) heaps_freed: u32,
+}
+
 unsafe extern "C" {
     fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
     fn larp_d3d12ma_texture(
@@ -54,9 +70,44 @@ unsafe extern "C" {
         bytes: *mut u64,
         how: *mut u32,
         saved: *mut u64,
+        cookie: *mut u64,
     ) -> HRESULT;
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
+    fn larp_d3d12ma_pool_stats(
+        heaps: *mut c_void,
+        pool_idx: u32,
+        block_size: *mut u64,
+        block_count: *mut u64,
+        block_bytes: *mut u64,
+        alloc_bytes: *mut u64,
+    );
+    fn larp_d3d12ma_defrag_begin(
+        heaps: *mut c_void,
+        pool_idx: u32,
+        max_bytes: u64,
+        max_allocs: u32,
+        out_pass: *mut *mut c_void,
+        out_moves: *mut DefragCandidate,
+        max_moves: u32,
+        out_count: *mut u32,
+    ) -> HRESULT;
+    fn larp_d3d12ma_defrag_prepare(
+        device: *mut c_void,
+        dp: *mut c_void,
+        move_idx: u32,
+        old_res: *mut c_void,
+        out_new_res: *mut *mut c_void,
+    ) -> HRESULT;
+    fn larp_d3d12ma_defrag_end(
+        heaps: *mut c_void,
+        dp: *mut c_void,
+        abort_moves: i32,
+        out_bytes_moved: *mut u64,
+        out_bytes_freed: *mut u64,
+        out_heaps_freed: *mut u32,
+    );
+    fn larp_d3d12ma_cookie(res: *mut c_void) -> u64;
 }
 
 /// Top-tier block sizes. Keep the branch's compact mode below a 10 GiB local budget.
@@ -137,7 +188,7 @@ pub(crate) fn texture(
 ) -> Option<ID3D12Resource> {
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
-    let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
+    let (mut bytes, mut how, mut saved, mut cookie) = (0u64, 0u32, 0u64, 0u64);
     let grow = crate::cardmem::may_grow(allocator.block);
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
@@ -152,6 +203,7 @@ pub(crate) fn texture(
             &mut bytes,
             &mut how,
             &mut saved,
+            &mut cookie,
         )
     };
     if made.is_err() || texture.is_null() {
@@ -208,9 +260,144 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
     Some([count, pooled, all])
 }
 
+/// Unique D3D12MA defragmentation cookie of a placed non-RT texture, or `0` if
+/// it is committed or in the RT/DS pool.
+pub(crate) fn cookie_of(resource: &ID3D12Resource) -> u64 {
+    // SAFETY: plain private-data query on a live COM resource.
+    unsafe { larp_d3d12ma_cookie(resource.as_raw()) }
+}
+
+/// Active D3D12MA defragmentation pass handle (owned until [`defrag_end`]).
+pub(crate) struct DefragPass {
+    raw: *mut c_void,
+    pub(crate) pool_idx: u32,
+}
+
+// SAFETY: `DefragPass` is only accessed under the host submission lock.
+unsafe impl Send for DefragPass {}
+
+/// Non-RT texture pool indices eligible for defragmentation (never pool 1, which
+/// holds render/depth targets).
+const DEFRAG_POOLS: [u32; 4] = [4, 3, 0, 2];
+
+fn select_fragmented_pool(stats: &[(u32, u64, u64, u64, u64)]) -> Option<(u32, u64)> {
+    stats
+        .iter()
+        .filter_map(|&(pool_idx, block_size, block_count, block_bytes, alloc_bytes)| {
+            if block_size == 0 || block_count < 2 {
+                return None;
+            }
+            let slack = block_bytes.saturating_sub(alloc_bytes);
+            // Require at least one full block of slack so compaction can free a heap.
+            (slack >= block_size).then_some((pool_idx, slack))
+        })
+        .max_by_key(|&(_, slack)| slack)
+}
+
+/// Picks the most fragmented non-RT D3D12MA texture pool with at least one full
+/// block of reclaimable slack.
+pub(crate) fn pick_fragmented_pool() -> Option<(u32, u64)> {
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let mut stats = [(0u32, 0u64, 0u64, 0u64, 0u64); DEFRAG_POOLS.len()];
+    for (slot, &pool_idx) in stats.iter_mut().zip(&DEFRAG_POOLS) {
+        let (mut block_size, mut block_count, mut block_bytes, mut alloc_bytes) = (0, 0, 0, 0);
+        // SAFETY: allocator is live for the run; out pointers are ours.
+        unsafe {
+            larp_d3d12ma_pool_stats(
+                allocator.raw,
+                pool_idx,
+                &mut block_size,
+                &mut block_count,
+                &mut block_bytes,
+                &mut alloc_bytes,
+            );
+        }
+        *slot = (pool_idx, block_size, block_count, block_bytes, alloc_bytes);
+    }
+    select_fragmented_pool(&stats)
+}
+
+/// Begins a bounded D3D12MA defragmentation pass on `pool_idx`, returning the
+/// active pass handle and candidate moves (all defaulted to `IGNORE`).
+pub(crate) fn defrag_begin(pool_idx: u32, max_bytes: u64, max_allocs: u32) -> Option<(DefragPass, Vec<DefragCandidate>)> {
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let cap = max_allocs.clamp(1, 64) as usize;
+    let mut moves = vec![DefragCandidate::default(); cap];
+    let mut pass_raw = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: allocator is live; `moves` has length `cap`; out pointers are ours.
+    let hr = unsafe {
+        larp_d3d12ma_defrag_begin(
+            allocator.raw,
+            pool_idx,
+            max_bytes,
+            max_allocs,
+            &mut pass_raw,
+            moves.as_mut_ptr(),
+            cap as u32,
+            &mut count,
+        )
+    };
+    if pass_raw.is_null() || hr.is_err() {
+        return None;
+    }
+    moves.truncate(count as usize);
+    Some((DefragPass { raw: pass_raw, pool_idx }, moves))
+}
+
+/// Creates a placed destination texture for `move_idx` in `D3D12_RESOURCE_STATE_COPY_DEST`
+/// and marks the move `COPY` in D3D12MA.
+pub(crate) fn defrag_prepare(
+    host: &crate::host::Host,
+    pass: &mut DefragPass,
+    move_idx: u32,
+    old_res: &ID3D12Resource,
+) -> Option<ID3D12Resource> {
+    let mut new_raw = std::ptr::null_mut();
+    // SAFETY: live device, active pass, and live source resource.
+    let hr = unsafe { larp_d3d12ma_defrag_prepare(host.device.as_raw(), pass.raw, move_idx, old_res.as_raw(), &mut new_raw) };
+    if hr.is_err() || new_raw.is_null() {
+        return None;
+    }
+    // SAFETY: fresh COM reference returned by `CreatePlacedResource`.
+    Some(unsafe { ID3D12Resource::from_raw(new_raw) })
+}
+
+/// Finishes a defragmentation pass after the GPU has finished reading all old
+/// source resources and Rust has dropped them, freeing emptied D3D12 heaps back
+/// to Windows.
+pub(crate) fn defrag_end(pass: DefragPass) -> DefragStats {
+    defrag_finish(pass, false)
+}
+
+/// Cancels all prepared moves in a defragmentation pass (leaving source
+/// allocations untouched) and releases the pass context safely.
+pub(crate) fn defrag_abort(pass: DefragPass) {
+    let _ = defrag_finish(pass, true);
+}
+
+fn defrag_finish(pass: DefragPass, abort: bool) -> DefragStats {
+    let Some(allocator) = ALLOCATOR.get().and_then(|a| a.as_ref()) else {
+        return DefragStats::default();
+    };
+    let mut stats = DefragStats::default();
+    // SAFETY: allocator is live and `pass.raw` is consumed once here.
+    unsafe {
+        larp_d3d12ma_defrag_end(
+            allocator.raw,
+            pass.raw,
+            abort.into(),
+            &mut stats.bytes_moved,
+            &mut stats.bytes_freed,
+            &mut stats.heaps_freed,
+        );
+    }
+    stats
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, BLOCK_COMPACT, select_block_size};
+    use super::{BLOCK, BLOCK_COMPACT, select_block_size, select_fragmented_pool};
 
     #[test]
     fn heap_block_override_is_bounded() {
@@ -220,5 +407,17 @@ mod tests {
         assert_eq!(select_block_size(Some("256"), true), 256 << 20);
         assert_eq!(select_block_size(Some("7"), true), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("257"), false), BLOCK);
+    }
+
+    #[test]
+    fn selects_most_fragmented_pool_with_full_block_of_slack() {
+        let mb = 1u64 << 20;
+        let stats = [
+            (4, 16 * mb, 1, 16 * mb, 2 * mb),  // only 1 block -> cannot free a heap
+            (3, 16 * mb, 4, 64 * mb, 50 * mb), // 14 MiB slack < 16 MiB block
+            (0, 8 * mb, 5, 40 * mb, 20 * mb),  // 20 MiB slack >= 8 MiB block
+            (2, 4 * mb, 6, 24 * mb, 10 * mb),  // 14 MiB slack >= 4 MiB block
+        ];
+        assert_eq!(select_fragmented_pool(&stats), Some((0, 20 * mb)));
     }
 }

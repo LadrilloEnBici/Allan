@@ -430,9 +430,13 @@ pub(crate) struct Hosted {
     desc: D3D12_RESOURCE_DESC,
     /// The title's description it is made from ([`Shape`]'s).
     title: [u32; 14],
-    /// The texture and its bytes on the card, once made; `None` inside:
+    /// The texture's allocation bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
-    made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    made: OnceLock<Option<u64>>,
+    /// The live host texture resource (swappable during async D3D12MA defragmentation).
+    resource: std::sync::RwLock<Option<ID3D12Resource>>,
+    /// Unique D3D12MA defragmentation cookie (0 if committed or RT/DS).
+    cookie: AtomicU64,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -660,6 +664,8 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            resource: std::sync::RwLock::new(None),
+            cookie: AtomicU64::new(0),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -720,22 +726,26 @@ impl Hosted {
     /// The texture, made now if none needed it before (`by`: who asks; one
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
-    pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
-        self.made
-            .get_or_init(|| {
-                // One made early is taken; one being made early is waited
-                // for. From here on none is made early.
-                if let Some(made) = self.early.close() {
-                    return Some(made);
-                }
+    pub(crate) fn texture(&self, by: Maker) -> Option<ID3D12Resource> {
+        let _ = self.made.get_or_init(|| {
+            // One made early is taken; one being made early is waited
+            // for. From here on none is made early.
+            let made = self.early.close().or_else(|| {
                 let made = self.make_texture(by);
                 if made.is_none() {
                     NOT_MADE.fetch_add(1, Relaxed);
                 }
                 made
-            })
-            .as_ref()
-            .map(|(texture, _)| texture)
+            });
+            let Some((texture, bytes)) = made else {
+                return None;
+            };
+            let cookie = crate::texheap::cookie_of(&texture);
+            self.cookie.store(cookie, Relaxed);
+            *self.resource.write().unwrap_or_else(|e| e.into_inner()) = Some(texture);
+            Some(bytes)
+        });
+        self.made()
     }
 
     /// Makes the texture ahead of the drain that needs it (`crate::mips`'s
@@ -803,13 +813,41 @@ impl Hosted {
     }
 
     /// The texture if it was made.
-    pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
-        self.made.get()?.as_ref().map(|(texture, _)| texture)
+    pub(crate) fn made(&self) -> Option<ID3D12Resource> {
+        self.made.get()?.as_ref()?;
+        self.resource.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+        *self.made.get()?
+    }
+
+    /// Unique D3D12MA defragmentation cookie (0 if not eligible).
+    pub(crate) fn cookie(&self) -> u64 {
+        self.cookie.load(Relaxed)
+    }
+
+    /// Whether this texture is a pure read-only, already-drained streamed texture
+    /// safe to relocate during D3D12MA defragmentation.
+    pub(crate) fn defrag_eligible(&self) -> bool {
+        self.cookie.load(Relaxed) != 0
+            && self.rest == SHADER_READ
+            && self.ready.load(Relaxed)
+            && self.sent.load(Relaxed) != 0
+            && self.queued.load(Relaxed) == 0
+            && !self.left.load(Relaxed)
+            && (self.desc.Flags.0
+                & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0
+                    | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0
+                    | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0))
+                == 0
+    }
+
+    /// Atomically installs a defragmented replacement texture and returns the old
+    /// resource so the caller can hold it until the GPU fence completes.
+    pub(crate) fn swap_resource(&self, new_res: ID3D12Resource) -> Option<ID3D12Resource> {
+        self.resource.write().unwrap_or_else(|e| e.into_inner()).replace(new_res)
     }
 
     /// The host had no memory for it (it never will).
@@ -856,10 +894,19 @@ impl Hosted {
 impl Drop for Hosted {
     fn drop(&mut self) {
         self.early_drained();
+        let cookie = *self.cookie.get_mut();
+        if cookie != 0 {
+            unregister_defrag(cookie);
+        }
         // (One made early that `made` never took is retired as made.)
         let early = self.early.close();
+        let made = self
+            .made
+            .take()
+            .flatten()
+            .and_then(|bytes| Some((self.resource.get_mut().unwrap_or_else(|e| e.into_inner()).take()?, bytes)));
         // (One that left before any needed it was never made.)
-        let Some((texture, bytes)) = self.made.take().flatten().or(early) else { return };
+        let Some((texture, bytes)) = made.or(early) else { return };
         ALIVE[0].fetch_sub(1, Relaxed);
         ALIVE[1].fetch_sub(bytes, Relaxed);
         let by = &ALIVE_BY[size_class(bytes)];
@@ -869,6 +916,68 @@ impl Drop for Hosted {
         // A running submission may still read it.
         crate::host::retire(texture);
     }
+}
+
+/// Live `Hosted` textures indexed by their D3D12MA defragmentation cookie.
+static DEFRAG_HOSTED: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, std::sync::Weak<Hosted>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn register_defrag(hosted: &Arc<Hosted>) {
+    let cookie = hosted.cookie();
+    if cookie == 0 || !hosted.defrag_eligible() {
+        return;
+    }
+    DEFRAG_HOSTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cookie, Arc::downgrade(hosted));
+}
+
+fn unregister_defrag(cookie: u64) {
+    DEFRAG_HOSTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&cookie);
+}
+
+pub(crate) fn lookup_defrag(cookie: u64) -> Option<Arc<Hosted>> {
+    if cookie == 0 {
+        return None;
+    }
+    let mut map = DEFRAG_HOSTED.lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(&cookie).and_then(std::sync::Weak::upgrade) {
+        Some(hosted) => Some(hosted),
+        None => {
+            map.remove(&cookie);
+            None
+        }
+    }
+}
+
+/// Invalidates staged views and returns every shader-visible slot currently
+/// showing any of `moved` so the caller can rebuild their SRVs immediately.
+pub(crate) fn remake_slots_for_defrag(moved: &[Arc<Hosted>]) -> Vec<u64> {
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    let ptrs: std::collections::HashSet<usize> = moved.iter().map(|h| Arc::as_ptr(h) as usize).collect();
+    let (addresses, slots) = with_registry(|r| {
+        let addresses: Vec<u64> = r
+            .entries
+            .iter()
+            .filter_map(|(&addr, e)| ptrs.contains(&(Arc::as_ptr(&e.hosted) as usize)).then_some(addr))
+            .collect();
+        let mut slots = Vec::new();
+        for vec in r.by_address.values() {
+            for (handle, hosted) in vec {
+                if ptrs.contains(&(Arc::as_ptr(hosted) as usize)) {
+                    slots.push(*handle);
+                }
+            }
+        }
+        (addresses, slots)
+    });
+    for addr in addresses {
+        told(addr);
+    }
+    slots
 }
 
 /// Events numbered in their order: an entry carries its last event's

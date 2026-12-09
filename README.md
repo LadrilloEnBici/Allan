@@ -8,6 +8,7 @@ This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, a
   - Caps `--card-budget` (6400 MB / 6000 MB) and tunes `LARP_KEPT_MIPS_MB`, `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG`.
   - **Dynamic Auto-Mip Clamping (`LARP_AUTO_TEXTURE_DROP=1|2`)** with hysteresis (`>=90%` for 3 s steps mip drop up; `<=78%` for 8 s restores full detail, always preserving the player's manual `texture_detail` floor).
   - **Active VRAM Pressure Relief (`LARP_VRAM_PRESSURE_RELIEF=1`)**: purges unused kept mip cache, speeds up empty 128 MiB spare heap release (5 s → 1 s), demotes cold read-only `Shadow` buffers from VRAM back to system RAM (`L0`) up to 64 MiB/s (eligible for `placeline` re-promotion when room returns), and hints remaining cold VRAM shadows as `D3D12_RESIDENCY_PRIORITY_LOW`.
+  - **Async D3D12MA VRAM Defragmentation (`LARP_VRAM_DEFRAG=1`)**: incrementally compacts fragmented non-RT texture pools (`D3D12MA::DefragmentationContext`, up to 16 MiB / 24 textures per pass) via GPU `CopyResource` + live SRV remake (`descriptor::remake`) with fence-synchronized `EndPass` and deferred-free safety gate, returning emptied 16 MiB heaps to Windows without GPU stalls.
 - Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
 - Disabled upstream auto-updater so custom builds are not overwritten.
 

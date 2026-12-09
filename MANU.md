@@ -17,6 +17,7 @@ Settings → Graphics adds **VRAM Guard (8 GB)** (`Off`, `8 GB Balanced`, `8 GB 
 - `LARP_KEPT_MIPS_MB` (64 / 32), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (24 / 16).
 - `LARP_AUTO_TEXTURE_DROP` (1 / 2): dynamic hysteresis mip clamping in `cardmem.rs` when VRAM stays at/above 90% (or 95% for level 2), automatically recovering once VRAM drops to 78% or below.
 - `LARP_VRAM_PRESSURE_RELIEF=1`: aggressive kept-mip purge under pressure, 1 s idle spare-heap release in `heaps.rs`, cold read-only `Shadow` demotion from VRAM back to system RAM (`L0`) up to 64 MiB/s in `shadow.rs`, and `D3D12_RESIDENCY_PRIORITY_LOW` hints on remaining cold VRAM shadows.
+- `LARP_VRAM_DEFRAG=1`: asynchronous, zero-stall D3D12MA texture-pool defragmentation (`d3d12ma/shim.cpp`, `texheap.rs`, `texevents.rs`, `host.rs`) relocating up to 16 MiB / 24 read-only streamed textures per pass via GPU `CopyResource` + SRV remake and waiting on `host::finished()` before `EndPass` frees emptied D3D12 heaps back to Windows.
 
 ## Menu
 

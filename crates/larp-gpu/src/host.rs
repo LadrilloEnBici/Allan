@@ -7360,6 +7360,9 @@ impl Host {
     /// left the registry.
     fn texture_send(&self, number: u64, mut coalesce: Option<&mut PreludeSends>) {
         let _zone = larp_tracy::zone!("texture_send");
+        // Async D3D12MA texture-heap defragmentation (`LARP_VRAM_DEFRAG=1`):
+        // finishes completed passes and starts bounded copy passes ahead of draws.
+        self.defrag_send(number, coalesce.as_deref_mut());
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
         self.mips_send(number, coalesce.as_deref_mut());
@@ -7380,7 +7383,7 @@ impl Host {
         for (handle, hosted) in crate::texevents::lingered(finished()) {
             // (A slot shows only a texture that was made.)
             if let Some(texture) = hosted.made()
-                && crate::descriptor::unmake_shown(handle, texture)
+                && crate::descriptor::unmake_shown(handle, &texture)
             {
                 crate::slotfree::nulled(
                     handle,
@@ -7438,7 +7441,7 @@ impl Host {
                         let Some(texture) = upload.hosted.made() else { continue };
                         for (subresource, footprint) in copies {
                             let to = D3D12_TEXTURE_COPY_LOCATION {
-                                pResource: std::mem::transmute_copy(texture),
+                                pResource: std::mem::transmute_copy(&texture),
                                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                             };
@@ -7481,6 +7484,7 @@ impl Host {
         }
         // Until this submission has finished (it is counted started).
         for upload in drained.uploads {
+            crate::texevents::register_defrag(&upload.hosted);
             if let Some(buffer) = upload.buffer() {
                 retire(buffer);
             }
@@ -7492,6 +7496,146 @@ impl Host {
         for handle in drained.remakes {
             crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
+    }
+
+    fn defrag_send(&self, number: u64, mut coalesce: Option<&mut PreludeSends>) {
+        struct PendingDefrag {
+            pass: crate::texheap::DefragPass,
+            old_resources: Vec<ID3D12Resource>,
+            done_at: u64,
+        }
+        static PENDING: std::sync::Mutex<Option<PendingDefrag>> = std::sync::Mutex::new(None);
+        static LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        const DEFRAG_COOLDOWN_MS: u64 = 1_500;
+        const DEFRAG_MAX_BYTES: u64 = 16 << 20;
+        const DEFRAG_MAX_ALLOCS: u32 = 24;
+
+        let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = slot.as_ref() {
+            if finished() < pending.done_at {
+                return;
+            }
+            let finished_pass = slot.take().expect("checked pending");
+            let pool_idx = finished_pass.pass.pool_idx;
+            // Drop old source resources first so their `PieceObj` refcount returns
+            // to 1 (owned by the compacted destination resource) before `EndPass`.
+            drop(finished_pass.old_resources);
+            let stats = crate::texheap::defrag_end(finished_pass.pass);
+            if stats.heaps_freed > 0 || stats.bytes_moved > 0 {
+                tracing::info!(
+                    pool = pool_idx,
+                    moved_mib = (stats.bytes_moved as f64) / ((1 << 20) as f64),
+                    freed_mib = (stats.bytes_freed as f64) / ((1 << 20) as f64),
+                    heaps_freed = stats.heaps_freed,
+                    "card memory: D3D12MA defragmentation pass finished"
+                );
+            }
+            return;
+        }
+
+        if !crate::cardmem::defrag_enabled() {
+            return;
+        }
+        let now = now_ms();
+        let last = LAST_MS.load(Ordering::Relaxed);
+        if now < last.saturating_add(DEFRAG_COOLDOWN_MS) {
+            return;
+        }
+        let Some(f) = crate::cardmem::figures() else {
+            return;
+        };
+        // Trigger whenever VRAM is at/above target, or above 80% of a tight budget.
+        if f.used < f.target() && !(crate::cardmem::tight_budget() && f.used >= f.budget / 10 * 8) {
+            return;
+        }
+        let Some((pool_idx, _slack)) = crate::texheap::pick_fragmented_pool() else {
+            return;
+        };
+        LAST_MS.store(now, Ordering::Relaxed);
+
+        let Some((mut pass, candidates)) = crate::texheap::defrag_begin(pool_idx, DEFRAG_MAX_BYTES, DEFRAG_MAX_ALLOCS) else {
+            return;
+        };
+
+        let mut prepared: Vec<(std::sync::Arc<crate::texevents::Hosted>, ID3D12Resource, ID3D12Resource)> = Vec::new();
+        for c in candidates {
+            let Some(hosted) = crate::texevents::lookup_defrag(c.cookie) else { continue };
+            if !hosted.defrag_eligible() {
+                continue;
+            }
+            let Some(old_res) = hosted.made() else { continue };
+            let Some(new_res) = crate::texheap::defrag_prepare(self, &mut pass, c.index, &old_res) else { continue };
+            prepared.push((hosted, old_res, new_res));
+        }
+        if prepared.is_empty() {
+            let _ = crate::texheap::defrag_end(pass);
+            return;
+        }
+
+        let Some((lease, list)) = self.small_list() else {
+            drop(prepared);
+            crate::texheap::defrag_abort(pass);
+            return;
+        };
+        let ahead = coalesce.is_none();
+        let read = crate::texevents::shader_read();
+        crate::cardzones::layer(&list, ahead, "layer: texture defrag");
+        let to_src: Vec<D3D12_RESOURCE_BARRIER> = prepared
+            .iter()
+            .map(|(_, old_res, _)| transition(old_res, read, D3D12_RESOURCE_STATE_COPY_SOURCE))
+            .collect();
+        let mut to_read: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(prepared.len() * 2);
+        for (_, old_res, new_res) in &prepared {
+            to_read.push(transition(old_res, D3D12_RESOURCE_STATE_COPY_SOURCE, read));
+            to_read.push(transition(new_res, D3D12_RESOURCE_STATE_COPY_DEST, read));
+        }
+        // SAFETY: live graphics command list, source textures in `read`, dest textures in `COPY_DEST`.
+        let sent = unsafe {
+            (|| -> windows::core::Result<()> {
+                list.ResourceBarrier(&to_src);
+                for (_, old_res, new_res) in &prepared {
+                    list.CopyResource(new_res, old_res);
+                }
+                list.ResourceBarrier(&to_read);
+                crate::cardzones::layer_close(&list);
+                crate::submitzones::host(|| -> windows::core::Result<()> {
+                    list.Close()?;
+                    if let Some(batch) = coalesce.as_deref_mut() {
+                        batch.push(list.cast()?);
+                    } else {
+                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })()
+        };
+        if let Err(e) = sent {
+            tracing::warn!(error = %e, "card memory: D3D12MA defragmentation copy list failed");
+            drop(prepared);
+            crate::texheap::defrag_abort(pass);
+            return;
+        }
+        if ahead {
+            self.card_sent(crate::queues::GRAPHICS);
+        } else {
+            crate::cardzones::layer_prepend(&list, crate::queues::GRAPHICS);
+        }
+        keep_small(number, (lease, list), Vec::new());
+
+        let mut moved_hosted = Vec::with_capacity(prepared.len());
+        let mut old_resources = Vec::with_capacity(prepared.len());
+        for (hosted, old_res, new_res) in prepared {
+            let replaced = hosted.swap_resource(new_res);
+            old_resources.push(replaced.unwrap_or(old_res));
+            moved_hosted.push(hosted);
+        }
+        let slots = crate::texevents::remake_slots_for_defrag(&moved_hosted);
+        for slot_handle in slots {
+            crate::descriptor::remake(slot_handle, crate::descriptor::host::By::Drain);
+        }
+        *slot = Some(PendingDefrag { pass, old_resources, done_at: number.saturating_add(1) });
     }
 
     /// [`Host::texture_send`]'s part for the mip handles (`crate::mips`):
@@ -7634,6 +7778,7 @@ impl Host {
         }
         for (handle, hosted) in &shows {
             hosted.set_sent(number);
+            crate::texevents::register_defrag(hosted);
             // One exchanged with no drain's copies behind it waited behind
             // the handle's entry: it is the entry from here on, before the
             // handle's slots are made again below.

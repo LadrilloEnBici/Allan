@@ -22,6 +22,10 @@
 // The piece is the texture's private data, so it goes back to the allocator when the host destroys
 // the texture, whoever held it last.
 #include "D3D12MemAlloc.h"
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <vector>
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
 static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f, 0x0b, 0x2a, 0x9c, 0x44 } };
@@ -37,7 +41,64 @@ struct Heaps {
     // In compact mode the xlarge pool still covers a full 4K BC7 mip chain (~21 MiB).
     // With larger blocks, non-RT textures above 16 MiB use dedicated heaps.
     D3D12MA::Pool* pools[5];
+    UINT64 pool_block_sizes[5];
     UINT64 block;
+    std::atomic<UINT64> next_cookie;
+    std::mutex defrag_mu;
+    std::atomic<bool> defrag_active;
+    int defrag_pool;
+    std::vector<D3D12MA::Allocation*> deferred_frees;
+};
+
+// Ref-counted COM wrapper attached to placed textures via `PIECE` private data.
+// Defers `D3D12MA::Allocation::Release()` for allocations belonging to a pool
+// currently inside a `BeginPass`..`EndPass` defragmentation window.
+class PieceObj final : public IUnknown {
+public:
+    Heaps* heaps;
+    D3D12MA::Allocation* alloc;
+    UINT32 pool_idx;
+    UINT64 cookie;
+
+    PieceObj(Heaps* h, D3D12MA::Allocation* a, UINT32 p, UINT64 c)
+        : heaps(h), alloc(a), pool_idx(p), cookie(c), refs(1) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown)) {
+            AddRef();
+            *ppv = static_cast<IUnknown*>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return refs.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (left == 0) {
+            bool deferred = false;
+            if (pool_idx < 5 && heaps->defrag_active.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(heaps->defrag_mu);
+                if (heaps->defrag_pool == static_cast<int>(pool_idx)) {
+                    heaps->deferred_frees.push_back(alloc);
+                    deferred = true;
+                }
+            }
+            if (!deferred) {
+                alloc->Release();
+            }
+            delete this;
+        }
+        return left;
+    }
+
+private:
+    std::atomic<ULONG> refs;
 };
 
 static const UINT64 MEDIUM_MOST = 1ULL << 20;   // 1 MiB
@@ -56,27 +117,37 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.pAdapter = adapter;
     // A heap is not zeroed at its making: a piece holds what the texture before it held anyway.
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
-    Heaps made = {};
-    made.block = block;
+    Heaps* made = new Heaps();
+    made->allocator = nullptr;
+    for (int i = 0; i < 5; ++i) {
+        made->pools[i] = nullptr;
+        made->pool_block_sizes[i] = 0;
+    }
+    made->block = block;
+    made->next_cookie.store(1, std::memory_order_relaxed);
+    made->defrag_active.store(false, std::memory_order_relaxed);
+    made->defrag_pool = -1;
     const UINT64 tiny_block = block >= (16ULL << 20) ? (block / 4) : block;
     const UINT64 med_block  = block >= (16ULL << 20) ? (block / 2) : block;
     const UINT64 block_sizes[5] = { med_block, block, tiny_block, med_block, block };
-    HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
+    HRESULT hr = D3D12MA::CreateAllocator(&desc, &made->allocator);
     for (int i = 0; SUCCEEDED(hr) && i < 5; ++i) {
         D3D12MA::POOL_DESC pool = {};
         pool.Flags = D3D12MA_RECOMMENDED_POOL_FLAGS;
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
         pool.BlockSize = block_sizes[i];
-        hr = made.allocator->CreatePool(&pool, &made.pools[i]);
+        made->pool_block_sizes[i] = block_sizes[i];
+        hr = made->allocator->CreatePool(&pool, &made->pools[i]);
     }
     if (FAILED(hr)) {
-        for (D3D12MA::Pool* pool : made.pools)
+        for (D3D12MA::Pool* pool : made->pools)
             if (pool) pool->Release();
-        if (made.allocator) made.allocator->Release();
+        if (made->allocator) made->allocator->Release();
+        delete made;
         return hr;
     }
-    *heaps = new Heaps(made);
+    *heaps = made;
     return S_OK;
 }
 
@@ -112,12 +183,14 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
 // `larp_d3d12ma_texture`'s, without the 4.
 static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
                      const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state, BOOL grow,
-                     ID3D12Resource** texture, UINT32* how) {
+                     ID3D12Resource** texture, UINT32* how, UINT64* out_cookie) {
     *texture = nullptr;
     *how = 0;
+    if (out_cookie) *out_cookie = 0;
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
+    UINT32 chosen_pool = UINT32_MAX;
     const UINT64 compact_block = 32ULL << 20;
     const UINT64 committed_over = target || heaps->block <= compact_block ? heaps->block : XLARGE_MOST;
     if (info->SizeInBytes > committed_over || desc->SampleDesc.Count > 1) {
@@ -140,6 +213,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         } else {
             pool_idx = 4;
         }
+        chosen_pool = static_cast<UINT32>(pool_idx);
         D3D12MA::ALLOCATION_DESC in = {};
         in.CustomPool = heaps->pools[pool_idx];
         in.Flags = D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY |
@@ -152,14 +226,26 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         }
     }
     if (FAILED(hr)) return hr;
+    UINT64 cookie = 0;
+    if (chosen_pool < 5 && chosen_pool != 1) {
+        cookie = heaps->next_cookie.fetch_add(1, std::memory_order_relaxed);
+        piece->SetPrivateData(reinterpret_cast<void*>(static_cast<uintptr_t>(cookie)));
+    }
     hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr, IID_PPV_ARGS(texture));
-    if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(PIECE, piece);
-    // The texture holds the piece now; where it does not, this gives the piece back.
-    piece->Release();
+    if (SUCCEEDED(hr)) {
+        PieceObj* obj = new PieceObj(heaps, piece, chosen_pool, cookie);
+        hr = (*texture)->SetPrivateDataInterface(PIECE, obj);
+        // The texture holds `obj` now (which owns `piece`); on failure `obj->Release()` frees `piece`.
+        obj->Release();
+    } else {
+        piece->Release();
+    }
     if (FAILED(hr) && *texture) {
         (*texture)->Release();
         *texture = nullptr;
+        cookie = 0;
     }
+    if (out_cookie) *out_cookie = cookie;
     return hr;
 }
 
@@ -171,17 +257,18 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
 // device said it places on 4 KiB and then does not is placed at the default alignment.
 extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
                                            D3D12_RESOURCE_STATES state, BOOL grow, ID3D12Resource** texture,
-                                           UINT64* bytes, UINT32* how, UINT64* saved) {
+                                           UINT64* bytes, UINT32* how, UINT64* saved, UINT64* cookie) {
     *texture = nullptr;
     *how = 0;
     *saved = 0;
+    if (cookie) *cookie = 0;
     D3D12_RESOURCE_DESC desc = *asked;
     const D3D12_RESOURCE_ALLOCATION_INFO whole = device->GetResourceAllocationInfo(0, 1, &desc);
     if (whole.SizeInBytes == UINT64_MAX) return E_INVALIDARG;
     D3D12_RESOURCE_ALLOCATION_INFO info = whole;
     if (on_4k(device, &desc, &info)) {
         *bytes = info.SizeInBytes;
-        if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, grow, texture, how))) {
+        if (SUCCEEDED(place(heaps, device, &desc, &info, true, state, grow, texture, how, cookie))) {
             *how += 4;
             *saved = whole.SizeInBytes - info.SizeInBytes;
             return S_OK;
@@ -189,7 +276,7 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
         desc.Alignment = 0;
     }
     *bytes = whole.SizeInBytes;
-    return place(heaps, device, &desc, &whole, false, state, grow, texture, how);
+    return place(heaps, device, &desc, &whole, false, state, grow, texture, how, cookie);
 }
 
 // The bytes of the allocator's heaps of the card's own memory, and those of them in pieces taken (the
@@ -212,4 +299,176 @@ extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) 
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
     }
+}
+
+extern "C" void larp_d3d12ma_pool_stats(Heaps* heaps, UINT32 pool_idx, UINT64* block_size,
+                                        UINT64* block_count, UINT64* block_bytes, UINT64* alloc_bytes) {
+    *block_size = 0;
+    *block_count = 0;
+    *block_bytes = 0;
+    *alloc_bytes = 0;
+    if (!heaps || pool_idx >= 5 || !heaps->pools[pool_idx]) return;
+    D3D12MA::Statistics s = {};
+    heaps->pools[pool_idx]->GetStatistics(&s);
+    *block_size = heaps->pool_block_sizes[pool_idx];
+    *block_count = s.BlockCount;
+    *block_bytes = s.BlockBytes;
+    *alloc_bytes = s.AllocationBytes;
+}
+
+struct DefragPass {
+    D3D12MA::DefragmentationContext* ctx;
+    D3D12MA::DEFRAGMENTATION_PASS_MOVE_INFO pass;
+    int pool_idx;
+};
+
+struct DefragCandidate {
+    UINT32 index;
+    UINT32 pad;
+    UINT64 cookie;
+    UINT64 bytes;
+};
+
+extern "C" HRESULT larp_d3d12ma_defrag_begin(Heaps* heaps, UINT32 pool_idx, UINT64 max_bytes, UINT32 max_allocs,
+                                             DefragPass** out_pass, DefragCandidate* out_moves, UINT32 max_moves,
+                                             UINT32* out_count) {
+    *out_pass = nullptr;
+    *out_count = 0;
+    if (!heaps || pool_idx >= 5 || pool_idx == 1 || !heaps->pools[pool_idx]) return E_INVALIDARG;
+    {
+        std::lock_guard<std::mutex> lock(heaps->defrag_mu);
+        if (heaps->defrag_pool >= 0) return E_FAIL;
+        heaps->defrag_pool = static_cast<int>(pool_idx);
+        heaps->defrag_active.store(true, std::memory_order_release);
+    }
+
+    D3D12MA::DEFRAGMENTATION_DESC desc = {};
+    desc.Flags = D3D12MA::DEFRAGMENTATION_FLAG_ALGORITHM_FAST;
+    desc.MaxBytesPerPass = max_bytes;
+    desc.MaxAllocationsPerPass = max_allocs;
+
+    D3D12MA::DefragmentationContext* ctx = nullptr;
+    heaps->pools[pool_idx]->BeginDefragmentation(&desc, &ctx);
+    D3D12MA::DEFRAGMENTATION_PASS_MOVE_INFO pass = {};
+    HRESULT hr = ctx ? ctx->BeginPass(&pass) : E_FAIL;
+    if (hr != S_FALSE || pass.MoveCount == 0) {
+        if (ctx) ctx->Release();
+        std::vector<D3D12MA::Allocation*> to_free;
+        {
+            std::lock_guard<std::mutex> lock(heaps->defrag_mu);
+            heaps->defrag_pool = -1;
+            heaps->defrag_active.store(false, std::memory_order_release);
+            to_free.swap(heaps->deferred_frees);
+        }
+        for (D3D12MA::Allocation* a : to_free) a->Release();
+        return SUCCEEDED(hr) ? S_OK : hr;
+    }
+
+    UINT32 written = 0;
+    for (UINT32 i = 0; i < pass.MoveCount; ++i) {
+        // Safe by default: only moves explicitly prepared by Rust become COPY.
+        pass.pMoves[i].Operation = D3D12MA::DEFRAGMENTATION_MOVE_OPERATION_IGNORE;
+        const UINT64 cookie = static_cast<UINT64>(reinterpret_cast<uintptr_t>(pass.pMoves[i].pSrcAllocation->GetPrivateData()));
+        if (cookie != 0 && written < max_moves) {
+            out_moves[written].index = i;
+            out_moves[written].pad = 0;
+            out_moves[written].cookie = cookie;
+            out_moves[written].bytes = pass.pMoves[i].pSrcAllocation->GetSize();
+            ++written;
+        }
+    }
+    *out_count = written;
+    *out_pass = new DefragPass{ ctx, pass, static_cast<int>(pool_idx) };
+    return S_FALSE;
+}
+
+extern "C" HRESULT larp_d3d12ma_defrag_prepare(ID3D12Device* device, DefragPass* dp, UINT32 move_idx,
+                                               ID3D12Resource* old_res, ID3D12Resource** out_new_res) {
+    *out_new_res = nullptr;
+    if (!device || !dp || !old_res || move_idx >= dp->pass.MoveCount) return E_INVALIDARG;
+    D3D12MA::DEFRAGMENTATION_MOVE& move = dp->pass.pMoves[move_idx];
+
+    IUnknown* unk = nullptr;
+    UINT sz = sizeof(unk);
+    HRESULT hr = old_res->GetPrivateData(PIECE, &sz, &unk);
+    if (FAILED(hr) || !unk) {
+        if (unk) unk->Release();
+        return E_FAIL;
+    }
+    PieceObj* piece = static_cast<PieceObj*>(unk);
+    if (piece->alloc != move.pSrcAllocation) {
+        unk->Release();
+        return E_FAIL;
+    }
+
+    const D3D12_RESOURCE_DESC desc = old_res->GetDesc();
+    hr = device->CreatePlacedResource(
+        move.pDstTmpAllocation->GetHeap(),
+        move.pDstTmpAllocation->GetOffset(),
+        &desc,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        nullptr,
+        IID_PPV_ARGS(out_new_res));
+    if (SUCCEEDED(hr)) {
+        hr = (*out_new_res)->SetPrivateDataInterface(PIECE, piece);
+        if (SUCCEEDED(hr)) {
+            move.Operation = D3D12MA::DEFRAGMENTATION_MOVE_OPERATION_COPY;
+        } else {
+            (*out_new_res)->Release();
+            *out_new_res = nullptr;
+        }
+    }
+    unk->Release();
+    return hr;
+}
+
+extern "C" void larp_d3d12ma_defrag_end(Heaps* heaps, DefragPass* dp, BOOL abort_moves, UINT64* out_bytes_moved,
+                                        UINT64* out_bytes_freed, UINT32* out_heaps_freed) {
+    if (out_bytes_moved) *out_bytes_moved = 0;
+    if (out_bytes_freed) *out_bytes_freed = 0;
+    if (out_heaps_freed) *out_heaps_freed = 0;
+    if (!heaps || !dp) return;
+
+    std::vector<D3D12MA::Allocation*> remaining;
+    {
+        std::lock_guard<std::mutex> lock(heaps->defrag_mu);
+        for (UINT32 i = 0; i < dp->pass.MoveCount; ++i) {
+            if (abort_moves) {
+                dp->pass.pMoves[i].Operation = D3D12MA::DEFRAGMENTATION_MOVE_OPERATION_IGNORE;
+            }
+            D3D12MA::Allocation* src = dp->pass.pMoves[i].pSrcAllocation;
+            auto it = std::find(heaps->deferred_frees.begin(), heaps->deferred_frees.end(), src);
+            if (it != heaps->deferred_frees.end()) {
+                dp->pass.pMoves[i].Operation = D3D12MA::DEFRAGMENTATION_MOVE_OPERATION_DESTROY;
+                heaps->deferred_frees.erase(it);
+            }
+        }
+        (void)dp->ctx->EndPass(&dp->pass);
+        D3D12MA::DEFRAGMENTATION_STATS stats = {};
+        dp->ctx->GetStats(&stats);
+        if (out_bytes_moved) *out_bytes_moved = stats.BytesMoved;
+        if (out_bytes_freed) *out_bytes_freed = stats.BytesFreed;
+        if (out_heaps_freed) *out_heaps_freed = stats.HeapsFreed;
+        dp->ctx->Release();
+        delete dp;
+        heaps->defrag_pool = -1;
+        heaps->defrag_active.store(false, std::memory_order_release);
+        remaining.swap(heaps->deferred_frees);
+    }
+    for (D3D12MA::Allocation* a : remaining) {
+        a->Release();
+    }
+}
+
+extern "C" UINT64 larp_d3d12ma_cookie(ID3D12Resource* res) {
+    if (!res) return 0;
+    IUnknown* unk = nullptr;
+    UINT sz = sizeof(unk);
+    if (FAILED(res->GetPrivateData(PIECE, &sz, &unk)) || !unk) {
+        if (unk) unk->Release();
+        return 0;
+    }
+    const UINT64 cookie = static_cast<PieceObj*>(unk)->cookie;
+    unk->Release();
+    return cookie;
 }
