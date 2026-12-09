@@ -518,6 +518,9 @@ pub(crate) struct State {
     /// the fed heap copy, avoiding redundant `Shadow::refresh` calls on
     /// subsequent `BYTES_IN_HEAP` / fed-heap constant entries in release builds.
     fed_held: (u64, usize),
+    /// `(list.id(), D3D12_SHADING_RATE.0)` last applied on the host command list
+    /// (`crate::vrs`); `0` (`1x1`) is the D3D12 default on every fresh list.
+    vrs_state: (u64, i32),
 }
 
 /// Cached zero-GS expanded indirect argument record on the current host list.
@@ -2538,6 +2541,7 @@ impl State {
             input_copies,
             rect_indirect_cache,
             fed_held,
+            vrs_state,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2606,6 +2610,7 @@ impl State {
         input_copies.clear();
         *rect_indirect_cache = None;
         *fed_held = (0, 0);
+        *vrs_state = (0, 0);
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3324,6 +3329,26 @@ impl State {
             return false;
         }
         self.targets_used(list);
+        if crate::vrs::active() {
+            let ps_hash = p
+                .stages
+                .iter()
+                .find(|s| s.shader.stage == "pixel")
+                .map(|s| s.shader.hash.as_str());
+            let desired = crate::vrs::rate_for_draw(ps_hash, self.targets.len(), self.depth != 0);
+            let list_id = list.id();
+            let current = if self.vrs_state.0 == list_id {
+                self.vrs_state.1
+            } else {
+                D3D12_SHADING_RATE_1X1.0
+            };
+            if desired.0 != current {
+                // SAFETY: `list7` inherits `ID3D12GraphicsCommandList5::RSSetShadingRate`,
+                // and `vrs::active()` verified VRS Tier 1+ support on the host device.
+                unsafe { list.list7.RSSetShadingRate(desired, None) };
+                self.vrs_state = (list_id, desired.0);
+            }
+        }
         #[cfg(feature = "diagnostics")]
         {
             use std::hash::{Hash, Hasher};

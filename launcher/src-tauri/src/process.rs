@@ -410,8 +410,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             format!("{:.4}", launch.rt_bypass_hdr_clamp),
         )
         .env(
+            "LARP_SKIP_RT_BUILD",
+            if launch.rt_bypass != "off" && launch.skip_rt_build { "1" } else { "0" },
+        )
+        .env(
             "LARP_NEURAL_DENOISER",
             if launch.neural_denoiser { "1" } else { "0" },
+        )
+        .env("LARP_VRS_MODE", &launch.vrs_mode)
+        .env(
+            "LARP_OFFLOAD_COLD_L0",
+            if launch.offload_cold_l0 { "1" } else { "0" },
         );
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());

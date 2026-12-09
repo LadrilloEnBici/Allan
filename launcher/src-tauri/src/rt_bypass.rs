@@ -327,7 +327,7 @@ pub fn sync_settings_ini(data_dir: &Path, options: &LaunchOptions) -> Result<()>
 }
 
 fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
-    let pairs: [(&str, String); 4] = [
+    let pairs: [(&str, String); 7] = [
         ("rt_bypass", options.rt_bypass.clone()),
         (
             "rt_bypass_gi_intensity",
@@ -338,8 +338,17 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             format!("{:.4}", options.rt_bypass_hdr_clamp),
         ),
         (
+            "skip_rt_build",
+            if options.skip_rt_build { "on" } else { "off" }.into(),
+        ),
+        (
             "neural_denoiser",
             if options.neural_denoiser { "on" } else { "off" }.into(),
+        ),
+        ("vrs_mode", options.vrs_mode.clone()),
+        (
+            "offload_cold_l0",
+            if options.offload_cold_l0 { "on" } else { "off" }.into(),
         ),
     ];
 
@@ -349,7 +358,7 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
         "\n"
     };
     let mut out: Vec<String> = Vec::new();
-    let mut seen = [false; 4];
+    let mut seen = [false; 7];
 
     for line in text.lines() {
         let trimmed = line.trim();

@@ -197,10 +197,24 @@ unsafe impl Sync for Ready {}
 
 static READY: OnceLock<Option<Ready>> = OnceLock::new();
 
-/// `LARP_RT=off` keeps the DXR bindings valid with an empty TLAS.
+fn env_flag(name: &str) -> bool {
+    matches!(
+        std::env::var(name).ok().as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes" | "on")
+    )
+}
+
+/// `LARP_RT=off` or `LARP_SKIP_RT_BUILD=1` skips per-frame BVH builds/rehydrates/copies
+/// and keeps DXR bindings valid with an empty TLAS + 1 MiB minimal pool.
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
+        if env_flag("LARP_SKIP_RT_BUILD") {
+            tracing::info!(
+                "host ray tracing: LARP_SKIP_RT_BUILD=1, skipping per-frame BVH builds (empty TLAS active)"
+            );
+            return true;
+        }
         let value = std::env::var("LARP_RT").unwrap_or_default();
         match value.trim().to_ascii_lowercase().as_str() {
             "off" => {

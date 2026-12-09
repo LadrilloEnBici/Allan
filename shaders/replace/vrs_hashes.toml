@@ -1,0 +1,12 @@
+# Allan — Variable Rate Shading (LARP_VRS_MODE=off|1x2|2x2)
+#
+# Configuracion opcional por hash de pixel shader (16 digitos hex en minuscula).
+# - Si `include_hashes` esta vacio (por defecto), Allan aplica VRS automaticamente
+#   solo a pases 3D con depth activo y 1-2 render targets (volumetricos, particulas,
+#   humo, agua, transparencias), manteniendo UI, HUD, post-procesado, sombras y
+#   G-Buffer en 1x1 nitido.
+# - Si agregas hashes en `include_hashes`, VRS se aplica UNICAMENTE a esos shaders.
+# - Cualquier hash en `exclude_hashes` fuerza siempre 1x1.
+
+include_hashes = []
+exclude_hashes = []

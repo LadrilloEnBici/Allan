@@ -64,7 +64,10 @@ pub struct LaunchOptions {
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
     pub rt_bypass_hdr_clamp: f32,
+    pub skip_rt_build: bool,
     pub neural_denoiser: bool,
+    pub vrs_mode: String,
+    pub offload_cold_l0: bool,
 }
 
 impl Default for LaunchOptions {
@@ -94,7 +97,10 @@ impl Default for LaunchOptions {
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
+            skip_rt_build: false,
             neural_denoiser: false,
+            vrs_mode: "off".into(),
+            offload_cold_l0: false,
         }
     }
 }
@@ -271,6 +277,10 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(options.vrs_mode.as_str(), "off" | "1x2" | "2x2"),
+            "Choose a supported VRS mode"
         );
         ensure!(
             options.mip_bias.is_none_or(f32::is_finite),

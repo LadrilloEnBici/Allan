@@ -265,6 +265,19 @@ pub(crate) fn defrag_enabled() -> bool {
     })
 }
 
+/// Whether cold asset offloading to system RAM (`L0`) / `RESIDENCY_PRIORITY_MINIMUM`
+/// hinting for cold non-RT streamed textures & static buffers is enabled
+/// (`LARP_OFFLOAD_COLD_L0=1`, default off). Active Render Targets, G-Buffer,
+/// depth buffers, and foreground surfaces are strictly excluded.
+pub(crate) fn offload_cold_l0() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_OFFLOAD_COLD_L0")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
 const AUTO_DROP_RAISE_DWELL: Duration = Duration::from_secs(3);
 const AUTO_DROP_SEVERE_DWELL: Duration = Duration::from_secs(4);
 const AUTO_DROP_LOWER_DWELL: Duration = Duration::from_secs(8);

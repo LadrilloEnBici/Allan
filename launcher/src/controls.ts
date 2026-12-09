@@ -130,10 +130,36 @@ export const launchFields: LaunchFieldMeta[] = [
     step: 0.01,
   },
   {
+    key: 'skipRtBuild',
+    label: 'Skip RT BVH Build',
+    description:
+      'Saltea las actualizaciones por frame de BuildRaytracingAccelerationStructure (LARP_SKIP_RT_BUILD=1) y reduce el pool RT a 1 MiB usando un TLAS vacío. Ahorra GPU/CPU y ~300–600 MB de VRAM al usar RT Bypass completo.',
+    control: 'toggle',
+  },
+  {
     key: 'neuralDenoiser',
     label: 'Neural Denoiser (SM 6.10 LinAlg INT8)',
     description:
       'Descarga el denoiser de RT a los Tensor Cores usando Shader Model 6.10 y dx::linalg INT8 (shaders/replace/neural_denoiser.toml). Si el hardware o driver no soporta SM 6.10 / Cooperative Vectors INT8, vuelve automáticamente a SM 6.6.',
+    control: 'toggle',
+  },
+  {
+    key: 'vrsMode',
+    label: 'Variable Rate Shading (VRS)',
+    description:
+      'Aplica shading rate hardware (LARP_VRS_MODE) en pases 3D pesados con depth activo (volumétricos, partículas, humo, agua, transparencias), restaurando 1×1 en UI, post-procesado, sombras y G-Buffer. Editable por hash en shader-replace/vrs_hashes.toml.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['1x2', '1×2'],
+      ['2x2', '2×2'],
+    ],
+  },
+  {
+    key: 'offloadColdL0',
+    label: 'Offload Cold Assets a RAM (L0)',
+    description:
+      'Extiende VRAM Guard (LARP_OFFLOAD_COLD_L0=1): demota buffers estáticos fríos a RAM (L0) a partir del 85% de VRAM y marca texturas de streaming frías (no-RT, no-G-Buffer) con prioridad mínima de residencia para que Windows las pagine antes que los Render Targets.',
     control: 'toggle',
   },
   {
@@ -390,9 +416,12 @@ export const graphicsTabFields: string[] = [
   'frame_rate',
   'texture_detail',
   'vramGuard',
+  'offloadColdL0',
+  'vrsMode',
   'rtBypass',
   'rtBypassGiIntensity',
   'rtBypassHdrClamp',
+  'skipRtBuild',
   'neuralDenoiser',
   'gamma',
   'perfOverlay',

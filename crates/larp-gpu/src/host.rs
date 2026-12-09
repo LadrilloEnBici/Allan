@@ -665,6 +665,7 @@ fn sweep() {
     crate::heaps::trim_idle_card_spare();
     crate::mips::purge_kept_under_pressure();
     crate::shadow::demote_cold_carded();
+    crate::texevents::hint_cold_residency();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
@@ -1746,6 +1747,7 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         crate::linalg::init_host(&device, adapter_name);
+        crate::vrs::init_host(&device);
         tracing::info!("host device: D3D12 device made");
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
         crate::pipeline::samplers::prime(&device);

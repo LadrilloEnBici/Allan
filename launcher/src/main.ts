@@ -1224,7 +1224,9 @@ function renderTitleSettingRow(def: Definition): string {
 
 function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   if (
-    (field.key === 'rtBypassGiIntensity' || field.key === 'rtBypassHdrClamp') &&
+    (field.key === 'rtBypassGiIntensity' ||
+      field.key === 'rtBypassHdrClamp' ||
+      field.key === 'skipRtBuild') &&
     config.launch.rtBypass !== 'hemispheric'
   ) {
     return ''
@@ -3542,7 +3544,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.4.13-allan.2'
+  const version = boot?.appVersion || '0.4.13-allan.3'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling

@@ -81,6 +81,7 @@ pub mod frame;
 pub mod hdr;
 pub mod linalg;
 pub mod neural_denoiser;
+pub mod vrs;
 mod finals;
 pub mod cardzones;
 mod fillclose;

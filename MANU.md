@@ -28,6 +28,12 @@ Settings → Graphics adds **RT Bypass** (`Off` / `Hemisférico (Máx FPS)`):
   - **Tope HDR / Soft-Clamp:** `0.05` – `0.50` (default `0.15`, `LARP_RT_BYPASS_HDR_CLAMP`).
 - Reads editable target shader hashes from `rt_bypass_hashes.json` beside the launcher (populated from PIX captures without recompiling), injects `#define GI_INTENSITY` and `#define MAX_GI` into the hemispheric HLSL template (sky + ground bounce + interior floor + HDR soft-clamp), compiles to `.dxil` with DXC when available, and deploys to `shader-replace/` using `.manu-backup` preservation.
 - Returning to `Off` restores any `.manu-backup` files or deletes the generated files cleanly.
+- Optional **Skip RT BVH Build** (`LARP_SKIP_RT_BUILD=1`): skips per-frame `BuildRaytracingAccelerationStructure` / rehydrate / copy work and shrinks the RT positions pool to 1 MiB using a valid empty TLAS (~300–600 MB VRAM + GPU/CPU savings when using full RT Bypass).
+
+## Variable Rate Shading (VRS) & Cold Asset L0 Offload
+
+- **Hardware VRS (`LARP_VRS_MODE=off|1x2|2x2`):** Checks `D3D12_OPTIONS6.VariableShadingRateTier` at startup (Turing RTX 20-series supports Tier 2) and injects `RSSetShadingRate` on eligible 3D depth-tested raster passes (1–2 RTs: volumetrics, particles, smoke, water, transparents) while automatically forcing `1×1` on UI/HUD/post-FX (no depth), shadow/depth-only passes, and multi-RT G-Buffer geometry. Configurable per pixel-shader hash via `shader-replace/vrs_hashes.toml`.
+- **Cold Asset L0 Offload (`LARP_OFFLOAD_COLD_L0=1`):** Extends VRAM Guard by demoting cold read-only static `Shadow` buffers to system RAM (`L0`) starting at 85% VRAM and hinting cold non-RT / non-G-Buffer streamed textures with `D3D12_RESIDENCY_PRIORITY_MINIMUM` (restoring `NORMAL` below 75% VRAM) so Windows WDDM pages cold textures before active Render Targets or Frame Generation surfaces.
 
 ## DirectX 12 SM 6.10, `dx::linalg` INT8 & Neural Denoiser
 

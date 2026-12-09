@@ -140,7 +140,7 @@ $rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'MANU.
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^D3D12MA-(LICENSE|NOTICES)\.txt$'
-    'shader-replace' = '^([0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)|neural_denoiser[a-z0-9_.-]*\.(dxil|toml|bin))$'
+    'shader-replace' = '^([0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)|(neural_denoiser|vrs_hashes)[a-z0-9_.-]*\.(dxil|toml|bin))$'
 }
 
 # A release folder where someone installed runtimes or copied personal data is in use.

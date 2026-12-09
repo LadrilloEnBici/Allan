@@ -43,7 +43,10 @@ export interface LaunchOptions {
   rtBypass: string
   rtBypassGiIntensity: number
   rtBypassHdrClamp: number
+  skipRtBuild: boolean
   neuralDenoiser: boolean
+  vrsMode: string
+  offloadColdL0: boolean
 }
 
 export interface Theme {

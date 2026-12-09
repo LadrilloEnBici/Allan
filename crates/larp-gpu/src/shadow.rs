@@ -5350,15 +5350,18 @@ pub(crate) fn demote_cold_carded() {
     const DEMOTE_IDLE_FRAMES: u64 = 180;
     const DEMOTE_PER_SWEEP: u64 = 32 << 20;
 
-    if !crate::cardmem::pressure_relief() {
+    let offload = crate::cardmem::offload_cold_l0();
+    if !crate::cardmem::pressure_relief() && !offload {
         return;
     }
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    // Only demote cold VRAM shadows to system RAM under genuine >=92% VRAM pressure
+    // Only demote cold VRAM shadows to system RAM under high VRAM pressure
+    // (>=85% with explicit LARP_OFFLOAD_COLD_L0=1, or >=92% with VRAM Guard alone)
     // so active shadows stay at full GDDR6 bandwidth during normal gameplay.
-    if f.budget == 0 || f.used < (f.budget / 100 * 92) {
+    let threshold_pct = if offload { 85 } else { 92 };
+    if f.budget == 0 || f.used < (f.budget / 100 * threshold_pct) {
         return;
     }
 
