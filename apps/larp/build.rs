@@ -64,9 +64,13 @@ fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
     }
 }
 
-fn dxc() -> PathBuf {
+fn dxc(repo: &Path) -> PathBuf {
     if let Some(named) = std::env::var_os("DXC").filter(|d| !d.is_empty()) {
         return named.into();
+    }
+    let bundled = repo.join("dxc").join("dxc.exe");
+    if bundled.is_file() {
+        return bundled;
     }
     #[cfg(windows)]
     {
@@ -86,12 +90,40 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
+/// Returns `true` when `dxc` is 1.10+ and supports Shader Model 6.10 (`cs_6_10` / `<dx/linalg.h>`).
+fn dxc_supports_sm610(dxc: &Path) -> bool {
+    let Ok(out) = Command::new(dxc).arg("--version").output() else {
+        return false;
+    };
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // e.g. "dxcompiler.dll: 1.10(5607-b6a4228f)(1.10.2611.19)"
+    for token in text.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        let mut parts = token.split('.');
+        if let (Some(maj), Some(min)) = (
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+        ) && ((maj == 1 && min >= 10) || maj >= 2)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
 fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
-    let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+    let mut cmd = Command::new(dxc);
+    cmd.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"]);
+    if profile == "cs_6_10" {
+        cmd.arg("-enable-16bit-types");
+    }
+    let run = cmd
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -120,6 +152,7 @@ fn replacements() {
     let mut include = None;
     newest_include(&shaders, &mut include);
     let mut compiler: Option<PathBuf> = None;
+    let mut sm610_ok: Option<bool> = None;
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
@@ -127,6 +160,39 @@ fn replacements() {
         else {
             continue;
         };
+        if matches!(kind, "toml" | "bin") {
+            let from = modified(path);
+            let to = out.join(format!("{name}.{kind}"));
+            if modified(&to) < from
+                && let Err(e) = std::fs::copy(path, &to)
+            {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+            continue;
+        }
+        if kind == "hlsl"
+            && let Some(stem) = name.strip_suffix(".cs610")
+        {
+            let from = modified(path);
+            let to = out.join(format!("{stem}.cs610.dxil"));
+            if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                continue;
+            }
+            let exe = compiler.get_or_insert_with(|| dxc(&repo));
+            let ok = *sm610_ok.get_or_insert_with(|| dxc_supports_sm610(exe));
+            if !ok {
+                println!(
+                    "cargo:warning=Skipping SM 6.10 shader {} (DXC at {} is older than 1.10; set DXC or run get-runtimes.ps1 -Components DXC)",
+                    path.display(),
+                    exe.display()
+                );
+                continue;
+            }
+            if let Err(e) = compile(exe, path, &to, "cs_6_10") {
+                failed.push(e);
+            }
+            continue;
+        }
         if !matches!(kind, "hlsl" | "views" | "interface") {
             continue;
         }
@@ -148,7 +214,7 @@ fn replacements() {
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
         }
-        if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, profile) {
+        if let Err(e) = compile(compiler.get_or_insert_with(|| dxc(&repo)), path, &to, profile) {
             failed.push(e);
         }
     }

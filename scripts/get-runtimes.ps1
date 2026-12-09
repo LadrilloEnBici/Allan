@@ -16,7 +16,7 @@ Use DLSSRR and DLSSINT8 to install the optional DLSS runtimes.
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
-    [ValidateSet('D3D12', 'DLSS', 'DLSSRR', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'SDL3')]
+    [ValidateSet('D3D12', 'DXC', 'DLSS', 'DLSSRR', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'SDL3')]
     [string[]]$Components = @('D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'SDL3'),
     [switch]$Help
 )
@@ -38,15 +38,29 @@ $dlss = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c3
 $fsr = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX'
 $runtimes = @{
     D3D12 = @{
-        Label = 'Microsoft Direct3D 12 Agility SDK 1.620.2'
+        Label = 'Microsoft Direct3D 12 Agility SDK 1.621.0'
         Folder = 'D3D12'
         Signer = 'Microsoft Corporation'
-        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
-        ArchiveSha256 = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
+        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg'
+        ArchiveSha256 = '560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141'
         Files = @(
-            (New-RuntimeFile 'D3D12Core.dll' '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0' 'build/native/bin/x64/D3D12Core.dll')
+            (New-RuntimeFile 'D3D12Core.dll' '156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF' 'build/native/bin/x64/D3D12Core.dll')
             (New-RuntimeFile 'LICENSE.txt' 'C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF')
             (New-RuntimeFile 'LICENSE-CODE.txt' '903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C')
+        )
+    }
+    DXC = @{
+        Label = 'Microsoft DirectX Shader Compiler 1.10.2611.19 (SM 6.10 / LinAlg)'
+        Folder = 'dxc'
+        Signer = 'Microsoft Corporation'
+        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.10.2611.19/microsoft.direct3d.dxc.1.10.2611.19.nupkg'
+        ArchiveSha256 = 'DF55C8830E00DBDA9B43331BC9FDED0C48F9429F5CA1A5349D8B5AAC4BB22A9D'
+        Files = @(
+            (New-RuntimeFile 'dxc.exe' 'B72F208E5DF4D40C7EB52A241942F49F88DCCC377AF6701B4B575F80A8B1CC0C' 'build/native/bin/x64/dxc.exe')
+            (New-RuntimeFile 'dxcompiler.dll' '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238' 'build/native/bin/x64/dxcompiler.dll')
+            (New-RuntimeFile 'dxil.dll' '5F85C590A2580C261C8969D1667B8FFEB9BD4BB4E983E067EC880AE4E7039B85' 'build/native/bin/x64/dxil.dll')
+            (New-RuntimeFile 'LICENSE-LLVM.txt' '729615317E28DD03907E46F0FC3B5E88F7853CEE61D1A1471D2749335516B46F')
+            (New-RuntimeFile 'LICENSE-MS.txt' '734F72F239FE7B07B4C7203F294C1A7CE27095687278BAB7E56D630D7C672963')
         )
     }
     DLSS = @{

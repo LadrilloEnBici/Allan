@@ -211,7 +211,16 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
-    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir))).as_ref().map(|_| ()).map_err(Clone::clone)
+    FOLDER
+        .get_or_init(|| {
+            folder().and_then(|dir| {
+                crate::neural_denoiser::init(&dir);
+                read(&dir)
+            })
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -642,6 +651,29 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+    if let Some((path, dxil)) = crate::neural_denoiser::entry_override(hash, stage) {
+        host.dxil = dxil.to_vec();
+        host.half_views.clear();
+        host.half_accesses = 0;
+        host.slot_views = host
+            .user_data
+            .iter()
+            .filter(|u| u.root == RootType::Table)
+            .map(|u| (u.slot, larp_shader::emit::EVERY_ENTRY))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        host.lds_meetings = [0; 2];
+        REPLACED.fetch_add(1, Relaxed);
+        tracing::info!(
+            hash,
+            stage,
+            file = %path.display(),
+            size = dxil.len(),
+            "neural denoiser: replaced entry compute shader with SM 6.10 INT8 dx::linalg DXIL"
+        );
+        return Some(path);
+    }
     let file = file(hash, stage)?;
     let with = match with_views(host, &file.views) {
         Ok(with) => with,

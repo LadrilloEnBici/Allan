@@ -29,6 +29,11 @@ function Find-Dxc {
         return $command.Source
     }
 
+    $bundled = Join-Path $PSScriptRoot '..\dxc\dxc.exe'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $bundled).Path
+    }
+
     $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     foreach ($root in @($kits, 'C:\VulkanSDK')) {
         $relativeDxc = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
@@ -93,17 +98,24 @@ $latestInclude = Get-ChildItem -LiteralPath (Join-Path $repo 'shaders') -File -R
     Sort-Object LastWriteTimeUtc -Descending |
     Select-Object -First 1
 $sources = @(Get-ChildItem -LiteralPath $shaderSource -File |
-    Where-Object Extension -In '.hlsl', '.views', '.interface')
+    Where-Object Extension -In '.hlsl', '.views', '.interface', '.toml', '.bin')
 if (-not ($sources | Where-Object Extension -EQ '.hlsl')) { throw 'No replacement shader sources found.' }
 
 $shaderFiles = foreach ($source in $sources) {
+    $isSm610 = $source.Name.EndsWith('.cs610.hlsl')
     $name = if ($source.Extension -eq '.hlsl') {
         [IO.Path]::ChangeExtension($source.Name, '.dxil')
     } else {
         $source.Name
     }
     $path = Join-Path $shaderOutput $name
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shader output '$path'." }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($isSm610) {
+            Write-Warning "Optional SM 6.10 shader output '$path' not present (requires DXC 1.10+); skipping."
+            continue
+        }
+        throw "Missing shader output '$path'."
+    }
     $output = Get-Item -LiteralPath $path
     if ($source.Extension -eq '.hlsl') {
         if ($output.Length -lt 32 -or $output.LastWriteTimeUtc -lt $source.LastWriteTimeUtc -or
@@ -128,7 +140,7 @@ $rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'MANU.
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^D3D12MA-(LICENSE|NOTICES)\.txt$'
-    'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$'
+    'shader-replace' = '^([0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)|neural_denoiser[a-z0-9_.-]*\.(dxil|toml|bin))$'
 }
 
 # A release folder where someone installed runtimes or copied personal data is in use.

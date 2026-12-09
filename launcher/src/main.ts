@@ -260,7 +260,12 @@ function isTitleModified(key: string): boolean {
 }
 
 function isLaunchModified(key: keyof LaunchOptions): boolean {
-  return config.launch[key] !== boot.defaultLaunch[key]
+  const cur = config.launch[key]
+  const def = boot.defaultLaunch[key]
+  if (typeof cur === 'number' && typeof def === 'number') {
+    return Math.abs(cur - def) > 1e-5
+  }
+  return cur !== def
 }
 
 function isFieldModified(key: string): boolean {
@@ -1219,6 +1224,12 @@ function renderTitleSettingRow(def: Definition): string {
 }
 
 function renderLaunchFieldRow(field: LaunchFieldMeta): string {
+  if (
+    (field.key === 'rtBypassGiIntensity' || field.key === 'rtBypassHdrClamp') &&
+    config.launch.rtBypass !== 'hemispheric'
+  ) {
+    return ''
+  }
   const id = field.control === 'dll' ? 'path-mfgUnlocker' : 'option-' + field.key
   const val = config.launch[field.key]
   const modified = isLaunchModified(field.key)
@@ -1291,6 +1302,21 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         <input id="${id}" type="checkbox" data-option="${esc(field.key)}"${val ? ' checked' : ''}${dim.disabled ? ' disabled' : ''}>
         <span class="switch-track"></span>
       </label>`
+  } else if (field.control === 'slider') {
+    const min = field.min ?? 0
+    const max = field.max ?? 1
+    const step = field.step ?? 0.01
+    const numVal = typeof val === 'number' && Number.isFinite(val) ? val : min
+    const clamped = Math.min(max, Math.max(min, numVal))
+    const pct = max > min ? Math.max(0, Math.min(100, ((clamped - min) / (max - min)) * 100)) : 0
+    const formatted = Number(clamped.toFixed(3))
+    controlHtml = `
+      <div class="kb-sens-control">
+        <input type="range" class="range" data-option-range="${esc(field.key)}"
+          min="${min}" max="${max}" step="${step}" value="${formatted}" style="--fill:${pct}%"${dim.disabled ? ' disabled' : ''}>
+        <input id="${id}" type="number" class="input num" data-option="${esc(field.key)}"
+          min="${min}" max="${max}" step="${step}" value="${formatted}"${dim.disabled ? ' disabled' : ''}>
+      </div>`
   } else {
     cellClass += ' num-cell'
     controlHtml = `
@@ -2970,7 +2996,9 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   let value: string | boolean | number | null = target.value
   if (target instanceof HTMLInputElement) {
     if (target.type === 'checkbox') value = target.checked
-    else if (target.type === 'number') value = target.value === '' ? null : target.valueAsNumber
+    else if (target.type === 'number' || target.type === 'range') {
+      value = target.value === '' ? null : target.valueAsNumber
+    }
   } else if (key === 'subrenderWorkers') {
     value = Number(target.value)
   }
@@ -2980,6 +3008,11 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   ) {
     setNotice(`Enter a valid number for ${field?.label ?? key}.`, true)
     return
+  }
+  if (typeof value === 'number' && field?.control === 'slider') {
+    const min = field.min ?? value
+    const max = field.max ?? value
+    value = Number(Math.min(max, Math.max(min, value)).toFixed(3))
   }
   setLaunchOptionValue(key, value)
 }
@@ -3760,6 +3793,8 @@ function wireEvents(): void {
       refreshSettingsViewPreservingFocus()
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
+    } else if (target.dataset.optionRange) {
+      handleLaunchInput(target, target.dataset.optionRange as keyof LaunchOptions)
     } else if (target.dataset.kbBool && bindingsState) {
       const key = target.dataset.kbBool as
         | 'nativeAim'
@@ -3816,6 +3851,17 @@ function wireEvents(): void {
       } else if (key === 'gamma') {
         saveTitleSetting(key, String(idx), undefined, 180)
         syncSliderInPlace(key)
+      }
+    } else if (target.dataset.optionRange) {
+      const key = target.dataset.optionRange as keyof LaunchOptions
+      const parsed = Number.parseFloat(target.value)
+      if (Number.isFinite(parsed)) {
+        const min = Number.parseFloat(target.min)
+        const max = Number.parseFloat(target.max)
+        const pct = max > min ? Math.max(0, Math.min(100, ((parsed - min) / (max - min)) * 100)) : 0
+        target.style.setProperty('--fill', `${pct}%`)
+        const numInput = document.querySelector<HTMLInputElement>(`input[data-option="${key}"]`)
+        if (numInput) numInput.value = String(Number(parsed.toFixed(3)))
       }
     } else if (target.dataset.kbRange && bindingsState) {
       const key = target.dataset.kbRange as 'aimSensitivity' | 'sensitivity'

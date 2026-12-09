@@ -1865,7 +1865,9 @@ pub(crate) fn purge_kept_under_pressure() {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    if f.used < f.target() {
+    // Only emergency-purge the kept cache when usage reaches >=92% of the budget,
+    // avoiding continuous CPU re-detiling churn during normal gameplay.
+    if f.budget == 0 || f.used < (f.budget / 100 * 92) {
         return;
     }
     let frame = crate::frame::current();

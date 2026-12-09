@@ -1,0 +1,22 @@
+# Allan — Neural Denoiser INT8 (DirectX 12 Shader Model 6.10 + dx::linalg)
+#
+# Configura el hash de entrada del denoiser de RTGI/reflejos que se reemplaza
+# por el MLP compacto en Tensor Cores (`neural_denoiser_int8.cs610.dxil`) y los
+# hashes de pasadas intermedias redundantes que se saltean como no-op con
+# reconciliacion segura de barreras UAV/SRV.
+#
+# Como obtener los hashes:
+#   1. Captura un frame con PIX o activa el log de shaders de vodka.exe.
+#   2. Identifica el primer compute dispatch del denoiser RT -> `entry_hash`.
+#   3. Lista las pasadas temporales/espaciales redundantes siguientes -> `skip_hashes`.
+#   4. Opcional: ejecuta con LARP_DUMP_DENOISER=1 para volcar pares de entrenamiento
+#      (noisy + depth + normal -> salida original) en `dumps/denoiser/`.
+#
+# Mientras `entry_hash` este vacio, el juego usa el denoiser SM 6.6 original sin cambios.
+
+entry_hash = ""
+skip_hashes = []
+shader = "neural_denoiser_int8.cs610.dxil"
+weights = "neural_denoiser_weights_dummy.bin"
+dump_dir = "dumps/denoiser"
+dump_max_frames = 8

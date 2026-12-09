@@ -61,6 +61,10 @@ pub struct LaunchOptions {
     pub xess_frame_generation: String,
     pub mfg_menu_key: String,
     pub vram_guard: String,
+    pub rt_bypass: String,
+    pub rt_bypass_gi_intensity: f32,
+    pub rt_bypass_hdr_clamp: f32,
+    pub neural_denoiser: bool,
 }
 
 impl Default for LaunchOptions {
@@ -87,6 +91,10 @@ impl Default for LaunchOptions {
             xess_frame_generation: "off".into(),
             mfg_menu_key: "insert".into(),
             vram_guard: "off".into(),
+            rt_bypass: "off".into(),
+            rt_bypass_gi_intensity: 0.06,
+            rt_bypass_hdr_clamp: 0.15,
+            neural_denoiser: false,
         }
     }
 }
@@ -210,6 +218,20 @@ impl Config {
         ensure!(
             matches!(options.vram_guard.as_str(), "off" | "balanced" | "aggressive"),
             "Choose a supported VRAM guard profile"
+        );
+        ensure!(
+            matches!(options.rt_bypass.as_str(), "off" | "hemispheric"),
+            "Choose a supported RT Bypass mode"
+        );
+        ensure!(
+            options.rt_bypass_gi_intensity.is_finite()
+                && (0.01..=0.25).contains(&options.rt_bypass_gi_intensity),
+            "RT Bypass GI intensity must be between 0.01 and 0.25"
+        );
+        ensure!(
+            options.rt_bypass_hdr_clamp.is_finite()
+                && (0.05..=0.50).contains(&options.rt_bypass_hdr_clamp),
+            "RT Bypass HDR soft-clamp must be between 0.05 and 0.50"
         );
         ensure!(
             matches!(options.console.as_str(), "series-x" | "series-s"),
@@ -452,6 +474,25 @@ mod tests {
             config.validate().unwrap_err().to_string(),
             "Choose a supported VRAM guard profile"
         );
+    }
+
+    #[test]
+    fn rt_bypass_and_neural_denoiser_defaults_and_bounds() {
+        let mut config = Config::default();
+        assert_eq!(config.launch.rt_bypass, "off");
+        assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
+        assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
+        assert!(!config.launch.neural_denoiser);
+        config.launch.rt_bypass = "hemispheric".into();
+        config.launch.rt_bypass_gi_intensity = 0.12;
+        config.launch.rt_bypass_hdr_clamp = 0.25;
+        config.launch.neural_denoiser = true;
+        config.validate().unwrap();
+        config.launch.rt_bypass_gi_intensity = 0.5;
+        assert!(config.validate().is_err());
+        config.launch.rt_bypass_gi_intensity = 0.06;
+        config.launch.rt_bypass_hdr_clamp = 0.01;
+        assert!(config.validate().is_err());
     }
 
     #[test]

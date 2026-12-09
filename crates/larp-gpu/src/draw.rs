@@ -4447,6 +4447,14 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        let compute_hash = p.stages.first().map(|s| s.shader.hash.as_str());
+        if let Some(hash) = compute_hash
+            && crate::neural_denoiser::should_skip_compute(hash)
+        {
+            crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
+            crate::neural_denoiser::note_skipped(hash);
+            return;
+        }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -4454,6 +4462,18 @@ impl State {
         self.observe_rr_dispatch(p);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        if let Some(hash) = compute_hash
+            && let Some(role) = crate::neural_denoiser::dump_role_for(hash)
+        {
+            let info = format!(
+                "roots={} tables={} root_srvs={} root_uavs={}",
+                self.roots_ref(true).len(),
+                p.stages.first().map_or(0, |s| s.plan.tables.len()),
+                p.stages.first().map_or(0, |s| s.root_srvs.len()),
+                p.stages.first().map_or(0, |s| s.root_uavs.len()),
+            );
+            crate::neural_denoiser::dump_capture(hash, role, [x, y, z], &info, None);
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -7241,6 +7261,13 @@ impl State {
             return false;
         }
         if exec_kind == DISPATCH {
+            if let Some(hash) = p.stages.first().map(|s| s.shader.hash.as_str())
+                && crate::neural_denoiser::should_skip_compute(hash)
+            {
+                crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
+                crate::neural_denoiser::note_skipped(hash);
+                return true;
+            }
             self.observe_rr_dispatch(p);
         }
         // Any dispatch/mesh or storing draw could modify indirect buffers read later.

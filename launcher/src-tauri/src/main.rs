@@ -6,6 +6,7 @@ mod hardware;
 mod manu_mfg;
 mod pcsetup;
 mod process;
+mod rt_bypass;
 mod runtimes;
 mod settings;
 mod updater;
@@ -76,7 +77,20 @@ fn check_path(key: String, path: PathBuf) -> Reply<()> {
 #[tauri::command]
 fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
     let _lock = state.settings_io.lock().unwrap();
-    reply(config.save(&state.base))
+    reply((|| {
+        config.save(&state.base)?;
+        if let Ok(data_dir) = config::data_dir(&config.paths.data_dir) {
+            let _ = rt_bypass::sync_settings_ini(&data_dir, &config.launch);
+        }
+        let resolved_shader_dir = if !config.paths.shader_replace.as_os_str().is_empty() {
+            Some(config.paths.shader_replace.clone())
+        } else {
+            let beside = state.base.join("shader-replace");
+            beside.is_dir().then_some(beside)
+        };
+        rt_bypass::sync_shaders(&state.base, resolved_shader_dir.as_deref(), &config.launch)?;
+        Ok(())
+    })())
 }
 
 #[tauri::command]

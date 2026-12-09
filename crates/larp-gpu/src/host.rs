@@ -1732,10 +1732,12 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+        let adapter_desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let adapter_name = adapter_desc.as_ref().map(|d| {
+            let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+            String::from_utf16_lossy(&d.Description[..end])
+        });
+        let nvidia = adapter_desc.is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
@@ -1743,6 +1745,7 @@ fn create() -> windows::core::Result<Host> {
                 "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
             );
         }
+        crate::linalg::init_host(&device, adapter_name);
         tracing::info!("host device: D3D12 device made");
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
         crate::pipeline::samplers::prime(&device);
@@ -7507,9 +7510,9 @@ impl Host {
         static PENDING: std::sync::Mutex<Option<PendingDefrag>> = std::sync::Mutex::new(None);
         static LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-        const DEFRAG_COOLDOWN_MS: u64 = 1_500;
-        const DEFRAG_MAX_BYTES: u64 = 16 << 20;
-        const DEFRAG_MAX_ALLOCS: u32 = 24;
+        const DEFRAG_COOLDOWN_MS: u64 = 5_000;
+        const DEFRAG_MAX_BYTES: u64 = 12 << 20;
+        const DEFRAG_MAX_ALLOCS: u32 = 16;
 
         let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pending) = slot.as_ref() {
@@ -7545,8 +7548,9 @@ impl Host {
         let Some(f) = crate::cardmem::figures() else {
             return;
         };
-        // Trigger whenever VRAM is at/above target, or above 80% of a tight budget.
-        if f.used < f.target() && !(crate::cardmem::tight_budget() && f.used >= f.budget / 10 * 8) {
+        // Only run defragmentation passes when VRAM actually reaches >=90% of budget
+        // so normal gameplay incurs zero extra CopyResource / SRV remake overhead.
+        if f.budget == 0 || f.used < (f.budget / 100 * 90) {
             return;
         }
         let Some((pool_idx, _slack)) = crate::texheap::pick_fragmented_pool() else {

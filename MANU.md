@@ -12,12 +12,28 @@ Only XeMFG fields in `RTXMFG-Universal.json` are changed. Other fields are prese
 
 ## VRAM Guard (8 GB)
 
-Settings → Graphics adds **VRAM Guard (8 GB)** (`Off`, `8 GB Balanced`, `8 GB XeFG`). When enabled, the launcher caps the effective `--card-budget` (6400 MB for Balanced, 6000 MB for 8 GB XeFG — always respecting a lower manual card budget) and sets:
+Settings → Graphics adds **VRAM Guard (8 GB)** (`Off`, `8 GB Balanced`, `8 GB XeFG`). When enabled, the launcher caps the effective `--card-budget` (6700 MB for Balanced, 6400 MB for 8 GB XeFG — always respecting a lower manual card budget) and sets:
 
-- `LARP_KEPT_MIPS_MB` (64 / 32), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (24 / 16).
+- `LARP_KEPT_MIPS_MB` (96 / 64), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (32 / 24).
 - `LARP_AUTO_TEXTURE_DROP` (1 / 2): dynamic hysteresis mip clamping in `cardmem.rs` when VRAM stays at/above 90% (or 95% for level 2), automatically recovering once VRAM drops to 78% or below.
-- `LARP_VRAM_PRESSURE_RELIEF=1`: aggressive kept-mip purge under pressure, 1 s idle spare-heap release in `heaps.rs`, cold read-only `Shadow` demotion from VRAM back to system RAM (`L0`) up to 64 MiB/s in `shadow.rs`, and `D3D12_RESIDENCY_PRIORITY_LOW` hints on remaining cold VRAM shadows.
-- `LARP_VRAM_DEFRAG=1`: asynchronous, zero-stall D3D12MA texture-pool defragmentation (`d3d12ma/shim.cpp`, `texheap.rs`, `texevents.rs`, `host.rs`) relocating up to 16 MiB / 24 read-only streamed textures per pass via GPU `CopyResource` + SRV remake and waiting on `host::finished()` before `EndPass` frees emptied D3D12 heaps back to Windows.
+- `LARP_VRAM_PRESSURE_RELIEF=1`: emergency kept-mip purge (only when `used >= 92%` of budget), 1 s idle spare-heap release in `heaps.rs`, cold read-only `Shadow` demotion from VRAM back to system RAM (`L0`) after 15 s / 180 frames idle (up to 32 MiB/s) in `shadow.rs`, and `D3D12_RESIDENCY_PRIORITY_LOW` hints on remaining cold VRAM shadows.
+- `LARP_VRAM_DEFRAG=1`: asynchronous, zero-stall D3D12MA texture-pool defragmentation (`d3d12ma/shim.cpp`, `texheap.rs`, `texevents.rs`, `host.rs`) triggered only under high VRAM pressure (`>= 90%`, 5 s cooldown), relocating up to 12 MiB / 16 read-only streamed textures per pass via GPU `CopyResource` + SRV remake and waiting on `host::finished()` before `EndPass` frees emptied D3D12 heaps back to Windows.
+
+## RT Bypass (Fallback Hemisférico) & Calibración HDR
+
+Settings → Graphics adds **RT Bypass** (`Off` / `Hemisférico (Máx FPS)`):
+
+- When set to `Hemisférico`, shows two linear HDR calibration sliders/inputs persisted to `launcher-config.json` and `settings.ini`:
+  - **Intensidad GI (Lineal):** `0.01` – `0.25` (default `0.06`, `LARP_RT_BYPASS_GI_INTENSITY`).
+  - **Tope HDR / Soft-Clamp:** `0.05` – `0.50` (default `0.15`, `LARP_RT_BYPASS_HDR_CLAMP`).
+- Reads editable target shader hashes from `rt_bypass_hashes.json` beside the launcher (populated from PIX captures without recompiling), injects `#define GI_INTENSITY` and `#define MAX_GI` into the hemispheric HLSL template (sky + ground bounce + interior floor + HDR soft-clamp), compiles to `.dxil` with DXC when available, and deploys to `shader-replace/` using `.manu-backup` preservation.
+- Returning to `Off` restores any `.manu-backup` files or deletes the generated files cleanly.
+
+## DirectX 12 SM 6.10, `dx::linalg` INT8 & Neural Denoiser
+
+- **Agility SDK 1.621.0 + DXC 1.10.2611.19:** `vodka.exe` exports `D3D12SDKVersion = 621`, `scripts/get-runtimes.ps1` and the launcher Runtimes tab fetch verified Agility SDK `1.621.0` and optional `DXC 1.10.2611.19`.
+- **Hardware detection (`crates/larp-gpu/src/linalg.rs` + `vodka gpu-caps`):** Probes `D3D_SHADER_MODEL_6_10`, `D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT` (Tier 1.0), and INT8 Cooperative Vector / Wave MMA matrix operations via `CheckFeatureSupport`. Logged on startup and displayed in **PC Setup**. If unsupported, `LARP_NEURAL_DENOISER=1` auto-disables and falls back cleanly to stock SM 6.6.
+- **Neural Denoiser INT8 (`LARP_NEURAL_DENOISER=1`):** Controlled from Settings → Graphics and configured via `shader-replace/neural_denoiser.toml` (`entry_hash`, `skip_hashes`, `weights`). Replaces `entry_hash` with the 3-layer 16×16 INT8 MLP `cs_6_10` shader (`shaders/replace/neural_denoiser_int8.cs610.hlsl`, loading INT8 weights once per threadgroup in `groupshared` memory, shipped with `neural_denoiser_weights_dummy.bin`), skips `skip_hashes` with Enhanced Barrier UAV/SRV reconciliation, and supports `LARP_DUMP_DENOISER=1` to dump training captures to `dumps/denoiser/` for PyTorch INT8 quantization.
 
 ## Menu
 

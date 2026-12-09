@@ -79,6 +79,8 @@ pub mod dxgi;
 pub mod fence;
 pub mod frame;
 pub mod hdr;
+pub mod linalg;
+pub mod neural_denoiser;
 mod finals;
 pub mod cardzones;
 mod fillclose;

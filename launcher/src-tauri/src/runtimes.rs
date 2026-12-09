@@ -54,23 +54,55 @@ struct Package {
 const PACKAGES: &[Package] = &[
     Package {
         id: "agility",
-        title: "Direct3D 12 Agility SDK 1.620.2",
-        detail: "Microsoft’s Direct3D 12 runtime.",
+        title: "Direct3D 12 Agility SDK 1.621.0",
+        detail: "Microsoft’s Direct3D 12 runtime (Shader Model 6.10 + LinAlg).",
         folder: "D3D12",
         source: Source::Archive {
-            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
-            pin: None,
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg",
+            pin: Some("560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141"),
         },
         members: &[
             Member::new(
                 "D3D12Core.dll",
                 "build/native/bin/x64/D3D12Core.dll",
-                "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+                "156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF",
             ),
             Member::new(
                 "LICENSE.txt",
                 "LICENSE.txt",
                 "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
+            ),
+        ],
+    },
+    Package {
+        id: "dxc",
+        title: "DirectX Shader Compiler 1.10.2611.19",
+        detail: "Compiles RT Bypass and SM 6.10 (dx::linalg) replacement shaders.",
+        folder: "dxc",
+        source: Source::Archive {
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.10.2611.19/microsoft.direct3d.dxc.1.10.2611.19.nupkg",
+            pin: Some("DF55C8830E00DBDA9B43331BC9FDED0C48F9429F5CA1A5349D8B5AAC4BB22A9D"),
+        },
+        members: &[
+            Member::new(
+                "dxc.exe",
+                "build/native/bin/x64/dxc.exe",
+                "B72F208E5DF4D40C7EB52A241942F49F88DCCC377AF6701B4B575F80A8B1CC0C",
+            ),
+            Member::new(
+                "dxcompiler.dll",
+                "build/native/bin/x64/dxcompiler.dll",
+                "518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238",
+            ),
+            Member::new(
+                "dxil.dll",
+                "build/native/bin/x64/dxil.dll",
+                "5F85C590A2580C261C8969D1667B8FFEB9BD4BB4E983E067EC880AE4E7039B85",
+            ),
+            Member::new(
+                "LICENSE-LLVM.txt",
+                "LICENSE-LLVM.txt",
+                "729615317E28DD03907E46F0FC3B5E88F7853CEE61D1A1471D2749335516B46F",
             ),
         ],
     },

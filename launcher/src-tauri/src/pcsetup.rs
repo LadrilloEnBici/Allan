@@ -477,6 +477,106 @@ fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
     Check::new("memory", title, status, notes.join(" "))
 }
 
+fn parse_gpu_caps(text: &str) -> Option<(String, bool, String, bool, bool, bool)> {
+    let mut sm = None;
+    let mut sm610 = false;
+    let mut tier = "0x0".to_owned();
+    let mut coop_vec = false;
+    let mut wave_mma = false;
+    let mut ready = false;
+    for line in text.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match k {
+            "sm" => sm = Some(v.to_owned()),
+            "sm610" => sm610 = v == "true",
+            "linalg_tier" => tier = v.to_owned(),
+            "int8_coop_vec" => coop_vec = v == "true",
+            "int8_wave_mma" => wave_mma = v == "true",
+            "neural_ready" => ready = v == "true",
+            _ => {}
+        }
+    }
+    Some((sm?, sm610, tier, coop_vec, wave_mma, ready))
+}
+
+fn check_sm610_linalg(exe: &Path) -> Check {
+    let title = "Shader Model 6.10 & LinAlg INT8 (Tensor Cores)";
+    if !exe.is_file() {
+        return Check::new(
+            "sm610",
+            title,
+            Status::Info,
+            "Set the path to vodka.exe (with Agility SDK 1.621 in D3D12\\) to probe SM 6.10 and LinAlg INT8 support.",
+        );
+    }
+    let Some(out) = command(exe).arg("gpu-caps").output().ok() else {
+        return Check::new(
+            "sm610",
+            title,
+            Status::Info,
+            "Could not run vodka.exe gpu-caps; Neural Denoiser will safely fall back to SM 6.6 if unsupported.",
+        );
+    };
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let detail = if err.contains("D3D12CreateDevice") || err.contains("0x887A") {
+            "Agility SDK 1.621 (D3D12\\D3D12Core.dll) is missing or outdated. Install/update Direct3D 12 Agility SDK in Runtimes."
+                .to_owned()
+        } else {
+            format!(
+                "SM 6.10 capability probe unavailable ({}). Neural Denoiser falls back to SM 6.6.",
+                err.trim()
+            )
+        };
+        return Check::new("sm610", title, Status::Warn, detail);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some((sm, sm610, tier, coop_vec, wave_mma, ready)) = parse_gpu_caps(&stdout) else {
+        return Check::new(
+            "sm610",
+            title,
+            Status::Info,
+            "Could not parse SM 6.10 capabilities from vodka.exe.",
+        );
+    };
+    if ready {
+        let ops = match (coop_vec, wave_mma) {
+            (true, true) => "Cooperative Vectors INT8 + Wave MMA INT8",
+            (true, false) => "Cooperative Vectors INT8",
+            (false, true) => "Wave MMA INT8",
+            (false, false) => "LinAlg",
+        };
+        Check::new(
+            "sm610",
+            title,
+            Status::Ok,
+            format!(
+                "SM {sm} + LinAlg Tier {tier} ({ops}) ready. Neural Denoiser INT8 can accelerate on Tensor Cores."
+            ),
+        )
+    } else if sm610 {
+        Check::new(
+            "sm610",
+            title,
+            Status::Info,
+            format!(
+                "SM {sm} detected, but LinAlg INT8 (tier {tier}) is not exposed by the current GPU driver. Neural Denoiser auto-falls back to SM 6.6; RT Bypass Hemispheric works normally."
+            ),
+        )
+    } else {
+        Check::new(
+            "sm610",
+            title,
+            Status::Info,
+            format!(
+                "Highest Shader Model is SM {sm} (LinAlg tier {tier}). Neural Denoiser auto-disables and falls back cleanly to SM 6.6; RT Bypass Hemispheric works normally."
+            ),
+        )
+    }
+}
+
 /// Every check, for the launcher's config and the settings it read.
 pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
@@ -484,6 +584,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     let exe = &config.paths.larp_exe;
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
+    checks.push(check_sm610_linalg(exe));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
     checks.extend(check_nvprofile(&facts, exe, root));

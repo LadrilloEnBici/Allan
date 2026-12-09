@@ -220,19 +220,19 @@ struct VramGuardProfile {
 fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
     match mode {
         "balanced" => Some(VramGuardProfile {
-            card_budget_cap_mb: 6400,
-            kept_mips_mb: 64,
+            card_budget_cap_mb: 6700,
+            kept_mips_mb: 96,
             tex_block_mb: 16,
-            bury_lag: 24,
+            bury_lag: 32,
             auto_texture_drop: 1,
             pressure_relief: true,
             vram_defrag: true,
         }),
         "aggressive" => Some(VramGuardProfile {
-            card_budget_cap_mb: 6000,
-            kept_mips_mb: 32,
+            card_budget_cap_mb: 6400,
+            kept_mips_mb: 64,
             tex_block_mb: 16,
-            bury_lag: 16,
+            bury_lag: 24,
             auto_texture_drop: 2,
             pressure_relief: true,
             vram_defrag: true,
@@ -289,13 +289,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             root.join("shader-replace").display()
         );
     };
-    child.env("LARP_SHADER_REPLACE", dir);
+    child.env("LARP_SHADER_REPLACE", &dir);
     if kind == Kind::Shaders {
         return Ok(child);
     }
 
     config::validate_path("bindings", &paths.bindings)?;
     let data = config::data_dir(&paths.data_dir)?;
+    let _ = crate::rt_bypass::sync_settings_ini(&data, &config.launch);
+    crate::rt_bypass::sync_shaders(root, Some(&dir), &config.launch)?;
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
@@ -397,7 +399,20 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_PERF_OVERLAY",
             if launch.perf_overlay { "1" } else { "0" },
         )
-        .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+        .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" })
+        .env("LARP_RT_BYPASS", &launch.rt_bypass)
+        .env(
+            "LARP_RT_BYPASS_GI_INTENSITY",
+            format!("{:.4}", launch.rt_bypass_gi_intensity),
+        )
+        .env(
+            "LARP_RT_BYPASS_HDR_CLAMP",
+            format!("{:.4}", launch.rt_bypass_hdr_clamp),
+        )
+        .env(
+            "LARP_NEURAL_DENOISER",
+            if launch.neural_denoiser { "1" } else { "0" },
+        );
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
     }
@@ -1082,10 +1097,10 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        assert!(args.windows(2).any(|w| w == ["--card-budget", "6400"]));
-        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "64");
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "6700"]));
+        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "96");
         assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
-        assert_eq!(vars["LARP_BURY_LAG"], "24");
+        assert_eq!(vars["LARP_BURY_LAG"], "32");
         assert_eq!(vars["LARP_AUTO_TEXTURE_DROP"], "1");
         assert_eq!(vars["LARP_VRAM_PRESSURE_RELIEF"], "1");
         assert_eq!(vars["LARP_VRAM_DEFRAG"], "1");
@@ -1097,10 +1112,10 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        assert!(args.windows(2).any(|w| w == ["--card-budget", "6000"]));
-        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "32");
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "6400"]));
+        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "64");
         assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
-        assert_eq!(vars["LARP_BURY_LAG"], "16");
+        assert_eq!(vars["LARP_BURY_LAG"], "24");
         assert_eq!(vars["LARP_AUTO_TEXTURE_DROP"], "2");
         assert_eq!(vars["LARP_VRAM_PRESSURE_RELIEF"], "1");
         assert_eq!(vars["LARP_VRAM_DEFRAG"], "1");

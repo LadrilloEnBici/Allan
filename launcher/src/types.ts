@@ -40,6 +40,10 @@ export interface LaunchOptions {
   xessFrameGeneration: string
   mfgMenuKey: string
   vramGuard: string
+  rtBypass: string
+  rtBypassGiIntensity: number
+  rtBypassHdrClamp: number
+  neuralDenoiser: boolean
 }
 
 export interface Theme {

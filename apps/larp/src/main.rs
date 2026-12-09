@@ -155,6 +155,9 @@ enum Command {
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    /// Probe host DirectX 12 Shader Model 6.10 and LinAlg INT8 (Tensor Core)
+    /// capabilities using the bundled Agility SDK 1.621 runtime.
+    GpuCaps,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -229,6 +232,13 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::GpuCaps => match larp_gpu::linalg::probe_standalone() {
+            Ok(caps) => {
+                print!("{}", caps.to_kv());
+                Ok(())
+            }
+            Err(err) => anyhow::bail!("{err}"),
+        },
     }
 }
 

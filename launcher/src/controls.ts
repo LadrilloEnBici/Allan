@@ -54,7 +54,7 @@ export const pathFields: PathFieldMeta[] = [
   },
 ]
 
-export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll'
+export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'slider' | 'dll'
 
 export interface LaunchFieldMeta {
   key: keyof LaunchOptions
@@ -66,6 +66,7 @@ export interface LaunchFieldMeta {
   unit?: string
   min?: number
   max?: number
+  step?: number
 }
 
 const pairChoices = (...values: string[]): [string, string][] => values.map(v => [v, v])
@@ -89,13 +90,51 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vramGuard',
     label: 'VRAM Guard (8 GB)',
     description:
-      'Caps effective card budget, shrinks D3D12MA texture blocks (16 MiB) and kept cache, enables dynamic Auto-Mip Clamping, cold shadow demotion to system RAM, and async D3D12MA VRAM defragmentation. Balanced: 6400 MB / auto-mip up to 1. 8 GB XeFG: 6000 MB / auto-mip up to 2.',
+      'Caps effective card budget, shrinks D3D12MA texture blocks (16 MiB) and kept cache, enables dynamic Auto-Mip Clamping, cold shadow demotion to system RAM, and async D3D12MA VRAM defragmentation. Balanced: 6700 MB / auto-mip up to 1. 8 GB XeFG: 6400 MB / auto-mip up to 2.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
       ['balanced', '8 GB Balanced'],
       ['aggressive', '8 GB XeFG'],
     ],
+  },
+  {
+    key: 'rtBypass',
+    label: 'RT Bypass',
+    description:
+      'Reemplaza los shaders de RTGI definidos en rt_bypass_hashes.json por un fallback hemisférico liviano en shader-replace/ (con respaldo automático .manu-backup) y calibración HDR para evitar luces altas quemadas o exceso de bloom.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['hemispheric', 'Hemisférico (Máx FPS)'],
+    ],
+  },
+  {
+    key: 'rtBypassGiIntensity',
+    label: 'Intensidad GI (Lineal)',
+    description:
+      'Escala lineal de la iluminación ambiental hemisférica (cielo + rebote de suelo + piso mínimo de interiores). Rango: 0.01 a 0.25.',
+    control: 'slider',
+    min: 0.01,
+    max: 0.25,
+    step: 0.01,
+  },
+  {
+    key: 'rtBypassHdrClamp',
+    label: 'Tope HDR / Soft-Clamp',
+    description:
+      'Compresión suave (MAX_GI) en el buffer HDR lineal para impedir que se dispare el auto-exposure o se queme el bloom. Rango: 0.05 a 0.50.',
+    control: 'slider',
+    min: 0.05,
+    max: 0.5,
+    step: 0.01,
+  },
+  {
+    key: 'neuralDenoiser',
+    label: 'Neural Denoiser (SM 6.10 LinAlg INT8)',
+    description:
+      'Descarga el denoiser de RT a los Tensor Cores usando Shader Model 6.10 y dx::linalg INT8 (shaders/replace/neural_denoiser.toml). Si el hardware o driver no soporta SM 6.10 / Cooperative Vectors INT8, vuelve automáticamente a SM 6.6.',
+    control: 'toggle',
   },
   {
     key: 'console',
@@ -351,6 +390,10 @@ export const graphicsTabFields: string[] = [
   'frame_rate',
   'texture_detail',
   'vramGuard',
+  'rtBypass',
+  'rtBypassGiIntensity',
+  'rtBypassHdrClamp',
+  'neuralDenoiser',
   'gamma',
   'perfOverlay',
 ]
@@ -525,7 +568,8 @@ export const advancedGroups = [
 ]
 
 export const runtimeHighlights: Record<string, string> = {
-  agility: 'Core D3D12',
+  agility: 'Core D3D12 (SM 6.10)',
+  dxc: 'SM 6.10 / LinAlg Shader Compiler',
   sdl: 'Window & Input',
   dlss: 'RTX Upscaling',
   'dlss-rr': 'RTX Ray Reconstruction',

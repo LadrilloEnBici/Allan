@@ -7,10 +7,15 @@ Upstream VODKA community: **[Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)**
 This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
 - Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
 - **VRAM Guard (8 GB)** (`Off` / `8 GB Balanced` / `8 GB XeFG`) across both launcher and engine (`vodka.exe`):
-  - Caps `--card-budget` (6400 MB / 6000 MB) and tunes `LARP_KEPT_MIPS_MB`, `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG`.
+  - Caps `--card-budget` (6700 MB / 6400 MB) and tunes `LARP_KEPT_MIPS_MB` (96 / 64), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (32 / 24).
   - **Dynamic Auto-Mip Clamping (`LARP_AUTO_TEXTURE_DROP=1|2`)** with hysteresis (`>=90%` for 3 s steps mip drop up; `<=78%` for 8 s restores full detail, always preserving the player's manual `texture_detail` floor).
-  - **Active VRAM Pressure Relief (`LARP_VRAM_PRESSURE_RELIEF=1`)**: purges unused kept mip cache, speeds up empty 128 MiB spare heap release (5 s → 1 s), demotes cold read-only `Shadow` buffers from VRAM back to system RAM (`L0`) up to 64 MiB/s (eligible for `placeline` re-promotion when room returns), and hints remaining cold VRAM shadows as `D3D12_RESIDENCY_PRIORITY_LOW`.
-  - **Async D3D12MA VRAM Defragmentation (`LARP_VRAM_DEFRAG=1`)**: incrementally compacts fragmented non-RT texture pools (`D3D12MA::DefragmentationContext`, up to 16 MiB / 24 textures per pass) via GPU `CopyResource` + live SRV remake (`descriptor::remake`) with fence-synchronized `EndPass` and deferred-free safety gate, returning emptied 16 MiB heaps to Windows without GPU stalls.
+  - **Active VRAM Pressure Relief (`LARP_VRAM_PRESSURE_RELIEF=1`)**: emergency kept-mip purge (`>=92%` budget), 1 s idle spare-heap release, cold read-only `Shadow` demotion from VRAM back to system RAM (`L0`, 15 s / 180 frames idle, up to 32 MiB/s), and `D3D12_RESIDENCY_PRIORITY_LOW` hints on remaining cold VRAM shadows.
+  - **Async D3D12MA VRAM Defragmentation (`LARP_VRAM_DEFRAG=1`)**: incrementally compacts fragmented non-RT texture pools under high pressure (`>=90%`, 5 s cooldown, up to 12 MiB / 16 textures per pass) via GPU `CopyResource` + live SRV remake (`descriptor::remake`) with fence-synchronized `EndPass` and deferred-free safety gate, returning emptied 16 MiB heaps to Windows without GPU stalls.
+- **RT Bypass (Fallback Hemisférico + Calibración HDR)** in Settings → Graphics (`Off` / `Hemisférico (Máx FPS)`): deploys a linear hemispheric GI replacement shader (`GI_INTENSITY` `0.01–0.25`, `MAX_GI` HDR soft-clamp `0.05–0.50`) from editable `rt_bypass_hashes.json` into `shader-replace/` with automatic `.manu-backup` preservation and clean restore on `Off`.
+- **DirectX 12 SM 6.10 + `dx::linalg` INT8 Neural Denoiser (`LARP_NEURAL_DENOISER=1`)**:
+  - Upgraded to **Direct3D 12 Agility SDK 1.621.0** (`D3D12SDKVersion = 621`) and **DXC 1.10.2611.19** (`cs_6_10`).
+  - Probes hardware/driver SM 6.10 and LinAlg INT8 support (`vodka gpu-caps`, surfaced in **PC Setup**), automatically falling back to stock SM 6.6 if unsupported.
+  - Ships a 3-layer 16×16 INT8 MLP `cs_6_10` compute shader (`shaders/replace/neural_denoiser_int8.cs610.hlsl`, `groupshared` weights, dummy INT8 weights binary), `neural_denoiser.toml` (`entry_hash` + `skip_hashes` with Enhanced Barrier UAV/SRV reconciliation), and optional `LARP_DUMP_DENOISER=1` training-pair dumper.
 - Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
 - Disabled upstream auto-updater so custom builds are not overwritten.
 
@@ -29,7 +34,7 @@ See [MANU.md](MANU.md) for Allan's build steps and technical notes.
 - **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
 - A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
+- Microsoft Direct3D 12 Agility SDK 1.621.0 beside the executable. The downloader also offers DXC 1.10 (SM 6.10 / LinAlg), DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
 
 ## Quick start
 

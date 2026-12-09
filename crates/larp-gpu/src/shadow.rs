@@ -5346,9 +5346,9 @@ fn mirrored_system_only(start: u64, len: u64) -> Option<Shadow> {
 /// as `D3D12_RESIDENCY_PRIORITY_LOW` so VidMM evicts them before hot render targets
 /// or Frame Generation buffers.
 pub(crate) fn demote_cold_carded() {
-    const DEMOTE_IDLE_MS: u64 = 4_000;
-    const DEMOTE_IDLE_FRAMES: u64 = 60;
-    const DEMOTE_PER_SWEEP: u64 = 64 << 20;
+    const DEMOTE_IDLE_MS: u64 = 15_000;
+    const DEMOTE_IDLE_FRAMES: u64 = 180;
+    const DEMOTE_PER_SWEEP: u64 = 32 << 20;
 
     if !crate::cardmem::pressure_relief() {
         return;
@@ -5356,7 +5356,9 @@ pub(crate) fn demote_cold_carded() {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    if f.used < f.target() {
+    // Only demote cold VRAM shadows to system RAM under genuine >=92% VRAM pressure
+    // so active shadows stay at full GDDR6 bandwidth during normal gameplay.
+    if f.budget == 0 || f.used < (f.budget / 100 * 92) {
         return;
     }
 
