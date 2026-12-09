@@ -38,7 +38,7 @@ See [MANU.md](MANU.md) for Allan's build steps and technical notes.
 
 ## Quick start
 
-Download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
+Download `allan_win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\allan_win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
 ### GUI launcher
 

@@ -3,7 +3,6 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
-import allanLogo from './assets/allan-logo.png'
 import allanMark from './assets/allan-mark.png'
 import {
   advancedEngineFields,
@@ -4138,8 +4137,7 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="Allan Port">
-            <img class="wordmark-logo" src="${allanLogo}" alt="Allan Port" draggable="false" data-tauri-drag-region />
+          <div class="wordmark" data-tauri-drag-region aria-label="Allan">
             <img class="wordmark-mark" src="${allanMark}" alt="Allan" draggable="false" data-tauri-drag-region />
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">

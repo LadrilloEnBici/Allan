@@ -128,7 +128,7 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
-$package = 'allan-win64'
+$package = 'allan_win64'
 $zipName = "$package.zip"
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
