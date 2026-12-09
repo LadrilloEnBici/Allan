@@ -4,6 +4,7 @@
 
 This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
 - Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
+- **VRAM Guard (8 GB)** launcher profiles (`Off` / `8 GB Balanced` / `8 GB XeFG`) that cap `--card-budget` (6400 MB / 6000 MB) and tune `LARP_KEPT_MIPS_MB`, `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` to leave headroom for Frame Generation on 8 GB GPUs.
 - Configurable MFG Unlocker overlay menu hotkey (`Insert`, `Backspace`, `F11`, or `Keep existing`) with `.manu-backup` preservation.
 - Disabled upstream auto-updater so custom builds are not overwritten.
 

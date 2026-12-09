@@ -10,6 +10,10 @@ The bridge requires Streamline, MFG Unlocker and Intel's SDK 3.0.2 runtime pair 
 
 Only XeMFG fields in `RTXMFG-Universal.json` are changed. Other fields are preserved, original files receive `.manu-backup` copies, and malformed JSON is refused rather than overwritten. The standalone switch is numeric 0/1, matching the MFG parser.
 
+## VRAM Guard (8 GB)
+
+Settings → Graphics adds **VRAM Guard (8 GB)** (`Off`, `8 GB Balanced`, `8 GB XeFG`). When enabled, the launcher caps the effective `--card-budget` (6400 MB for Balanced, 6000 MB for 8 GB XeFG — always respecting a lower manual card budget) and sets `LARP_KEPT_MIPS_MB` (64 / 32), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (24 / 16) so 8 GB GPUs retain headroom for Frame Generation.
+
 ## Menu
 
 The shortcut defaults to Insert. Backspace, F11 and Keep existing are also available. Changes apply on next launch. The local package requests automatic menu opening on its first foreground launch. This is a workaround for missing hotkey input, not a verified input-hook fix.

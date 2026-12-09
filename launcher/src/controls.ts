@@ -86,6 +86,18 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [['insert', 'Insert'], ['backspace', 'Backspace'], ['f11', 'F11'], ['keep', 'Keep existing']],
   },
   {
+    key: 'vramGuard',
+    label: 'VRAM Guard (8 GB)',
+    description:
+      'Caps effective card budget and shrinks kept texture cache, D3D12MA texture blocks (16 MiB), and retirement lag to reduce 8 GB VRAM overflow with Frame Generation. Balanced: 6400 MB / 64 MiB cache. 8 GB XeFG: 6000 MB / 32 MiB cache.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['balanced', '8 GB Balanced'],
+      ['aggressive', '8 GB XeFG'],
+    ],
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
@@ -331,6 +343,7 @@ export const graphicsTabFields: string[] = [
   'resolution',
   'frame_rate',
   'texture_detail',
+  'vramGuard',
   'gamma',
   'perfOverlay',
 ]

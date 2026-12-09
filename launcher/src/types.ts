@@ -38,6 +38,7 @@ export interface LaunchOptions {
   mfgUnlocker: string
   xessFrameGeneration: string
   mfgMenuKey: string
+  vramGuard: string
 }
 
 export interface Theme {

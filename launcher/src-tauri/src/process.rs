@@ -164,6 +164,32 @@ fn overlay_theme_env(theme: &config::Theme) -> String {
     parts.join(";")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VramGuardProfile {
+    card_budget_cap_mb: u64,
+    kept_mips_mb: u64,
+    tex_block_mb: u64,
+    bury_lag: u64,
+}
+
+fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
+    match mode {
+        "balanced" => Some(VramGuardProfile {
+            card_budget_cap_mb: 6400,
+            kept_mips_mb: 64,
+            tex_block_mb: 16,
+            bury_lag: 24,
+        }),
+        "aggressive" => Some(VramGuardProfile {
+            card_budget_cap_mb: 6000,
+            kept_mips_mb: 32,
+            tex_block_mb: 16,
+            bury_lag: 16,
+        }),
+        _ => None,
+    }
+}
+
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let paths = &config.paths;
     let mut child = command(&paths.larp_exe);
@@ -318,6 +344,18 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
+    let vram_guard = vram_guard_profile(&launch.vram_guard);
+    if let Some(profile) = vram_guard {
+        child
+            .env("LARP_KEPT_MIPS_MB", profile.kept_mips_mb.to_string())
+            .env("LARP_TEX_BLOCK_MB", profile.tex_block_mb.to_string())
+            .env("LARP_BURY_LAG", profile.bury_lag.to_string());
+    }
+    let effective_card_budget = match (launch.card_budget, vram_guard) {
+        (Some(custom), Some(profile)) => Some(custom.min(profile.card_budget_cap_mb)),
+        (None, Some(profile)) => Some(profile.card_budget_cap_mb),
+        (custom, None) => custom,
+    };
 
     child
         .arg("run")
@@ -326,7 +364,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .args(["--console", &launch.console]);
     for (flag, value) in [
         ("--stream-budget", launch.stream_budget),
-        ("--card-budget", launch.card_budget),
+        ("--card-budget", effective_card_budget),
     ] {
         if let Some(value) = value {
             child.arg(flag).arg(value.to_string());
@@ -833,6 +871,61 @@ mod tests {
             env[std::ffi::OsStr::new("LARP_DLSS_INT8_DIR")],
             Some(runtime.as_os_str())
         );
+    }
+
+    #[test]
+    fn vram_guard_applies_profiles_and_respects_lower_card_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("allan");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.card_budget = Some(7700);
+
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "7700"]));
+        assert!(!child.get_envs().any(|(k, v)| k == "LARP_KEPT_MIPS_MB" && v.is_some()));
+
+        config.launch.vram_guard = "balanced".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let vars: std::collections::HashMap<_, _> = child
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "6400"]));
+        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "64");
+        assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
+        assert_eq!(vars["LARP_BURY_LAG"], "24");
+
+        config.launch.vram_guard = "aggressive".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let vars: std::collections::HashMap<_, _> = child
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "6000"]));
+        assert_eq!(vars["LARP_KEPT_MIPS_MB"], "32");
+        assert_eq!(vars["LARP_TEX_BLOCK_MB"], "16");
+        assert_eq!(vars["LARP_BURY_LAG"], "16");
+
+        config.launch.card_budget = Some(5500);
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--card-budget", "5500"]));
     }
 
     #[test]

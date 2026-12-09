@@ -59,6 +59,7 @@ pub struct LaunchOptions {
     pub mfg_unlocker: PathBuf,
     pub xess_frame_generation: String,
     pub mfg_menu_key: String,
+    pub vram_guard: String,
 }
 
 impl Default for LaunchOptions {
@@ -83,6 +84,7 @@ impl Default for LaunchOptions {
             mfg_unlocker: PathBuf::new(),
             xess_frame_generation: "off".into(),
             mfg_menu_key: "insert".into(),
+            vram_guard: "off".into(),
         }
     }
 }
@@ -203,6 +205,10 @@ impl Config {
         let options = &self.launch;
         ensure!(matches!(options.xess_frame_generation.as_str(), "off" | "2x" | "3x" | "4x"), "Choose a supported XeSS frame multiplier");
         ensure!(matches!(options.mfg_menu_key.as_str(), "keep" | "insert" | "backspace" | "f11"), "Choose a supported MFG menu key");
+        ensure!(
+            matches!(options.vram_guard.as_str(), "off" | "balanced" | "aggressive"),
+            "Choose a supported VRAM guard profile"
+        );
         ensure!(
             matches!(options.console.as_str(), "series-x" | "series-s"),
             "Choose a console"
@@ -429,6 +435,21 @@ mod tests {
         };
         assert!(migrate_core_exe(&mut paths, None));
         assert_eq!(paths.larp_exe, vodka);
+    }
+
+    #[test]
+    fn vram_guard_defaults_to_off_and_validates_profiles() {
+        let mut config = Config::default();
+        assert_eq!(config.launch.vram_guard, "off");
+        for mode in ["off", "balanced", "aggressive"] {
+            config.launch.vram_guard = mode.into();
+            config.validate().unwrap();
+        }
+        config.launch.vram_guard = "ultra".into();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Choose a supported VRAM guard profile"
+        );
     }
 
     #[test]
