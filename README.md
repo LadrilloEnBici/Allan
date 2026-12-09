@@ -1,6 +1,8 @@
 # Allan
 
-**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.7, commit `4cfce85`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
+**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.13, commit `71d68b8`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
+
+Upstream VODKA community: **[Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[Support skuza on Ko-fi](https://ko-fi.com/skuza)**
 
 This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
 - Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
@@ -16,8 +18,15 @@ See [MANU.md](MANU.md) for Allan's build steps and technical notes.
 
 **This repository and its releases contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries (NVIDIA DLSS/Streamline, AMD FSR, Intel XeSS, MFG-Unlocker).** Supply your own copy of the Xbox Series title and external runtimes under their respective license terms. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
+## Community & support
+
+- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
+- Support development: [Ko-fi](https://ko-fi.com/skuza)
+- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+
 ## Requirements
 
+- **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
 - A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
 - Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
@@ -59,7 +68,19 @@ frame_generation = 2x
 reflex = on
 ```
 
-On AMD and Intel GPUs, select **FSR** for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+
+### PC Setup
+
+The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
+
+### Mods
+
+`.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
+
+### Ultrawide (built-in VI-Ultrawide)
+
+Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
 
 ### Native PC Keyboard & Mouse Controls
 
@@ -149,7 +170,7 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 
 **Allan** and upstream **VODKA** are licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
-- **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), provides the direct upstream base (`v0.4.7`, commit `4cfce857a424d3b28f400f40bdc81bf755816762`), including the Tauri v2 launcher, D3D12 optimizations, replacement shaders, and PGO/LTO performance work. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+- **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), provides the direct upstream base (`v0.4.13`, commit `71d68b8`), including the Tauri v2 launcher, PC Setup & mods loader, VI-Ultrawide integration, D3D12 optimizations, replacement shaders, and PGO/LTO performance work. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
 - **Intel XeSS SDK** (`intel/xess`, v3.0.2) provides the optional external XeSS Frame Generation runtime pair (`libxess_fg.dll` and `libxell.dll`), supplied separately by the user under Intel's license terms and never bundled in this repository. [intel/xess](https://github.com/intel/xess/releases/tag/v3.0.2).
 
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
@@ -157,6 +178,7 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline. [Darner](https://git.gtahub.st/TrustNo1/Darner).
 - **larp (CNF build)** and its contributors provided the direct source base for this fork. [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6).
 - **Community Enhanced larp** (`gamingwithhomie/larp`) and its contributors provided several ported correctness, stability, performance, and screen-effect toggles (save recovery, indirect-record validation, BC7 dictionary decoding, GPU buffer sync/readback, `Wait32BitValueX` mask, Chapter 1 hang fix, upload deduplication, VRAM/RT/query optimizations, and PR #591 screen-effect wiring). [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
+- **VI-Ultrawide**, by outcome, provides ultrawide and any-resolution support with a scaled HUD (v0.1.9, built in as `crates/larp-ultrawide`). [outcome/VI-Ultrawide](https://github.com/outcome/VI-Ultrawide).
 - **Universal MFG-Unlocker** (`dashdogy/MFG-Unlocker`), downloaded on demand with pinned SHA-256 verification by the launcher and `scripts/get-runtimes.ps1`, unlocks native Streamline DLSS Frame Generation on RTX 20/30/40 GPUs. [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker).
 - **OceanDrive**, by SpaYco and contributors (GPL-3.0), provided async depth-tested geometry / depth-only / shadow / quad-mask PSO compilation, slow PSO stall diagnostics, Series S native TAAU upscaler fallback, and automatic NVIDIA shader-heap profile setup. [OceanDrive](https://oceanport.site/SpaYco/OceanDrive).
 - **Upstream `larpcity/larp`** contributors (GPL-3.0-or-later) provided dozens of ported CPU/GPU/DXR/shader/correctness improvements integrated across `v0.3.0`–`v0.4.0` (including `#930`, `#1017`, `#1092`, `#1127`, `#1140`, `#1400`, `#1403`, `#1418`, `#1432`, `#1436`, `#1437`, `#1444`, `#1447`, `#1459`, `#1465`, `#1477`, `#1526`, `#1549`, `#1585`, `#1640`, `#1679`, `#1684`, `#1700`, `#1712`, `#1713`, `#1716`, `#1717`, `#1719`, `#1735`, `#1755`, `#1769`, `#1774`, `#1818`, `#1820`, `#1837`, `#1860`, `#1864`, `#1874`, `#1965`, `#2458`, `#3096`, `#3121`, `#3145`, `#3251`, `#3531`). [larpcity/larp](https://github.com/larpcity/larp).

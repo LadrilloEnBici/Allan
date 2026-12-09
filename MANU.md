@@ -1,6 +1,6 @@
-# Vodka Manu
+# Allan (Vodka Manu)
 
-Personal launcher based on skuza-oss/vodka 0.4.7, commit 4cfce857a424d3b28f400f40bdc81bf755816762. Original authorship and GPL license retained.
+Custom fork based on skuza-oss/vodka 0.4.13 (commit `71d68b8`). Original authorship and GPL-3.0-or-later license retained.
 
 ## Experimental XeSS integration
 

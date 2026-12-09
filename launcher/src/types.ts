@@ -1,5 +1,5 @@
 export type Values = Record<string, string>
-export type Tab = 'Play' | 'Settings' | 'Runtimes' | 'Console'
+export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -33,6 +33,7 @@ export interface LaunchOptions {
   subrenderWorkers: number
   lazyPipelines: boolean
   perfOverlay: boolean
+  ultrawide: boolean
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
@@ -81,6 +82,7 @@ export interface UpdateInfo {
   assetUrl: string | null
   assetSize: number | null
   checksumsUrl: string | null
+  source?: string
 }
 
 export interface UpdateProgress {
@@ -170,4 +172,21 @@ export interface BindingsPayload {
   path: string
   exists: boolean
   bindings: Bindings
+}
+
+export interface SetupCheck {
+  id: string
+  title: string
+  status: 'ok' | 'warn' | 'bad' | 'info'
+  detail: string
+  fix?: string | null
+  admin: boolean
+  reboot: boolean
+}
+
+export interface SaveSource {
+  dataDir: string
+  label: string
+  slots: number
+  newest: number
 }

@@ -116,7 +116,7 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
-$package = 'vodka-win64'
+$package = 'allan-win64'
 $zipName = "$package.zip"
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
@@ -124,7 +124,7 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'MANU.md', 'CHANGELOG.md')
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^D3D12MA-(LICENSE|NOTICES)\.txt$'
@@ -161,7 +161,7 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
-    foreach ($name in @('LICENSE', 'README.md', 'CHANGELOG.md', 'scripts\get-runtimes.ps1')) {
+    foreach ($name in @('LICENSE', 'README.md', 'MANU.md', 'CHANGELOG.md', 'scripts\get-runtimes.ps1')) {
         Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $payload $name)
     }
     $notices = @{

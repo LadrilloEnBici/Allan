@@ -79,7 +79,7 @@ fn ps_single_quote(text: &str) -> String {
 }
 
 #[cfg(windows)]
-fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
+pub(crate) fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
     let script = format!(
         "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
         ps_single_quote(&exe.to_string_lossy()),
@@ -92,7 +92,7 @@ fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
+pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
     false
 }
 
@@ -153,6 +153,48 @@ fn resolve_mfg_unlocker(
     ]
     .into_iter()
     .find(|file| file.is_file()))
+}
+
+/// The MFG Unlocker's overlay settings, beside the working directory.
+const MFG_UI_INI: &str = "RTX40MFG-UI.ini";
+
+/// `text` (an `RTX40MFG-UI.ini`) with `[Overlay] FirstLaunchMenuShown=1`, so
+/// the unlocker does not open its menu over the game on the first start, or
+/// `None` when it already says so. Users still open it with its hotkey.
+fn mfg_menu_marked_seen(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut section = String::new();
+    let mut overlay_end = None;
+    for (i, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed.to_ascii_lowercase();
+            continue;
+        }
+        if section == "[overlay]" {
+            overlay_end = Some(i + 1);
+            if let Some((key, value)) = trimmed.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown") {
+                    if value.trim() == "1" {
+                        return None;
+                    }
+                    *line = "FirstLaunchMenuShown=1".to_owned();
+                    return Some(lines.join("\r\n") + "\r\n");
+                }
+            }
+        }
+    }
+    match overlay_end.or_else(|| lines.iter().position(|l| l.trim().eq_ignore_ascii_case("[overlay]")).map(|i| i + 1)) {
+        Some(at) => lines.insert(at, "FirstLaunchMenuShown=1".to_owned()),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[Overlay]".to_owned());
+            lines.push("FirstLaunchMenuShown=1".to_owned());
+        }
+    }
+    Some(lines.join("\r\n") + "\r\n")
 }
 
 fn overlay_theme_env(theme: &config::Theme) -> String {
@@ -301,6 +343,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     crate::manu_mfg::prepare(root, mfg.as_deref(), launch)?;
     if let Some(mfg) = mfg {
         child.env("LARP_MFG_UNLOCKER", mfg);
+        // VODKA already configures the unlocker: keep its first-launch menu closed.
+        let ini = root.join(MFG_UI_INI);
+        let text = fs::read_to_string(&ini).unwrap_or_default();
+        if let Some(seen) = mfg_menu_marked_seen(&text) {
+            if let Err(error) = fs::write(&ini, seen) {
+                eprintln!("could not write {}: {error}", ini.display());
+            }
+        }
     }
     if launch.xess_frame_generation != "off" {
         child.env("LARP_UPSCALER", "dlss")
@@ -346,7 +396,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env(
             "LARP_PERF_OVERLAY",
             if launch.perf_overlay { "1" } else { "0" },
-        );
+        )
+        .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
     }
@@ -437,6 +488,11 @@ struct RunReport {
     exit: ExitStatus,
     unknown_prepare: bool,
     compatibility_mode: bool,
+    /// The first Rust panic VODKA printed (`panicked at <file>:<line>`), if any.
+    panic: Option<String>,
+    /// VODKA's own crash report lines (`larp: unhandled exception …` and the
+    /// `title said:` lines after it), when the run ended on a fault.
+    fault: Vec<String>,
 }
 
 struct Output {
@@ -555,7 +611,7 @@ impl Runner {
                         if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
-                            diagnose_exit(kind, report.exit, &root, &config.paths.data_dir)
+                            diagnose_exit(kind, &report, &root, &config.paths.data_dir)
                         }
                     }
                     Err(error) => {
@@ -647,6 +703,8 @@ impl Runner {
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
         let mut unknown_prepare = false;
+        let mut panic: Option<String> = None;
+        let mut fault: Vec<String> = Vec::new();
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
@@ -670,6 +728,16 @@ impl Runner {
             let mut update = None;
             for line in &lines {
                 let lower = line.text.to_ascii_lowercase();
+                if panic.is_none()
+                    && let Some(at) = lower.find("panicked at ")
+                {
+                    panic = Some(line.text[at..].trim().to_owned());
+                }
+                if (fault.is_empty() && lower.contains("larp: unhandled exception"))
+                    || (!fault.is_empty() && fault.len() < 4 && lower.trim_start().starts_with("title said:"))
+                {
+                    fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
+                }
                 unknown_prepare |= lower.contains("prepare-shaders")
                     && (lower.contains("unrecognized subcommand")
                         || lower.contains("unknown command")
@@ -716,6 +784,8 @@ impl Runner {
             exit: exit.unwrap(),
             unknown_prepare,
             compatibility_mode: false,
+            panic,
+            fault,
         })
     }
 }
@@ -747,9 +817,31 @@ fn read_recent_crash_tail(root: &Path, data_dir: &Path) -> String {
     lines[start..].join("\n")
 }
 
-fn diagnose_exit(kind: Kind, status: ExitStatus, root: &Path, data_dir: &Path) -> String {
-    let tail = read_recent_crash_tail(root, data_dir);
-    diagnose_exit_code(kind, status.code(), &tail)
+fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -> String {
+    if let Some(panic) = &report.panic {
+        return diagnose_panic(kind, report.exit.code(), panic);
+    }
+    let mut tail = read_recent_crash_tail(root, data_dir);
+    for line in &report.fault {
+        tail.push('\n');
+        tail.push_str(line);
+    }
+    diagnose_exit_code(kind, report.exit.code(), &tail)
+}
+
+/// VODKA stopped on an internal error of its own (a Rust panic). Those also
+/// end with 0xC0000409 (a panic on a thread that cannot unwind) or exit code
+/// 101, which must not be reported as a VRAM, pagefile or GPU problem.
+fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
+    let code = code.map(|raw| format!(" ({:#010x})", raw as u32)).unwrap_or_default();
+    let mut at: String = panic.chars().take(160).collect();
+    if at.len() < panic.len() {
+        at.push('…');
+    }
+    format!(
+        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
+        kind.label()
+    )
 }
 
 fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String {
@@ -759,6 +851,9 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
     let hex = raw as u32;
     let lower = crash_tail.to_ascii_lowercase();
     match hex {
+        0xC000_0005 if kind == Kind::Shaders => {
+            "Shader preparation crashed (0xC0000005). Click Prepare Shaders again: finished shaders are kept, so it continues where it stopped. If it keeps crashing, update your GPU driver, set your Windows pagefile to System Managed, and close other heavy apps.".into()
+        }
         0xC000_0005 => {
             if lower.contains("amdxc64.dll") {
                 "Crash (0xC0000005 in AMD shader compiler): Update your AMD Radeon driver, delete the cache folder, and try Series S.".into()
@@ -791,11 +886,51 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
                 "Game Assertion / Breakpoint (0x80000003): Check data\\7952987A\\crashes.log for the +0x offset, or verify your game files.".into()
             }
         }
+        0xE06D_7363 => diagnose_cpp_exception(kind, crash_tail),
         78 => {
             "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which GTA VI requires (RTX 20-series / RX 6000-series or newer).".into()
         }
         _ => format!("{} ended with exit code {raw} ({hex:#010x})", kind.label()),
     }
+}
+
+/// An unhandled C++ exception (0xE06D7363): thrown by the game or by a graphics
+/// component (driver, Streamline, frame generation). VODKA's crash line names
+/// what was thrown; it is shown, with a hint for the causes it points to.
+fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
+    let lower = crash_tail.to_ascii_lowercase();
+    let thrown = crash_tail
+        .lines()
+        .find(|l| l.contains("0xe06d7363") || l.contains("0xE06D7363"))
+        .and_then(|l| l.split_once("(C++ "))
+        .map(|(_, rest)| rest.trim_end_matches(')').trim_end_matches(" thrown").to_owned());
+    let said = crash_tail
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("title said:"))
+        .map(str::trim)
+        .find(|l| !l.is_empty());
+    let mut message = format!(
+        "{} stopped on an error the game or a graphics component did not handle (0xE06D7363)",
+        kind.label()
+    );
+    if let Some(said) = said {
+        let said: String = said.chars().take(140).collect();
+        message.push_str(&format!(": the game said \"{said}\""));
+    } else if let Some(thrown) = thrown {
+        message.push_str(&format!(" ({thrown})"));
+    }
+    message.push_str(". ");
+    let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
+        "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
+    } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
+        "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
+    } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
+        "It came from DLSS / Frame Generation: turn off Built-in MFG-Unlocker or Frame Generation and update your NVIDIA driver."
+    } else {
+        "Update your GPU driver, try with Frame Generation and Built-in MFG-Unlocker off, and click Play again. If it keeps happening, report it on GitHub with your logs (Console -> Open Logs Folder)."
+    };
+    message.push_str(hint);
+    message
 }
 
 #[cfg(test)]
@@ -834,6 +969,36 @@ mod tests {
         config.launch.xess_frame_generation = "off".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         assert!(!child.get_envs().any(|(k,v)| k == "LARP_FRAME_GENERATOR" && v.is_some()));
+    }
+
+    #[test]
+    fn cpp_exceptions_show_what_was_thrown() {
+        let tail = "unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc569a (C++ .J = 0x887e0003 thrown)\ntitle said: D3D12 XDXR Error:";
+        let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), tail);
+        assert!(message.contains("0xE06D7363"), "{message}");
+        assert!(message.contains("D3D12 XDXR Error:"), "{message}");
+        let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), "");
+        assert!(message.contains("Update your GPU driver"), "{message}");
+        assert!(!message.contains("exit code"), "{message}");
+    }
+
+    #[test]
+    fn shader_prepare_crashes_get_their_own_advice() {
+        let message = diagnose_exit_code(Kind::Shaders, Some(0xC000_0005_u32 as i32), "");
+        assert!(message.contains("Prepare Shaders again"), "{message}");
+        assert!(!message.contains("MFG"), "{message}");
+    }
+
+    #[test]
+    fn panics_are_not_reported_as_vram_problems() {
+        let text = diagnose_panic(
+            Kind::Shaders,
+            Some(101),
+            "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
+        );
+        assert!(text.contains("internal VODKA error (0x00000065)"));
+        assert!(text.contains("opt.rs:4211"));
+        assert!(!text.contains("VRAM"));
     }
 
     #[test]
@@ -944,6 +1109,24 @@ mod tests {
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--card-budget", "5500"]));
+    }
+
+    #[test]
+    fn mfg_first_launch_menu_is_marked_seen() {
+        assert_eq!(mfg_menu_marked_seen("").unwrap(), "[Overlay]\r\nFirstLaunchMenuShown=1\r\n");
+        assert_eq!(
+            mfg_menu_marked_seen("[Overlay]\nLayoutScale=1.5\n[Diagnostics]\nLogging=0\n").unwrap(),
+            "[Overlay]\r\nLayoutScale=1.5\r\nFirstLaunchMenuShown=1\r\n[Diagnostics]\r\nLogging=0\r\n"
+        );
+        assert_eq!(
+            mfg_menu_marked_seen("[Overlay]\r\nFirstLaunchMenuShown=0\r\n").unwrap(),
+            "[Overlay]\r\nFirstLaunchMenuShown=1\r\n"
+        );
+        assert_eq!(mfg_menu_marked_seen("[overlay]\nFirstLaunchMenuShown = 1\n"), None);
+        assert_eq!(
+            mfg_menu_marked_seen("[Diagnostics]\nLogging=0").unwrap(),
+            "[Diagnostics]\r\nLogging=0\r\n\r\n[Overlay]\r\nFirstLaunchMenuShown=1\r\n"
+        );
     }
 
     #[test]
