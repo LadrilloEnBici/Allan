@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.4.14-allan.3 — Faster Shader/Pipeline Loading, Apex ANR FG Beta, Radiance Cascades 2.5D Fix & Optimized 8 GB Defaults
+## 0.4.15-allan.1 — Merged VODKA v0.4.15 (Build-ID Guard & VI-Ultrawide Credits) + Faster Shader/Blob Cache, Apex ANR FG Beta, Radiance Cascades 2.5D Fix & Optimized 8 GB Defaults
 
+- **Merged upstream VODKA `v0.4.15`:**
+  - Embedded `VODKA_BUILD_ID` in both `vodka.exe` (kept under Fat LTO) and `vodka-launcher.exe`, logged at startup and verified before/after zipping in `scripts/build-release.ps1` so stale executables can never be packaged.
+  - Restored `licenses\VI-Ultrawide-CREDITS.txt` in the release archive.
 - **Faster shader & PSO compilation + per-driver Windows blob cache:**
   - Scales pipeline compile workers to `logical_cores - 1` (up to 24, override via `LARP_PIPELINE_WORKERS`) for ~22% faster bulk pipeline builds.
   - Per-driver Windows PSO cache folder (`blobs-win-<vendor>-<device>-<umd>`, opt-out `LARP_BLOB_CACHE_PER_DRIVER=0`) with O(1) one-time migration from legacy `blobs/` and fast bailout on `DRIVER_VERSION_MISMATCH` / `ADAPTER_NOT_FOUND` streaks.
@@ -15,6 +18,12 @@
   - Fresh installs automatically seed Allan's tested Series S 8 GB baseline (`frame_rate = 30`, `upscaler = dlss`, `upscaler_mode = performance`, `dlssPreset = L`, `dlssInt8 = auto-precision`, `frame_generation = 3x`, `vram_guard = balanced`, `offload_cold_l0 = on`, `frame_pacing = stepped` @ `2.00 ms`, `reflex = boost`, zero `[untested]` pool overrides). Existing user `settings.ini` files are never overwritten.
 - **XeSS FG + DLSS INT8 compatibility fix:** automatically suppresses `LARP_DLSS_INT8` when Intel XeSS Frame Generation (`2x`/`3x`/`4x`) is selected so `MFGUnlocker.dll` always loads cleanly.
 - **Direct3D 12 Agility SDK `1.621.0` (`D3D12SDKVersion = 621`)** aligned across `vodka.exe`, launcher runtimes, and `scripts/get-runtimes.ps1`.
+
+## 0.4.15 — Fixed v0.4.14 Package (Correct Game Executable)
+
+- **v0.4.14 shipped an old `vodka.exe`:** the v0.4.14 download had the new launcher but a game executable from before v0.4.12. Ultrawide, DualSense triggers and haptics, DLAA / Ultra Quality, the City CPU Pack, the NVIDIA black-objects fix and the `mods` folder did not work, even though the launcher showed their options. This release ships the right `vodka.exe` with everything listed for 0.4.12–0.4.14. Update and everything works as described; no settings change is needed.
+- **Release check:** both programs now carry a build ID, and the release script refuses to package an executable from any other build, so this cannot happen again. `vodka.exe` writes its build ID at the top of its log.
+- **VI-Ultrawide credits** are back in `licenses\` (left out of the v0.4.14 zip).
 
 ## 0.4.14 — City CPU Pack (+7% FPS), DualSense Adaptive Triggers & Haptics, DLAA / Ultra Quality, Simple F9 Overlay
 
