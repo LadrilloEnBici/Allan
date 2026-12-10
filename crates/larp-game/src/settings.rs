@@ -66,6 +66,24 @@ pub enum Target {
     DisplayMode,
     /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
     Hdr,
+    /// Allan RT Bypass mode: 0 off, 1 hemispheric, 2 radiance_cascades.
+    RtBypass,
+    /// Allan RT Bypass / Radiance Cascades linear GI intensity (0.01..0.25).
+    RtBypassGiIntensity,
+    /// Allan RT Bypass / Radiance Cascades HDR soft-clamp (0.05..0.50).
+    RtBypassHdrClamp,
+    /// Allan Hardware VRS mode (`larp_gpu::vrs`): 0 off, 1 1x2, 2 2x2.
+    VrsMode,
+    /// Allan Cold L0 RAM offload (`larp_gpu::cardmem`): 0 off, 1 on.
+    OffloadColdL0,
+    /// Allan Step Frame Pacing (`larp_gpu::frame`): 0 off, 1 stepped.
+    FramePacing,
+    /// Allan Step Frame Pacing offset in ms (0.0..4.0).
+    FramePacingOffsetMs,
+    /// Allan Skip RT BVH Build (`LARP_SKIP_RT_BUILD`): 0 off, 1 on.
+    SkipRtBuild,
+    /// Allan SM 6.10 LinAlg Neural Denoiser (`LARP_NEURAL_DENOISER`): 0 off, 1 on.
+    NeuralDenoiser,
 }
 
 impl Target {
@@ -88,6 +106,15 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
+            Target::RtBypass => Some("off"),
+            Target::RtBypassGiIntensity => Some("0.06"),
+            Target::RtBypassHdrClamp => Some("0.15"),
+            Target::VrsMode => Some("off"),
+            Target::OffloadColdL0 => Some("off"),
+            Target::FramePacing => Some("off"),
+            Target::FramePacingOffsetMs => Some("1.5"),
+            Target::SkipRtBuild => Some("off"),
+            Target::NeuralDenoiser => Some("off"),
         }
     }
 
@@ -108,7 +135,16 @@ impl Target {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => false,
+            | Target::Hdr
+            | Target::RtBypass
+            | Target::RtBypassGiIntensity
+            | Target::RtBypassHdrClamp
+            | Target::VrsMode
+            | Target::OffloadColdL0
+            | Target::FramePacing
+            | Target::FramePacingOffsetMs
+            | Target::SkipRtBuild
+            | Target::NeuralDenoiser => false,
         }
     }
 }
@@ -174,6 +210,8 @@ pub enum Page {
     /// Fields whose effect was read in the title's code, and the layer's
     /// own option.
     Picture,
+    /// Allan's 8 GB VRAM, GI, VRS, and frame-pacing optimizations.
+    Allan,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
 }
@@ -576,6 +614,105 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
         env: None,
+    },
+    Setting {
+        key: "vrs_mode",
+        page: Page::Allan,
+        label: "Variable Rate Shading (VRS)",
+        about: "Hardware shading rate on heavy 3D depth passes (volumetrics, particles, smoke, water); UI & G-Buffer stay 1x1.",
+        target: Target::VrsMode,
+        choices: &[c("off", 0.0), c("1x2", 1.0), c("2x2", 2.0)],
+        when: When::Now,
+        env: Some("LARP_VRS_MODE"),
+    },
+    Setting {
+        key: "rt_bypass",
+        page: Page::Allan,
+        label: "RT Bypass / GI Mode",
+        about: "Off: stock RT. Radiance Cascades 2.5D: live 4-level screen-space GI over G-Buffer. Hemispheric: shader-replace.",
+        target: Target::RtBypass,
+        choices: &[c("off", 0.0), c("hemispheric", 1.0), c("radiance_cascades", 2.0)],
+        when: When::Now,
+        env: Some("LARP_RT_BYPASS"),
+    },
+    Setting {
+        key: "rt_bypass_gi_intensity",
+        page: Page::Allan,
+        label: "GI Intensity (Linear)",
+        about: "Linear global illumination gain for Radiance Cascades 2.5D and Hemispheric RT Bypass (0.02 to 0.25).",
+        target: Target::RtBypassGiIntensity,
+        choices: &[
+            c("0.02", 0.02), c("0.04", 0.04), c("0.06", 0.06), c("0.08", 0.08),
+            c("0.10", 0.10), c("0.12", 0.12), c("0.15", 0.15), c("0.20", 0.20), c("0.25", 0.25),
+        ],
+        when: When::Now,
+        env: Some("LARP_RT_BYPASS_GI_INTENSITY"),
+    },
+    Setting {
+        key: "rt_bypass_hdr_clamp",
+        page: Page::Allan,
+        label: "HDR Soft-Clamp (MAX_GI)",
+        about: "Reinhard soft ceiling on injected GI in linear HDR to prevent auto-exposure swings and blown bloom.",
+        target: Target::RtBypassHdrClamp,
+        choices: &[
+            c("0.05", 0.05), c("0.10", 0.10), c("0.15", 0.15), c("0.20", 0.20),
+            c("0.25", 0.25), c("0.35", 0.35), c("0.50", 0.50),
+        ],
+        when: When::Now,
+        env: Some("LARP_RT_BYPASS_HDR_CLAMP"),
+    },
+    Setting {
+        key: "frame_pacing",
+        page: Page::Allan,
+        label: "Step Frame Pacing",
+        about: "Smooths frame-time spikes with discrete 60/50/45/40/36/30 FPS tiers and hysteresis.",
+        target: Target::FramePacing,
+        choices: &[c("off", 0.0), c("stepped", 1.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_PACING"),
+    },
+    Setting {
+        key: "frame_pacing_offset_ms",
+        page: Page::Allan,
+        label: "Pacing Latency Offset (ms)",
+        about: "Extra headroom in ms added to p85 frame time before choosing a Step Frame Pacing tier.",
+        target: Target::FramePacingOffsetMs,
+        choices: &[
+            c("0.0", 0.0), c("0.5", 0.5), c("1.0", 1.0), c("1.2", 1.2),
+            c("1.5", 1.5), c("2.0", 2.0), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_FRAME_PACING_OFFSET_MS"),
+    },
+    Setting {
+        key: "offload_cold_l0",
+        page: Page::Allan,
+        label: "Offload Cold Assets (L0)",
+        about: "Demotes cold static buffers to system RAM (L0) at >=85% VRAM and hints cold textures with minimum residency.",
+        target: Target::OffloadColdL0,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_OFFLOAD_COLD_L0"),
+    },
+    Setting {
+        key: "skip_rt_build",
+        page: Page::Allan,
+        label: "Skip RT BVH Build",
+        about: "Skips per-frame ray-tracing BVH rebuilds when RT Bypass is active (~300-600 MB VRAM saved).",
+        target: Target::SkipRtBuild,
+        choices: SWITCH,
+        when: When::Start("RT acceleration-structure pools are created at startup"),
+        env: Some("LARP_SKIP_RT_BUILD"),
+    },
+    Setting {
+        key: "neural_denoiser",
+        page: Page::Allan,
+        label: "Neural Denoiser (SM 6.10)",
+        about: "Offloads RT denoising to Tensor Cores via DX12 SM 6.10 dx::linalg INT8 (falls back to SM 6.6 if unsupported).",
+        target: Target::NeuralDenoiser,
+        choices: SWITCH,
+        when: When::Start("SM 6.10 LinAlg pipelines are compiled at startup"),
+        env: Some("LARP_NEURAL_DENOISER"),
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),

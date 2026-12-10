@@ -289,6 +289,7 @@ pub(crate) fn render_ratio() -> Option<f32> {
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
+    crate::dlssfg::on_upscaler_reset();
     crate::slotfree::frame_reset();
     let asked = asked_for();
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
@@ -973,6 +974,7 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// test the result (`gctx_ffx_fsr_create_context_q`).
 pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: create context");
+    crate::dlssfg::on_upscaler_reset();
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
     }
@@ -1017,6 +1019,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
 
 /// `ffxDestroyContext(context, allocator)`.
 pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
+    crate::dlssfg::on_upscaler_reset();
     if context.is_null() {
         return FFX_PARAMETER;
     }

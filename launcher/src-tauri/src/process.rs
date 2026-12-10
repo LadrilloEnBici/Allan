@@ -441,7 +441,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_FRAME_PACING_OFFSET_MS",
             format!("{:.2}", launch.frame_pacing_offset_ms),
         )
-        .env("LARP_SCAN_RTGI", if launch.scan_rtgi { "1" } else { "0" });
+        .env("LARP_SCAN_RTGI", if launch.scan_rtgi { "1" } else { "0" })
+        .env("LARP_MFG_MENU_KEY", &launch.mfg_menu_key);
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {

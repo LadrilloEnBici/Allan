@@ -30,6 +30,7 @@ pub struct Definition {
 pub fn definitions() -> Vec<Definition> {
     SETTINGS
         .iter()
+        .filter(|def| def.page != Page::Allan)
         .map(|def| Definition {
             key: def.key,
             label: def.label,
@@ -76,7 +77,7 @@ fn parse(text: &str) -> Values {
     {
         if let Some(def) = SETTINGS
             .iter()
-            .find(|def| !def.at_launch() && def.key == key)
+            .find(|def| !def.at_launch() && def.page != Page::Allan && def.key == key)
             && let Some(value) = parse_value(def, value)
         {
             if value == DEFAULT {
@@ -206,7 +207,7 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
             out.push(line.to_owned());
             continue;
         };
-        let Some(def) = defs.get(key) else {
+        let Some(def) = defs.get(key).filter(|def| def.page != Page::Allan) else {
             out.push(line.to_owned());
             continue;
         };

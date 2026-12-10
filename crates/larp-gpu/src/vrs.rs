@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_DATA_D3D12_OPTIONS6, D3D12_SHADING_RATE,
@@ -60,16 +60,40 @@ struct HashConfig {
 }
 
 static HOST_TIER: OnceLock<i32> = OnceLock::new();
-static CONFIGURED_MODE: OnceLock<Mode> = OnceLock::new();
+static LIVE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static HASH_CONFIG: OnceLock<HashConfig> = OnceLock::new();
 static APPLIED_DRAWS: AtomicU64 = AtomicU64::new(0);
 
-/// Configured `LARP_VRS_MODE` from environment (defaults to `Mode::Off`).
+fn encode_mode(m: Mode) -> u8 {
+    match m {
+        Mode::Off => 0,
+        Mode::Rate1x2 => 1,
+        Mode::Rate2x2 => 2,
+    }
+}
+
+fn decode_mode(v: u8) -> Mode {
+    match v {
+        1 => Mode::Rate1x2,
+        2 => Mode::Rate2x2,
+        _ => Mode::Off,
+    }
+}
+
+/// Configured VRS mode (initialized from `LARP_VRS_MODE`, live-updatable via `ask_mode`).
 pub fn mode() -> Mode {
-    *CONFIGURED_MODE.get_or_init(|| {
-        let raw = std::env::var("LARP_VRS_MODE").unwrap_or_default();
-        Mode::parse(&raw)
-    })
+    let raw = LIVE_MODE.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return decode_mode(raw);
+    }
+    let initial = Mode::parse(&std::env::var("LARP_VRS_MODE").unwrap_or_default());
+    let _ = LIVE_MODE.compare_exchange(u8::MAX, encode_mode(initial), Ordering::AcqRel, Ordering::Acquire);
+    decode_mode(LIVE_MODE.load(Ordering::Relaxed))
+}
+
+/// Updates VRS mode live from the in-game settings menu.
+pub fn ask_mode(mode: Mode) {
+    LIVE_MODE.store(encode_mode(mode), Ordering::Relaxed);
 }
 
 /// Probes `D3D12_OPTIONS6.VariableShadingRateTier` on `device` during `Host::new`.

@@ -45,6 +45,8 @@ pub enum Band {
     Plain,
     /// The panel's title row.
     Title,
+    /// Modern elevated footer bar for keycap hints.
+    Footer,
     /// The row the cursor is on.
     Selected,
     /// A thin row with a line across.
@@ -467,6 +469,7 @@ fn tone(t: Tone) -> [u8; 3] {
 fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
         Band::Title => TITLE_H,
+        Band::Footer => TITLE_H - 4,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
@@ -483,7 +486,8 @@ fn top(panel: &Panel, look: &Look) -> u32 {
 /// The panel's size in pixels before scaling.
 fn size(panel: &Panel, look: &Look) -> (u32, u32) {
     let width = 2 * look.margin + u32::from(panel.columns) * CELL_W;
-    let height = top(panel, look) + look.margin + panel.rows.iter().map(|r| row_height(&r.band, look)).sum::<u32>();
+    let bottom = if panel.rows.last().is_some_and(|r| r.band == Band::Footer) { 1 } else { look.margin };
+    let height = top(panel, look) + bottom + panel.rows.iter().map(|r| row_height(&r.band, look)).sum::<u32>();
     (width, height)
 }
 
@@ -542,13 +546,19 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         match &row.band {
             Band::Title => {
                 fill(one, y0, width - one, y1, p.bg_elevated);
-                fill(one, y1.saturating_sub(one), width - one, y1, p.border);
+                fill(one, y1.saturating_sub(one), width - one, y1, p.border_strong);
+            }
+            Band::Footer => {
+                fill(one, y0, width - one, y1, p.bg_elevated);
+                fill(one, y0, width - one, (y0 + one).min(y1), p.border);
             }
             Band::Selected => {
                 let left = px(look.margin / 2);
                 let right = width.saturating_sub(left);
                 fill(left, y0, right, y1, p.selected_band());
-                fill(left, y0, left + px(3).max(1), y1, p.accent);
+                fill(left, y0, right, (y0 + one).min(y1), p.border);
+                fill(left, y1.saturating_sub(one), right, y1, p.border);
+                fill(left, y0, left + px(4).max(1), y1, p.accent);
             }
             Band::Rule => {
                 let line = px(y + rh / 2);
@@ -607,8 +617,24 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         y += rh;
     }
     if look.border {
-        let stripe = px(2).max(1);
-        fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
+        // Modern Vice City + Allan 3-stop neon gradient accent bar across the top.
+        let stripe = px(3).max(1);
+        let y_end = (one + stripe).min(height);
+        let x_start = one;
+        let x_end = width.saturating_sub(one);
+        let span_w = x_end.saturating_sub(x_start).max(1);
+        let mid_pink = [0xffu8, 0x4f, 0xa3];
+        for x in x_start..x_end {
+            let t = (x - x_start) as f32 / span_w as f32;
+            let colour = if t < 0.5 {
+                blend(p.accent, mid_pink, t * 2.0)
+            } else {
+                blend(mid_pink, p.ok, (t - 0.5) * 2.0)
+            };
+            for y in one..y_end {
+                pixels[(y * width + x) as usize] = colour;
+            }
+        }
     }
     for (column, top, big, text, colour) in texts {
         for (i, c) in text.chars().enumerate() {

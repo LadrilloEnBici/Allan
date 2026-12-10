@@ -265,17 +265,28 @@ pub(crate) fn defrag_enabled() -> bool {
     })
 }
 
+static OFFLOAD_COLD_L0: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
 /// Whether cold asset offloading to system RAM (`L0`) / `RESIDENCY_PRIORITY_MINIMUM`
 /// hinting for cold non-RT streamed textures & static buffers is enabled
-/// (`LARP_OFFLOAD_COLD_L0=1`, default off). Active Render Targets, G-Buffer,
-/// depth buffers, and foreground surfaces are strictly excluded.
+/// (`LARP_OFFLOAD_COLD_L0=1`, live-updatable via `ask_offload_cold_l0`). Active Render
+/// Targets, G-Buffer, depth buffers, and foreground surfaces are strictly excluded.
 pub(crate) fn offload_cold_l0() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_OFFLOAD_COLD_L0")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
-    })
+    use std::sync::atomic::Ordering;
+    let raw = OFFLOAD_COLD_L0.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return raw != 0;
+    }
+    let init = std::env::var("LARP_OFFLOAD_COLD_L0")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
+    let _ = OFFLOAD_COLD_L0.compare_exchange(u8::MAX, u8::from(init), Ordering::AcqRel, Ordering::Acquire);
+    OFFLOAD_COLD_L0.load(Ordering::Relaxed) != 0
+}
+
+/// Toggles Cold L0 RAM offloading live from the in-game settings menu.
+pub fn ask_offload_cold_l0(on: bool) {
+    OFFLOAD_COLD_L0.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
 }
 
 const AUTO_DROP_RAISE_DWELL: Duration = Duration::from_secs(3);

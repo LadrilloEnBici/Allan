@@ -221,6 +221,45 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
+        Target::RtBypass => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "hemispheric" | "1" => Some(1.0),
+            "radiance_cascades" | "rc" | "ssrc" | "2" => Some(2.0),
+            _ => None,
+        },
+        Target::RtBypassGiIntensity => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.01..=0.25).contains(v)),
+        Target::RtBypassHdrClamp => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.05..=0.50).contains(v)),
+        Target::VrsMode => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "1x2" | "1" => Some(1.0),
+            "2x2" | "2" => Some(2.0),
+            _ => None,
+        },
+        Target::FramePacing => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "stepped" | "step" | "1" | "on" => Some(1.0),
+            _ => None,
+        },
+        Target::FramePacingOffsetMs => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.0..=4.0).contains(v)),
+        Target::OffloadColdL0 | Target::SkipRtBuild | Target::NeuralDenoiser => {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" | "false" | "no" => Some(0.0),
+                "1" | "on" | "true" | "yes" => Some(1.0),
+                _ => None,
+            }
+        }
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -267,7 +306,21 @@ fn ours(target: Target, value: Option<f64>) {
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
-        Target::Field { .. } | Target::OutputSize { .. } => {}
+        Target::RtBypass => larp_gpu::radiance_cascades::ask_active(value.is_some_and(|v| (v - 2.0).abs() < 0.1)),
+        Target::RtBypassGiIntensity => larp_gpu::radiance_cascades::ask_gi_intensity(value.unwrap_or(0.06) as f32),
+        Target::RtBypassHdrClamp => larp_gpu::radiance_cascades::ask_hdr_clamp(value.unwrap_or(0.15) as f32),
+        Target::VrsMode => {
+            let mode = match value.map(|v| v.round() as i32) {
+                Some(1) => larp_gpu::vrs::Mode::Rate1x2,
+                Some(2) => larp_gpu::vrs::Mode::Rate2x2,
+                _ => larp_gpu::vrs::Mode::Off,
+            };
+            larp_gpu::vrs::ask_mode(mode);
+        }
+        Target::OffloadColdL0 => larp_gpu::cardmem::ask_offload_cold_l0(value.is_some_and(|v| v >= 0.5)),
+        Target::FramePacing => larp_gpu::frame::ask_pacing(value.is_some_and(|v| v >= 0.5)),
+        Target::FramePacingOffsetMs => larp_gpu::frame::ask_pacing_offset_ms(value.unwrap_or(1.5) as f32),
+        Target::SkipRtBuild | Target::NeuralDenoiser | Target::Field { .. } | Target::OutputSize { .. } => {}
     }
 }
 
@@ -284,7 +337,23 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
-        Target::FirstPerson | Target::ScreenEffect(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::RtBypass | Target::RtBypassGiIntensity | Target::RtBypassHdrClamp => {
+            if larp_gpu::radiance_cascades::active() {
+                "Radiance Cascades 2.5D active (live over G-Buffer).".into()
+            } else {
+                "Standard hardware RT lighting active.".into()
+            }
+        }
+        Target::VrsMode => format!("Active VRS shading rate: {}.", larp_gpu::vrs::mode().label()),
+        Target::OffloadColdL0
+        | Target::FramePacing
+        | Target::FramePacingOffsetMs
+        | Target::SkipRtBuild
+        | Target::NeuralDenoiser
+        | Target::FirstPerson
+        | Target::ScreenEffect(_)
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -326,13 +395,30 @@ pub fn load(path: PathBuf) {
     let file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
-        .map(|def| Opt {
-            def,
-            wanted: None,
-            running: None,
-            queued: None,
-            title: None,
-            env: env(def),
+        .map(|def| {
+            let env_val = env(def);
+            // Allan tab options use launcher env vars as live initial values
+            // without locking the in-game F10/F11 settings menu read-only.
+            let (wanted, env_lock) = if def.page == larp_game::settings::Page::Allan {
+                let pick = env_val.as_ref().and_then(|(_, v)| {
+                    def.choices
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| (a.value - *v).abs().total_cmp(&(b.value - *v).abs()))
+                        .map(|(i, _)| i)
+                });
+                (pick, None)
+            } else {
+                (None, env_val)
+            };
+            Opt {
+                def,
+                wanted,
+                running: None,
+                queued: None,
+                title: None,
+                env: env_lock,
+            }
         })
         .collect();
     for line in file.strays() {
@@ -609,7 +695,16 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => None,
+            | Target::Hdr
+            | Target::RtBypass
+            | Target::RtBypassGiIntensity
+            | Target::RtBypassHdrClamp
+            | Target::VrsMode
+            | Target::OffloadColdL0
+            | Target::FramePacing
+            | Target::FramePacingOffsetMs
+            | Target::SkipRtBuild
+            | Target::NeuralDenoiser => None,
         }
     }
 }
@@ -641,7 +736,16 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => {}
+            | Target::Hdr
+            | Target::RtBypass
+            | Target::RtBypassGiIntensity
+            | Target::RtBypassHdrClamp
+            | Target::VrsMode
+            | Target::OffloadColdL0
+            | Target::FramePacing
+            | Target::FramePacingOffsetMs
+            | Target::SkipRtBuild
+            | Target::NeuralDenoiser => {}
         }
     }
 }

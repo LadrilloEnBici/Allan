@@ -1,10 +1,10 @@
 # Allan
 
-**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.15, commit `7c48fd8`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
+**Allan** is an independent Windows x64 compatibility layer and launcher evolved from the [**VODKA** (`skuza-oss/vodka` v0.4.15, commit `7c48fd8`)](https://github.com/skuza-oss/vodka) and **`larp`** ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)) foundation — focused on real-world stability, 8 GB VRAM survival, modern UI/UX, and multi-engine Frame Generation on NVIDIA RTX GPUs.
 
-Upstream VODKA community: **[Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[Support skuza on Ko-fi](https://ko-fi.com/skuza)**
+**[Latest Release (`allan_win64.zip`)](https://github.com/LadrilloEnBici/Allan/releases/latest)** · **[Issues & Feedback](https://github.com/LadrilloEnBici/Allan/issues)**
 
-This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and adds a full suite of **8 GB VRAM, Frame Generation, RT/GI, shader-loading, and UI upgrades**:
+Retaining full GPL-3.0-or-later licensing and upstream attribution, **Allan** expands independently with:
 - **Multi-Engine Frame Generation (`DLSS FG` / `Intel XeSS FG 2×–4×` / `Apex ANR FG Beta`)**:
   - **Intel XeSS Frame Generation (XeMFG 2×–4×)** in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) + [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) (`libxess_fg.dll`, `libxell.dll`), with automatic `LARP_DLSS_INT8` conflict suppression.
   - **Apex ANR Frame Generation (Beta `V.B20`)** (`Off` / `2×` / `3×` / `4×`) with 1-click SHA-256 verified runtime installer (`anr-fg`), `.allan-anr-managed` staging, `.manu-backup` preservation, and WebView2 lock-safe cleanup.
@@ -35,11 +35,11 @@ See [MANU.md](MANU.md) for Allan's build steps and technical notes.
 
 **This repository and its releases contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries (NVIDIA DLSS/Streamline, AMD FSR, Intel XeSS, MFG-Unlocker).** Supply your own copy of the Xbox Series title and external runtimes under their respective license terms. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
-## Community & support
+## Project & Releases
 
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+- Source code & changelog: [LadrilloEnBici/Allan](https://github.com/LadrilloEnBici/Allan)
+- Portable Windows x64 releases (`allan_win64.zip` + `SHA256SUMS.txt`): [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases)
+- Bug reports & feature requests: [GitHub Issues](https://github.com/LadrilloEnBici/Allan/issues)
 
 ## Requirements
 
@@ -189,7 +189,7 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 
 **Allan** and upstream **VODKA** are licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
-- **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), provides the direct upstream base (`v0.4.14`, commit `e665d89`), including the Tauri v2 launcher, City CPU Pack (8-shard heapfeed, pager backoff, `libdeflate 1.27`, `libopus 1.5.2`, XMA O(1) VLC, MT row-band detile, Intel `CLZERO` patching), DualSense adaptive triggers/haptics, Simple F9 overlay, DLAA/Ultra Quality modes, PC Setup & mods loader, VI-Ultrawide integration, D3D12 optimizations, replacement shaders, and PGO/LTO performance work. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+- **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), provides the direct upstream base (`v0.4.15`, commit `7c48fd8`), including the Tauri v2 launcher, build-ID release guard, City CPU Pack (8-shard heapfeed, pager backoff, `libdeflate 1.27`, `libopus 1.5.2`, XMA O(1) VLC, MT row-band detile, Intel `CLZERO` patching), DualSense adaptive triggers/haptics, Simple F9 overlay, DLAA/Ultra Quality modes, PC Setup & mods loader, VI-Ultrawide integration, D3D12 optimizations, replacement shaders, and PGO/LTO performance work. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
 - **Intel XeSS SDK** (`intel/xess`, v3.0.2) provides the optional external XeSS Frame Generation runtime pair (`libxess_fg.dll` and `libxell.dll`), supplied separately by the user under Intel's license terms and never bundled in this repository. [intel/xess](https://github.com/intel/xess/releases/tag/v3.0.2).
 
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).

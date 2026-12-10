@@ -424,7 +424,11 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// input the title gets a pad at rest and no keys.
 fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
+    // Virtual keys: F10, optional F11 (unless reserved for MFG Unlocker), F7,
+    // arrows, Enter, Escape, Tab, Page Up, Page Down.
+    let f11_menu = !std::env::var("LARP_MFG_MENU_KEY")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("f11"));
     const KEYS: [(u8, u32); 11] = [
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
@@ -452,6 +456,9 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if f11_menu && keys.iter().any(|k| k.virtual_key == 0x7A) {
+        held |= menu::TOGGLE;
+    }
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {

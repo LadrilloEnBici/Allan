@@ -1476,6 +1476,35 @@ pub(crate) fn present(
 static SL_EACH: AtomicU32 = AtomicU32::new(0);
 static SL_EARLIER: Mutex<Option<View>> = Mutex::new(None);
 static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
+/// Render size of the previous Streamline FG frame; a change forces a clean
+/// pause + reset so Streamline / MFG-Unlocker XeMFG never sees mismatched
+/// depth/motion-vector dimensions across active frames (`0x887A0001`).
+static SL_LAST_RENDER: Mutex<Option<[u32; 2]>> = Mutex::new(None);
+/// Plain-present frames remaining after a live upscaler / frame reset before
+/// Streamline / XeMFG re-engages with `constants.reset = 1`.
+static SL_RESET_COOLDOWN: AtomicU32 = AtomicU32::new(0);
+
+/// Called when the title runs a frame reset or recreates its upscaler context
+/// (e.g. changing DLSS Quality / Performance live). Disengages Streamline /
+/// XeMFG, drains any in-flight presenting command lists, drops stale
+/// old-resolution input copies to reclaim VRAM immediately, and arms a short
+/// plain-present cooldown so FG re-engages cleanly at the new render size.
+pub(crate) fn on_upscaler_reset() {
+    if SL_EACH.load(Relaxed) > 0 || RUNNING.load(Relaxed) != 0 {
+        crate::streamline::dlssg(false, 1);
+    }
+    if let Some(side) = held(&SL_SIDE).as_mut() {
+        side.wait();
+        side.reap();
+    }
+    forget_inputs();
+    *held(&SL_EARLIER) = None;
+    *held(&SL_LAST_RENDER) = None;
+    // Free idle depth/MV copy textures from the old resolution immediately so
+    // the title's new render targets have headroom on 8 GB cards.
+    held(&COPIES).retain(|c| Arc::strong_count(c) > 1);
+    SL_RESET_COOLDOWN.store(6, Relaxed);
+}
 
 /// Streamline's frame generation off, its resources kept.
 fn streamline_off() {
@@ -1576,7 +1605,22 @@ fn streamline_frame(
     if plain {
         return off(&mut earlier, &STEPPED_ASIDE);
     }
+    let cooldown = SL_RESET_COOLDOWN.load(Relaxed);
+    if cooldown > 0 {
+        SL_RESET_COOLDOWN.store(cooldown - 1, Relaxed);
+        return off(&mut earlier, &STEPPED_ASIDE);
+    }
     let Some(inputs) = inputs else { return off(&mut earlier, &NO_INPUTS) };
+    {
+        let mut last_render = held(&SL_LAST_RENDER);
+        if let Some(prev) = *last_render
+            && prev != inputs.render
+        {
+            *last_render = Some(inputs.render);
+            return off(&mut earlier, &STEPPED_ASIDE);
+        }
+        *last_render = Some(inputs.render);
+    }
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         return off(&mut earlier, &NO_CAMERA);
     };

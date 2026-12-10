@@ -33,20 +33,20 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
-const COLUMNS: u16 = 76;
+const COLUMNS: u16 = 80;
 /// Options shown at once; the list scrolls past them.
 const VISIBLE: usize = 14;
 const LABEL_AT: u16 = 2;
-const VALUE_AT: u16 = 34;
-const WHEN_AT: u16 = 60;
+const VALUE_AT: u16 = 36;
+const WHEN_AT: u16 = 63;
 /// Rows of the selected option's description.
 const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
-const CONTROLS_PAGE: usize = 2;
-const PAGE_COUNT: usize = 3;
+const PAGES: [Page; 3] = [Page::Picture, Page::Allan, Page::Untested];
+const CONTROLS_PAGE: usize = 3;
+const PAGE_COUNT: usize = 4;
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -201,7 +201,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0));
         if let Some(vk) = key_vk {
             mnk::set_capturing_rebind(false);
-            if vk == 0x79 /* VK_F10 */ {
+            if vk == 0x79 /* VK_F10 */ || vk == 0x7A /* VK_F11 */ {
                 close(s);
                 s.menu.held = held;
                 return true;
@@ -647,16 +647,19 @@ fn rule() -> Row {
 
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => ("now", Tone::Now),
-        When::Reset => ("now, resets", Tone::Now),
-        When::Start(_) => ("next start", Tone::Later),
+        When::Now => ("LIVE", Tone::Now),
+        When::Reset => ("LIVE (RESET)", Tone::Now),
+        When::Start(_) => ("RESTART", Tone::Later),
     }
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
+    let mut title = vec![
+        span(1, "ALLAN", Tone::Value),
+        span(7, "SETTINGS", Tone::Heading),
+    ];
+    let mut column = 36;
+    for (i, name) in ["Picture", "Allan", "Untested", "Controls"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
@@ -831,13 +834,13 @@ fn show_controls(s: &State) {
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Press key or Mouse1-5   Esc Cancel   Delete Clear"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Left/Right Choose   Enter/A Confirm   Esc/B Cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Up/Down Move  Left/Right Tab  Enter Edit/Rebind  Esc Close  F10/F11 Hide"
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(row(Band::Footer, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
@@ -854,8 +857,9 @@ fn show(s: &State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
+        Page::Picture => "Core display, upscaling (DLSS/FSR), frame gen and post-FX.",
+        Page::Allan => "Allan 8 GB optimizations: VRS, Radiance Cascades 2.5D, Pacing & L0.",
+        Page::Untested => "Engine fields read by the title (use caution on 8 GB cards).",
     };
     rows.push(row(
         Band::Plain,
@@ -954,11 +958,11 @@ fn show(s: &State) {
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Left/Right Choose   Enter/A Confirm   Esc/B Cancel"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        "Up/Down Move   Left/Right Tab   Enter/A Edit   Esc Close   F10/F11 Hide"
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(row(Band::Footer, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {
         columns: COLUMNS,
         rows,

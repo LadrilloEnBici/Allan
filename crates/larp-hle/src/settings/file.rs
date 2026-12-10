@@ -30,7 +30,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 /// The section a page's options are in.
 pub(super) fn section(page: Page) -> &'static str {
     match page {
-        Page::Picture => "picture",
+        Page::Picture | Page::Allan => "picture",
         Page::Untested => "untested",
     }
 }
@@ -159,6 +159,7 @@ pub(super) fn default_text() -> String {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Allan => out.push_str("; Allan 8 GB VRAM, GI, VRS and frame-pacing optimizations.\n"),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",

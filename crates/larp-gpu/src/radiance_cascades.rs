@@ -26,7 +26,7 @@
 //! `false` via a cached `OnceLock` and zero VRAM or GPU work is spent.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -52,9 +52,13 @@ struct RcConfig {
     hdr_clamp: f32,
 }
 
-fn config() -> RcConfig {
-    static CFG: OnceLock<RcConfig> = OnceLock::new();
-    *CFG.get_or_init(|| {
+static LIVE_INIT: OnceLock<()> = OnceLock::new();
+static LIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LIVE_GI_INTENSITY: AtomicU32 = AtomicU32::new(0x3d75_c28f); // 0.06f32
+static LIVE_HDR_CLAMP: AtomicU32 = AtomicU32::new(0x3e19_999a); // 0.15f32
+
+fn ensure_init() {
+    LIVE_INIT.get_or_init(|| {
         let mode = std::env::var("LARP_RT_BYPASS")
             .unwrap_or_default()
             .trim()
@@ -72,6 +76,9 @@ fn config() -> RcConfig {
             .filter(|v| v.is_finite())
             .unwrap_or(0.15)
             .clamp(0.05, 0.50);
+        LIVE_ACTIVE.store(active, Relaxed);
+        LIVE_GI_INTENSITY.store(gi_intensity.to_bits(), Relaxed);
+        LIVE_HDR_CLAMP.store(hdr_clamp.to_bits(), Relaxed);
         if active {
             tracing::info!(
                 gi_intensity,
@@ -79,13 +86,41 @@ fn config() -> RcConfig {
                 "radiance cascades: 2.5D Screen-Space Radiance Cascades active (4 levels, half-res RGBA16F)"
             );
         }
-        RcConfig { active, gi_intensity, hdr_clamp }
-    })
+    });
+}
+
+fn config() -> RcConfig {
+    ensure_init();
+    RcConfig {
+        active: LIVE_ACTIVE.load(Relaxed),
+        gi_intensity: f32::from_bits(LIVE_GI_INTENSITY.load(Relaxed)).clamp(0.01, 0.25),
+        hdr_clamp: f32::from_bits(LIVE_HDR_CLAMP.load(Relaxed)).clamp(0.05, 0.50),
+    }
 }
 
 /// Whether Screen-Space Radiance Cascades 2.5D is enabled (`LARP_RT_BYPASS=radiance_cascades`).
 pub fn active() -> bool {
     config().active
+}
+
+/// Toggles Screen-Space Radiance Cascades 2.5D live from the in-game settings menu.
+pub fn ask_active(on: bool) {
+    ensure_init();
+    LIVE_ACTIVE.store(on, Relaxed);
+}
+
+/// Updates linear GI intensity (`0.01..=0.25`) live from the in-game settings menu.
+pub fn ask_gi_intensity(value: f32) {
+    ensure_init();
+    let v = if value.is_finite() { value.clamp(0.01, 0.25) } else { 0.06 };
+    LIVE_GI_INTENSITY.store(v.to_bits(), Relaxed);
+}
+
+/// Updates HDR soft-clamp (`0.05..=0.50`) live from the in-game settings menu.
+pub fn ask_hdr_clamp(value: f32) {
+    ensure_init();
+    let v = if value.is_finite() { value.clamp(0.05, 0.50) } else { 0.15 };
+    LIVE_HDR_CLAMP.store(v.to_bits(), Relaxed);
 }
 
 #[repr(C)]

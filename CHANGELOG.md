@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.15-allan.2 — Live DLSS Quality Switch Crash Fix, Up-to-Date F10/F11 Allan Settings Menu & Modern Default Overlay UI
+
+- **Fixed `0x887A0001` GPU device-removed crash when changing DLSS Quality/Mode live (`F10`/`F11`):**
+  - `dlssfg::on_upscaler_reset()` now disengages Streamline / MFG-Unlocker XeMFG cleanly, drains in-flight FG command lists (`side.wait()`), frees idle old-resolution depth/motion-vector copy textures immediately (reclaiming VRAM before the title allocates larger render targets), and enforces a 6-frame plain-present cooldown + automatic render-size change detection so FG re-engages smoothly with `constants.reset = 1`.
+- **Up-to-date in-game `F10` / `F11` Settings menu (dedicated `Allan` tab):**
+  - Added `Page::Allan` (`Picture` | `Allan` | `Untested` | `Controls`) exposing **VRS Mode (`off / 1x2 / 2x2`)**, **RT Bypass / Radiance Cascades 2.5D**, **GI Intensity**, **HDR Soft-Clamp**, **Step Frame Pacing**, **Pacing Offset (ms)**, **Offload Cold L0**, **Skip RT BVH Build**, and **Neural Denoiser (SM 6.10)** directly in-game with live real-time switching and instant `settings.ini` persistence.
+  - Eliminated all 9 `unknown key ..., ignored` startup log warnings in `vodka.exe`.
+  - Both **`F10`** and **`F11`** now toggle the in-game settings menu (unless `mfgMenuKey` is explicitly set to `f11`).
+- **Modern Allan Vice City overlay UI by default:**
+  - Upgraded `overlay.rs` and `menu.rs` with a 3-stop Vice City neon gradient accent bar (`#e64840` → `#ff4fa3` → `#38e8a5`), elevated header/footer dock bars, bordered selection cards with 4 px accent rail, `ALLAN SETTINGS` branding, and crisp `LIVE` / `LIVE (RESET)` / `RESTART` badges.
+  - Default `F9` performance overlay (`LARP_PERF_OVERLAY=1`) now starts in the sleek modern compact 2-row **Simple** HUD (`F9` still cycles `Simple → Full → Off → Simple`).
+
 ## 0.4.15-allan.1 — Merged VODKA v0.4.15 (Build-ID Guard & VI-Ultrawide Credits) + Faster Shader/Blob Cache, Apex ANR FG Beta, Radiance Cascades 2.5D Fix & Optimized 8 GB Defaults
 
 - **Merged upstream VODKA `v0.4.15`:**

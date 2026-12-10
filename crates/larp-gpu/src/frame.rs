@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -49,9 +49,12 @@ struct PacingConfig {
     offset_us: u64,
 }
 
-fn pacing_config() -> PacingConfig {
-    static CFG: OnceLock<PacingConfig> = OnceLock::new();
-    *CFG.get_or_init(|| {
+static PACING_INIT: OnceLock<()> = OnceLock::new();
+static PACING_MODE: AtomicU8 = AtomicU8::new(0);
+static PACING_OFFSET_US: AtomicU64 = AtomicU64::new(1500);
+
+fn ensure_pacing_init() {
+    PACING_INIT.get_or_init(|| {
         let mode = match std::env::var("LARP_FRAME_PACING")
             .unwrap_or_default()
             .trim()
@@ -68,14 +71,40 @@ fn pacing_config() -> PacingConfig {
             .unwrap_or(1.5)
             .clamp(0.0, 4.0);
         let offset_us = (offset_ms * 1000.0).round() as u64;
+        PACING_MODE.store(u8::from(mode == PacingMode::Stepped), Ordering::Relaxed);
+        PACING_OFFSET_US.store(offset_us, Ordering::Relaxed);
         if mode == PacingMode::Stepped {
             tracing::info!(
                 offset_ms,
                 "frame pacing: Stepped mode active (tiers 60/50/45/40/36/30 FPS)"
             );
         }
-        PacingConfig { mode, offset_us }
-    })
+    });
+}
+
+fn pacing_config() -> PacingConfig {
+    ensure_pacing_init();
+    PacingConfig {
+        mode: if PACING_MODE.load(Ordering::Relaxed) != 0 {
+            PacingMode::Stepped
+        } else {
+            PacingMode::Off
+        },
+        offset_us: PACING_OFFSET_US.load(Ordering::Relaxed),
+    }
+}
+
+/// Updates Step Frame Pacing mode live from the in-game settings menu.
+pub fn ask_pacing(stepped: bool) {
+    ensure_pacing_init();
+    PACING_MODE.store(u8::from(stepped), Ordering::Relaxed);
+}
+
+/// Updates Step Frame Pacing latency offset in milliseconds (`0.0..=4.0`) live.
+pub fn ask_pacing_offset_ms(offset_ms: f32) {
+    ensure_pacing_init();
+    let clamped = if offset_ms.is_finite() { offset_ms.clamp(0.0, 4.0) } else { 1.5 };
+    PACING_OFFSET_US.store((clamped * 1000.0).round() as u64, Ordering::Relaxed);
 }
 
 struct StepPacer {
