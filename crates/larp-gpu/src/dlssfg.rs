@@ -196,6 +196,9 @@ static DLSS_MOST: AtomicU32 = AtomicU32::new(0);
 /// `offered`, what [`prepare`] found for `generator`, or for DLSS what
 /// Streamline has said since.
 fn most_now(generator: Generator, offered: u32) -> u32 {
+    if generator == Generator::Dlss && crate::streamline::dlss_int8_fg_active() {
+        return 1;
+    }
     match (generator, DLSS_MOST.load(Relaxed)) {
         (Generator::Dlss, said) if said != 0 => said.min(MOST_GENERATED),
         _ => offered,
@@ -395,6 +398,15 @@ fn available_dlss() -> Result<u32, String> {
     }
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
+    }
+    if crate::streamline::dlss_int8_fg_active() {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            tracing::info!(
+                "DLSS frame generation: capped at 2x (1 generated frame) while DLSS INT8 (dlssg_sm86.dll) handles FG to prevent 3x/4x subframe 2 crashes"
+            );
+        });
+        return Ok(1);
     }
     // One until Streamline says more ([`DLSS_MOST`]).
     Ok(crate::streamline::dlssg_state().map_or(1, |(_, _, most)| most.clamp(1, MOST_GENERATED)))

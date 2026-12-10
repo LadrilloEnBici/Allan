@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.15-allan.6 — Automatic Safety Lock for 3×/4× Frame Generation + DLSS INT8 (`subframe 2` Crash Fix)
+
+- **Prevented instant `0x887A0001` / `subframe 2` startup crash when combining `3×`/`4×` Frame Generation with `DLSS INT8` (`dlssg_sm86.dll`):**
+  - **Launcher backend (`process.rs`):** automatically suppresses `LARP_DLSS_INT8` when `frame_generation` is `3x`/`4x` and Built-in `MFG-Unlocker` is enabled (so `MFG-Unlocker` handles 3×/4× cleanly), or clamps `LARP_FRAME_GENERATION=2x` if `MFG-Unlocker` is disabled.
+  - **Core engine (`streamline.rs` + `dlssfg.rs`):** unconditionally caps DLSS FG to `2×` (`1` generated frame) whenever `dlssg_sm86.dll` is providing Frame Generation, protecting against live `F10`/`F11` switches to `3×`/`4×`.
+  - **Launcher UI (`main.ts`):** automatically dims `DLSS INT8` with an English explanation whenever `3×`/`4×` FG (with `MFG-Unlocker`) or `XeSS FG` is active.
+
 ## 0.4.15-allan.5 — Fix Overbright Hair / Specular Bake Artifact in Bandaid CPU Profile
 
 - **Fixed overbright specular glare on character hair in `Bandaid CPU (S)`:**

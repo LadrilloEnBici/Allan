@@ -417,6 +417,13 @@ fn dlss_int8_wanted() -> bool {
     std::env::var("LARP_DLSS_INT8").ok().is_some_and(|v| matches!(dlss_int8_modes(&v), Ok(Some(_))))
 }
 
+/// True when `dlssg_sm86.dll` (DLSS INT8) is providing Frame Generation instead
+/// of MFG-Unlocker. On RTX 20/30 GPUs `dlssg_sm86.dll` only supports 2x FG
+/// (1 generated frame); attempting 3x/4x crashes Streamline on `subframe 2`.
+pub(crate) fn dlss_int8_fg_active() -> bool {
+    dlss_int8_wanted() && dlss_int8_fg()
+}
+
 fn dlss_int8_ini(sr_mode: &str, rr_mode: &str, fg: bool) -> String {
     let enabled = u8::from(fg);
     format!(

@@ -293,13 +293,15 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       offHint: 'Controlled by Apex ANR Frame Generation (Beta) at launch. Turn ANR FG off to use this setting.',
     }
   }
-  if (config.launch.xessFrameGeneration !== 'off' && ['anrFrameGeneration', 'upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker'].includes(key)) {
+  if (config.launch.xessFrameGeneration !== 'off' && ['anrFrameGeneration', 'upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker', 'dlssInt8'].includes(key)) {
     return { disabled: true, offHint: 'Controlled by experimental XeSS Frame Generation at launch. Turn XeSS off to use this setting.' }
   }
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
+  const fgMulti = fg === '3x' || fg === '4x'
   const gen = settingValue('frame_generator')
+  const int8SuppressedForMfg = fgMulti && gen !== 'fsr' && config.launch.useMfgUnlocker
 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
@@ -307,6 +309,12 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
+    }
+  }
+  if (key === 'dlssInt8' && int8SuppressedForMfg) {
+    return {
+      disabled: true,
+      offHint: 'Automatically suppressed for 3×/4× Frame Generation (DLSS INT8 supports up to 2× on RTX 20/30; Built-in MFG-Unlocker handles 3×/4×).',
     }
   }
   if (key === 'upscaler_sharpener') {
@@ -322,14 +330,14 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS or FSR.' }
   }
   if (key === 'useMfgUnlocker') {
-    if (config.launch.dlssInt8 !== 'off') {
-      return { disabled: true, offHint: 'Disabled while DLSS INT8 is active (DLSS INT8 handles Frame Generation directly; running both crashes).' }
+    if (config.launch.dlssInt8 !== 'off' && !fgMulti) {
+      return { disabled: true, offHint: 'Disabled while DLSS INT8 is active with 2× FG (DLSS INT8 handles 2× directly; 3×/4× automatically switches to MFG-Unlocker).' }
     }
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
     if (gen === 'fsr') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
   }
   if (key === 'mfgMenuKey') {
-    if (config.launch.xessFrameGeneration === 'off' && (!config.launch.useMfgUnlocker || config.launch.dlssInt8 !== 'off')) {
+    if (config.launch.xessFrameGeneration === 'off' && (!config.launch.useMfgUnlocker || (config.launch.dlssInt8 !== 'off' && !fgMulti))) {
       return { disabled: true, offHint: 'Only applies when MFG-Unlocker or XeSS Frame Generation is active.' }
     }
   }

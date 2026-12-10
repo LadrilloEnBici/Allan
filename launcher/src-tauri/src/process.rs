@@ -297,7 +297,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     config::validate_path("bindings", &paths.bindings)?;
     let data = config::data_dir(&paths.data_dir)?;
-    let _ = settings::load_or_seed(&data);
+    let loaded_settings = settings::load_or_seed(&data);
     let _ = crate::rt_bypass::sync_settings_ini(&data, &config.launch);
     crate::rt_bypass::sync_shaders(root, Some(&dir), &config.launch)?;
     child.env("LARP_DATA_DIR", data);
@@ -381,12 +381,35 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
-    if !anr_active && launch.xess_frame_generation == "off" && launch.dlss_int8 != "off" {
+    // Safety lock: dlssg_sm86.dll (DLSS INT8) only supports 2x Frame Generation
+    // on RTX 20/30 GPUs and crashes Streamline on subframe 2 (3x/4x).
+    // When 3x/4x is requested in settings.ini and Built-in MFG-Unlocker is on,
+    // automatically suppress DLSS INT8 so MFG-Unlocker handles 3x/4x cleanly;
+    // if MFG-Unlocker is off and DLSS INT8 is active, clamp FG to 2x.
+    let fg_is_multi = loaded_settings
+        .as_ref()
+        .ok()
+        .and_then(|s| s.get("frame_generation"))
+        .is_some_and(|v| matches!(v.as_str(), "3x" | "4x"));
+    let fg_uses_dlss = loaded_settings
+        .as_ref()
+        .ok()
+        .and_then(|s| s.get("frame_generator"))
+        .is_none_or(|v| v != "fsr");
+    let suppress_int8_for_mfg = fg_is_multi && fg_uses_dlss && launch.use_mfg_unlocker;
+    if !anr_active
+        && launch.xess_frame_generation == "off"
+        && launch.dlss_int8 != "off"
+        && !suppress_int8_for_mfg
+    {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
             .env("LARP_DLSS_INT8", &launch.dlss_int8)
             .env("LARP_DLSS_INT8_DIR", dir);
+        if fg_is_multi && fg_uses_dlss {
+            child.env("LARP_FRAME_GENERATION", "2x");
+        }
     }
     let owned = [
         (launch.ultimate_edition, "9PN4LLBR8RCH"),
@@ -1128,7 +1151,21 @@ mod tests {
             !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
         }));
 
+        // Default seeded settings.ini has frame_generation=3x with use_mfg_unlocker=true:
+        // safety lock must suppress LARP_DLSS_INT8 so MFG-Unlocker handles 3x without
+        // dlssg_sm86.dll crashing on subframe 2.
         config.launch.dlss_int8 = "m-int8".into();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(child.get_envs().all(|(key, value)| {
+            !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
+        }));
+
+        // With frame_generation=2x, DLSS INT8 passes through cleanly.
+        let data = config::data_dir(&config.paths.data_dir).unwrap();
+        let changes = std::collections::BTreeMap::from([
+            ("frame_generation".to_owned(), "2x".to_owned()),
+        ]);
+        settings::save(&data, &changes).unwrap();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(
