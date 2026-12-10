@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "0.5.0-allan.16"
+version = "0.5.2-allan.17"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",

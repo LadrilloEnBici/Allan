@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.2-allan.17 — Upstream VODKA v0.5.1 + v0.5.2 Merge, 9-Stuck-Pipelines Deadlock Fix & Animated Custom Loading Screens
+
+Drop-in update over `v0.5.0-allan.16` with **zero shader-translator cache invalidation** (all `v0.5.0` compiled shaders stay intact; only the single particle light-atlas replacement shader `2561af9577c47289` recompiles):
+
+- **Fixed Compiling Pipelines Stuck at the End (Last 9 Pipelines Deadlock in `pipeline/make.rs`):**
+  - Previously, when Windows commit headroom dropped below 6 GiB during bulk startup pipeline compilation, throttled workers (`worker >= 2`) popped a pipeline from the queue **before** calling `wait_for_commit_headroom(i)`, holding 9 popped pipelines hostage indefinitely while workers 0–1 finished everything else and freezing `Compiling pipelines` at `N-9 / N`.
+  - Workers now wait for commit headroom **before** popping work from the queue and wake immediately when bulk compilation finishes or `WAITING` reaches 0, letting active workers drain the queue cleanly to `100%`.
+- **Upgraded Custom Loading Screens (`loading_screens.rs`):**
+  - **Top-anchored cover crop:** Taller images (e.g., 16:9 art on 21:9 ultrawide monitors) now anchor at the top (`v = 0`) and crop the **bottom** instead of cropping heads/skies at the top.
+  - **Slow Ken Burns zoom + gentle parallax drift + smooth crossfade:** Rendered via a lightweight native D3D12 fullscreen-triangle shader pass directly onto the swap chain back buffer (supporting SDR & HDR formats with zero extra offscreen VRAM), smoothly dissolving between slides and freeing all GPU resources immediately upon entering gameplay.
+  - **Stock-style spinning loading wheel:** Crisp antialiased rotating tapered ring with subtle dark halo in the bottom-right corner (`LARP_LOADING_SPINNER=0` disables it).
+- **Merged Upstream `skuza-oss/vodka` `v0.5.1` + `v0.5.2` (Zero Shader-Translator Cache Invalidation):**
+  - **6C/12T Audio Crackling & Frame-Pacing Fix (`v0.5.1`):** Preserved `THREAD_PRIORITY_TIME_CRITICAL` for the real-time audio mixer, restored `HIGHEST` priority for `larp-apu` / `larp-dsp`, restored `SPIN_MARGIN = 1500 µs` and `ABOVE_NORMAL` priority for `larp-relay` / `larp-land`, raised `fence_wait_detour` safety timeout to `25 ms`, and restored DirectStorage workers to `BELOW_NORMAL`.
+  - **DLSS Frame Generation Pacing Fix (`v0.5.2`):** Restored the proven 2-buffer Streamline path (`LARP_SL_BUFFERS`, default `2`), expanded input copy ring (`COPY_SLOTS = 12`), persisted `slDLSSGSetOptions` step-down, auto-promoted Reflex `Off -> On`, disabled Streamline debug text, and kept Allan's live upscaler-reset protection and DLSS INT8 2× safety lock.
+  - **Explicit VSync Toggle (`LARP_VSYNC=1`) + Streamline DLSS-G VSync:** Added dedicated **VSync** toggle beside **Allow Tearing** in **Settings → Graphics**, wired to `is_vsync_support_available` and `Present(1, 0)`.
+  - **Background / Minimized Crash Fix (`thin.rs`):** Pinned COM pointers recorded into deferred command lists via `IUnknown::AddRef` until translation finishes or drops.
+  - **RT Compaction Fix (`rt.rs`):** Preserved `Structure::compactable` across in-place updates (fixes cars vanishing when shot/crashed).
+  - **32 GB RAM Commit Safety (`blobs.rs` + `translate.rs`):** Bounded the pipeline blob writer queue (`min(256 MiB, commit_headroom / 8)`) with backpressure and shared one D3D12 device across offline `prepare-shaders`, combined with Allan's translation-keyed `prepared-pipelines.txt` fast reuse.
+  - **Ray Reconstruction Descriptor Ring & 8 GB VRAM Headroom (`rr/convert.rs` + `cardmem.rs`):** Persistent descriptor heap ring for RR G-buffer conversion, lazy optional guides, and 512 MiB upscaler/FG placement headroom on `< 10 GiB` cards.
+  - **Particle Light-Atlas `precise` Restore & Foreign `shader-replace` Safety:** Restored 1,721 `precise` qualifiers on `2561af9577c47289.compute.hlsl`, added automatic fallback to unreplaced translated shaders on foreign/stale `shader-replace` errors, and added **Remove foreign shaders** in **PC Setup**.
+  - **Dynamic Weather Fix (Experimental, Opt-In):** Added **Settings → Game → Dynamic Weather Fix (Experimental)** (`LARP_WEATHER_FIX=1`, off by default).
+- **Packaged as `Allan Launcher v17.exe` + `allan.exe` (Fat LTO):**
+  - Verified with **320/320** `larp-gpu`, **108/108** `larp-hle`, **13/13** `allan`, and **50/50** `larp-launcher` unit tests passing (0 warnings).
+
 ## 0.5.0-allan.16 — Darner v2026.12.10 Priority, Upscaler Fallback, Low-Commit Warning & Preload Marks
 
 - **Above-Normal Process Priority & EcoQoS Opt-Out (`runtime.rs`, ported from Darner `9fdf432`):**

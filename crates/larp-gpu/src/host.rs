@@ -1714,14 +1714,10 @@ fn create() -> windows::core::Result<Host> {
         let mut device: Option<ID3D12Device> = None;
         D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
-        // Before any queue or swap chain is made (skip Streamline if Intel XeSS FG is requested).
-        // When Streamline is active, it creates the direct queue through its device proxy and
-        // hands back the native queue for host submissions.
-        let sl_queue = if !crate::xefg::on() {
-            crate::streamline::init(&device)
-        } else {
-            None
-        };
+        // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
+        if !crate::xefg::on() {
+            crate::streamline::init(&device);
+        }
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
         enhanced_barriers(&device)?;
@@ -1744,13 +1740,10 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        let queue: ID3D12CommandQueue = match sl_queue {
-            Some(queue) => queue,
-            None => device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                ..Default::default()
-            })?,
-        };
+        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: crate::queues::compute_type(),
             ..Default::default()
@@ -5892,19 +5885,23 @@ impl Drop for MmcssGuard {
     }
 }
 
-/// Elevates the current worker thread via dynamic `avrt.dll` MMCSS `"Games"`
-/// when natively available, falling back to `THREAD_PRIORITY_ABOVE_NORMAL`.
+/// Elevates the current worker thread (`larp-relay` / `larp-land`): uses
+/// `avrt.dll` MMCSS `"Games"` on `>12T` CPUs (or `LARP_MMCSS_RELAY=1`), and
+/// `THREAD_PRIORITY_ABOVE_NORMAL` on `<=12T` CPUs (avoiding MMCSS real-time
+/// priority inversion on 6-core CPUs while keeping frame submission and fence
+/// landing above normal translator/streaming workers).
 fn boost_mmcss_games() -> MmcssGuard {
-    // MiniXS #501: MMCSS "Games" boost on larp-relay/larp-land causes priority-inversion
-    // livelocks on 6-core CPUs. Disabled by default; opt-in via LARP_MMCSS_RELAY=1.
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var("LARP_MMCSS_RELAY").is_ok_and(|v| v.trim() == "1")) {
-        return MmcssGuard { task_handle: None };
-    }
+    static USE_MMCSS: OnceLock<bool> = OnceLock::new();
+    let use_mmcss = *USE_MMCSS.get_or_init(|| match std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim) {
+        Some("1" | "on" | "true" | "ON" | "TRUE") => true,
+        Some("0" | "off" | "false" | "OFF" | "FALSE") => false,
+        _ => std::thread::available_parallelism().map_or(8, |n| n.get()) > 12,
+    });
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
-    if !on_wine()
+    if use_mmcss
+        && !on_wine()
         && let Some(fns) = avrt_fns()
     {
         let mut task_index = 0u32;
@@ -13917,8 +13914,6 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
-/// Swap chain back-buffer count: 4 (or `LARP_SL_BUFFERS`) when Streamline owns
-/// the swap chain so DLSS-G flip metering never starves, else [`BUFFERS`].
 fn buffers() -> u32 {
     if !crate::xefg::on() && crate::streamline::active() {
         crate::streamline::buffers()
@@ -13948,6 +13943,40 @@ fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
 /// The flags of a present at interval 0 ([`TEARING`]).
 pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+}
+
+/// Whether explicit VSync (`LARP_VSYNC=1`) was requested.
+pub(crate) fn vsync_requested() -> bool {
+    static VSYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VSYNC.get_or_init(|| {
+        std::env::var("LARP_VSYNC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
+/// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
+/// When `LARP_VSYNC=1`, uses `Present(1, 0)` on plain/FSR/XeSS paths and on
+/// Streamline DLSS-G when `is_vsync_support_available` is supported (falling
+/// back to `Present(0, 0)` if Streamline explicitly reports VSync unsupported).
+pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
+    if vsync_requested() {
+        if crate::streamline::active()
+            && crate::dlssfg::dlss_wanted()
+            && crate::streamline::dlssg_vsync_supported() == Some(false)
+        {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "VSync: Streamline reports DLSS-G VSync unavailable on this driver/display \
+                     (is_vsync_support_available=false); falling back to sync_interval=0 without tearing"
+                );
+            }
+            return (0, DXGI_PRESENT(0));
+        }
+        return (1, DXGI_PRESENT(0));
+    }
+    (0, present_flags())
 }
 
 struct Presenter {
@@ -14562,10 +14591,9 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
-            let resize_buffers = if crate::streamline::live() { crate::streamline::buffers() } else { BUFFERS };
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(resize_buffers, width, height, format, swap_chain_flags())
+                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
             };
             match resized {
                 Ok(()) => {
@@ -14604,7 +14632,6 @@ impl Host {
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
-        let streamline = !xefg && crate::streamline::live();
         if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
             p.meter.frame(p.hwnd);
             return Some(false);
@@ -14663,20 +14690,6 @@ impl Host {
                     copy.hold(Box::new(inputs));
                 }
             }
-            let overlay_shown = crate::overlay::shown();
-            let sl_hudless = if streamline
-                && crate::dlssfg::dlss_wanted()
-                && !read_now
-                && (drawn || overlay_shown)
-            {
-                let h = crate::dlssfg::record_sl_hudless(list, texture, size, format);
-                if let Some(ref tex) = h {
-                    copy.hold(Box::new(tex.clone()));
-                }
-                h
-            } else {
-                None
-            };
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 for plane in &over {
@@ -14693,11 +14706,11 @@ impl Host {
                     }
                 })
                 .flatten();
-            // Optional custom loading screen slideshow (`loading-screens/` folder)
+            // Optional custom loading screen slideshow (`loading/` or `loading-screens/` folder)
             // drawn before the F9/F10/F11 overlay while the title is still loading.
             let loading_slide = if crate::loading_screens::active() {
-                if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
                 crate::loading_screens::record(self, list, &back, format, width, height)
             } else {
@@ -14706,7 +14719,7 @@ impl Host {
             // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
             // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
             // transition directly `state -> PRESENT` below.
-            let overlay = if overlay_shown {
+            let overlay = if crate::overlay::shown() {
                 if state != D3D12_RESOURCE_STATE_COPY_DEST {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 }
@@ -14753,14 +14766,11 @@ impl Host {
                 let called = std::time::Instant::now();
                 if xefg {
                     crate::xefg::before_present();
-                } else if streamline {
-                    crate::dlssfg::streamline_before_present(&p.swap_chain, size, read_now, sl_hudless);
                 }
-                presented(p.swap_chain.Present(0, present_flags()));
+                let (sync_interval, flags) = present_params();
+                presented(p.swap_chain.Present(sync_interval, flags));
                 if xefg {
                     crate::xefg::after_present();
-                } else if streamline {
-                    crate::dlssfg::streamline_after_present(size);
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -14787,10 +14797,16 @@ impl Host {
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
-            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            // Intel's XeSS frame generation swap chain when requested (`LARP_XESS_FG=2..4`);
+            // otherwise Streamline's factory proxy, else our plain swap chain.
+            if !crate::xefg::on() {
+                if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
+                    factory = proxy;
+                }
+            }
             // Presents that the screen's refresh does not hold, where the
-            // system has them ([`TEARING`]). Checked on the native factory before
-            // Streamline upgrades it.
+            // system has them ([`TEARING`]).
             let mut tearing = windows::core::BOOL(0);
             let asked = factory.cast::<IDXGIFactory5>().and_then(|f| {
                 f.CheckFeatureSupport(
@@ -14825,7 +14841,7 @@ impl Host {
                 !no_tearing && !oversized && asked.is_ok() && tearing.as_bool(),
                 Ordering::Relaxed,
             );
-            let mut desc = DXGI_SWAP_CHAIN_DESC1 {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
                 Format: format,
@@ -14843,27 +14859,7 @@ impl Host {
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
             {
                 intel
-            } else if !crate::xefg::on()
-                && let Some((proxy_factory, proxy_queue)) = crate::streamline::swap_chain_factory(&factory)
-            {
-                match proxy_factory
-                    .CreateSwapChainForHwnd(&proxy_queue, hwnd, &desc, None, None)
-                    .and_then(|s| s.cast::<IDXGISwapChain3>())
-                {
-                    Ok(swap_chain) => {
-                        crate::streamline::swap_chain_made(true, None);
-                        swap_chain
-                    }
-                    Err(e) => {
-                        crate::streamline::swap_chain_made(false, Some(&e));
-                        desc.BufferCount = BUFFERS;
-                        factory
-                            .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                            .cast::<IDXGISwapChain3>()?
-                    }
-                }
             } else {
-                desc.BufferCount = BUFFERS;
                 factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?
@@ -14910,6 +14906,8 @@ impl Host {
                 height,
                 format = format.0,
                 tearing = TEARING.load(Ordering::Relaxed),
+                vsync = vsync_requested(),
+                sync_interval = present_params().0,
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");

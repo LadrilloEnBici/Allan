@@ -42,6 +42,8 @@ export interface LaunchOptions {
   perfOverlay: boolean
   ultrawide: boolean
   allowTearing: boolean
+  vsync: boolean
+  weatherFix: boolean
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string

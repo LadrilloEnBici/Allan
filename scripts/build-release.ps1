@@ -153,6 +153,19 @@ if ($SkipBuild) {
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
 
+    # Check for pnpm (or npm fallback) before the long fat-LTO build rather than failing after it.
+    $usePnpm = $false
+    $pnpm = @()
+    $pnpmArgs = @()
+    if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+        $usePnpm = $true
+        $pnpm = @('pnpm')
+    } elseif (Get-Command npm -ErrorAction SilentlyContinue) {
+        $usePnpm = $false
+    } else {
+        throw "Neither pnpm nor npm was found on PATH. Install Node.js/npm or pnpm before building a release."
+    }
+
     # vodka.exe: fat LTO and one codegen unit, as the published builds are.
     Invoke-Build $repo @{
         DXC = $dxc
@@ -165,11 +178,11 @@ if ($SkipBuild) {
     } { cargo build --release --locked --offline -p larp --target $targetTriple }
 
     # vodka-launcher.exe: the web UI, then the Tauri program that embeds it.
-    if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+    if ($usePnpm) {
         if (-not (Test-Path -LiteralPath (Join-Path $launcherDir 'node_modules') -PathType Container)) {
-            Invoke-Build $launcherDir @{} { pnpm install --frozen-lockfile }
+            Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
         }
-        Invoke-Build $launcherDir @{} { pnpm build }
+        Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs build }
     } else {
         Invoke-Build $launcherDir @{} { npm run build }
     }
