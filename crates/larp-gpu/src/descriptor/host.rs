@@ -79,8 +79,10 @@ pub(crate) struct HostHeap {
     /// (`larp_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
     /// with the slot's descriptor ([`HostHeap::set_shift`]): as the
     /// stride table, `SLOT_STRIDES_COUNT` dwords, its GPU address and its
-    /// mapping ([`Shifts`]). Every slot of the heap lies below that count.
-    shifts: Option<(ID3D12Resource, u64, std::sync::Arc<Shifts>)>,
+    /// mapping ([`Shifts`], which owns the backing buffer so clones such as
+    /// `stage::REGION` never outlive its mapping). Every slot of the heap lies
+    /// below that count.
+    shifts: Option<(u64, std::sync::Arc<Shifts>)>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -458,7 +460,7 @@ impl HostHeap {
         };
         let strides = table("element strides by view heap slot");
         let shifts = table("raw view shifts by view heap slot")
-            .map(|(buffer, gpu, data)| (buffer, gpu, std::sync::Arc::new(Shifts::new(data as *mut u32))));
+            .map(|(buffer, gpu, data)| (gpu, std::sync::Arc::new(Shifts::new(buffer, data as *mut u32))));
         // A view heap: [0, count) the title's, `title_null` null, the single
         // slots, the staged views, null to the end.
         let (dynamic, dynamic_base) = if sampler {
@@ -527,7 +529,7 @@ impl HostHeap {
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
         if !sampler {
-            let shifts = h.shifts.as_ref().map(|s| s.2.clone());
+            let shifts = h.shifts.as_ref().map(|s| s.1.clone());
             super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + SINGLES, STAGED, shifts);
             #[cfg(feature = "diagnostics")]
             crate::shows::heap(h.cpu, h.step, [dynamic_base, dynamic_base + SINGLES, slots_end]);
@@ -1279,12 +1281,12 @@ impl HostHeap {
     /// The GPU address of the table of raw view shifts by host slot (view
     /// heaps; see the field).
     pub(crate) fn shifts_gpu(&self) -> Option<u64> {
-        self.shifts.as_ref().map(|s| s.1)
+        self.shifts.as_ref().map(|s| s.0)
     }
 
     /// The table of raw view shifts by host slot (see the field).
     pub(crate) fn shifts_buffer(&self) -> Option<&ID3D12Resource> {
-        self.shifts.as_ref().map(|s| &s.0)
+        self.shifts.as_ref().map(|s| &s.1.buffer)
     }
 
     /// Host slot `index` now holds a view that begins `shift` bytes before
@@ -1292,7 +1294,7 @@ impl HostHeap {
     /// view made so; see the field). Written with the slot's descriptor,
     /// before any list that reads it is submitted.
     pub(crate) fn set_shift(&self, index: u32, shift: u32) {
-        write_shift(self.shifts.as_ref().map(|s| &*s.2), index, shift);
+        write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
     /// The table's buffer, for a list to hold.
@@ -2518,27 +2520,31 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
 /// out: the unlock of the lock its maker holds, at every view made. So a
 /// dword is stored only when its slot's shift changes, and the table is
 /// never read back.
-pub(crate) struct Shifts {
+pub(crate) struct Shifts<B = ID3D12Resource> {
+    /// Backing resource owning the mapped memory at `card`, kept alive for as
+    /// long as any `Arc<Shifts>` (including `stage::REGION`) exists.
+    buffer: B,
     card: *mut u32,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
     held: Box<[std::sync::atomic::AtomicU8]>,
 }
-// SAFETY: the mapping stands for the run; a slot's dword has one writer at a
-// time ([`write_shift`]).
-unsafe impl Send for Shifts {}
+// SAFETY: `buffer` owns the mapping for as long as `Shifts` lives; a slot's
+// dword has one writer at a time ([`write_shift`]).
+unsafe impl Send for Shifts<ID3D12Resource> {}
 // SAFETY: as above.
-unsafe impl Sync for Shifts {}
+unsafe impl Sync for Shifts<ID3D12Resource> {}
 
 /// Shifts stored to a table, and those its slot held already (diagnostics
 /// builds).
 #[cfg(feature = "diagnostics")]
 static SHIFTS_SET: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-impl Shifts {
-    /// Over the table mapped at `card`: `SLOT_STRIDES_COUNT` dwords of zero.
-    fn new(card: *mut u32) -> Self {
+impl<B> Shifts<B> {
+    /// Over the table mapped at `card`, kept alive by `buffer`:
+    /// `SLOT_STRIDES_COUNT` dwords of zero.
+    fn new(buffer: B, card: *mut u32) -> Self {
         let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { card, held }
+        Self { buffer, card, held }
     }
 }
 
@@ -2546,7 +2552,7 @@ impl Shifts {
 /// holds a view that begins `shift` bytes early ([`HostHeap::set_shift`]).
 /// By the slot's one maker at a time: the thread a staging slot is with, a
 /// list's own slot, the title's writer of a slot of its heap.
-pub(super) fn write_shift(shifts: Option<&Shifts>, index: u32, shift: u32) {
+pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
@@ -2626,6 +2632,25 @@ fn buffer_view_ok(
             };
             format_support(format).contains(required)
         })
+}
+
+/// Bytes a typed buffer view reaches past the last element the title gave
+/// it, within its host copy ([`elements_inside`] still bounds it there; owned
+/// copies are whole 64 KiB). The console does not stop a typed access at the
+/// view's last element: `CS_GenerateRayCoords` appends 80 x 46 ray-tile
+/// blocks to a two-class list of 80 x 45 entries a class, and the classified
+/// reconstructions read them back by group. When every block is one class
+/// (open sky), 80 entries land past the view. Dropped on the host (and read
+/// back as zeros), their blocks were never rebuilt and kept the fog and
+/// clouds of two frames before: squares in the sky while the camera turns.
+const VIEW_SLACK: u64 = 4096;
+
+/// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
+fn with_slack(count: u32, element: u64) -> u32 {
+    if element == 0 || count == 0 {
+        return count;
+    }
+    count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
 }
 
 /// How many of `count` elements of `element` bytes from `first` on lie in
@@ -2944,6 +2969,9 @@ fn buffer_srv_on(
     }
     let width = on_grid.as_ref().map_or_else(|| shadow.host_shape().0, |g| g.1);
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
@@ -3052,6 +3080,9 @@ fn buffer_uav(
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
+    if window.is_none() {
+        buffer.NumElements = with_slack(buffer.NumElements, unit);
+    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
@@ -4209,5 +4240,62 @@ mod tests {
         assert_eq!(s.clear_range_count(3, 4), 1);
         assert_eq!(s.take(1), Some(3));
         assert_eq!(s.take(1), None);
+    }
+
+    #[test]
+    fn typed_views_reach_the_ray_tile_lists_overflow_within_their_copy() {
+        // The fog's two-class ray-tile list: 7200 R32 entries, 80 written past them.
+        let count = with_slack(7200, 4);
+        assert!(count >= 7280);
+        // Still bounded by the host copy: a 64 KiB owned copy, and a copy of the view's size.
+        assert_eq!(elements_inside(0, count, 4, 1 << 16), count);
+        assert_eq!(elements_inside(0, count, 4, 28800), 7200);
+        // An empty view stays empty.
+        assert_eq!(with_slack(0, 4), 0);
+    }
+
+    #[test]
+    fn shifts_keeps_backing_buffer_alive_after_heap_handle_drops() {
+        use std::rc::Rc;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Backing {
+            dropped: Arc<AtomicBool>,
+            _mem: Box<[u32]>,
+        }
+        impl Drop for Backing {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut mem = vec![0u32; larp_shader::emit::SLOT_STRIDES_COUNT as usize].into_boxed_slice();
+        let ptr = mem.as_mut_ptr();
+        let backing = Backing { dropped: dropped.clone(), _mem: mem };
+
+        let heap_side = Rc::new(Shifts::new(backing, ptr));
+        let stage_side = Rc::clone(&heap_side);
+
+        drop(heap_side);
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        write_shift(Some(&stage_side), 7, 12);
+        // SAFETY: `stage_side` still owns `backing._mem` (`ptr` is live).
+        assert_eq!(unsafe { ptr.add(7).read_volatile() }, 12);
+
+        // SAFETY: `ptr` is live and exclusively accessed by this test.
+        unsafe { ptr.add(7).write_volatile(0xDEAD_BEEF) };
+        write_shift(Some(&stage_side), 7, 12);
+        assert_eq!(unsafe { ptr.add(7).read_volatile() }, 0xDEAD_BEEF);
+
+        write_shift(Some(&stage_side), 7, 4);
+        assert_eq!(unsafe { ptr.add(7).read_volatile() }, 4);
+
+        write_shift(Some(&stage_side), larp_shader::emit::SLOT_STRIDES_COUNT, 8);
+
+        drop(stage_side);
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }

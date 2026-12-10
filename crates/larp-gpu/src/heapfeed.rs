@@ -692,8 +692,13 @@ const DROPPED: usize = 2 * EVENTS + 2;
 const FAULTED: usize = 2 * EVENTS + 4;
 const HELD_US: usize = 2 * EVENTS + 5;
 
+/// Counted only in diagnostics builds: release builds never log these debug
+/// stats, and every announcing thread would otherwise contend on these lines.
+#[inline]
 fn count(at: usize, n: u64) {
-    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    if cfg!(feature = "diagnostics") {
+        COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 /// Upload buffers made for the feed since the start: arenas, buffers of
@@ -1849,6 +1854,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut refused = false;
     loop {
         let mut feed = feed();
+        // Timed in diagnostics builds only.
+        #[cfg(feature = "diagnostics")]
         let held = std::time::Instant::now();
         let Some(heap) = &feed.heap else {
             drop(feed);
@@ -1892,6 +1899,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         drop(feed);
+        #[cfg(feature = "diagnostics")]
         count(HELD_US, held.elapsed().as_micros() as u64);
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
@@ -2993,13 +3001,15 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
     }
     let mut queued = SPARE.take();
     let mut made = None;
-    let (mut guard, held) = loop {
+    let mut guard = loop {
         let mut guard = feed();
+        #[cfg(feature = "diagnostics")]
         let held = std::time::Instant::now();
         let Err(want) = guard.flush_pending(&mut made) else {
-            break (guard, held);
+            break guard;
         };
         drop(guard);
+        #[cfg(feature = "diagnostics")]
         count(HELD_US, held.elapsed().as_micros() as u64);
         drop(made.take());
         match want.make() {
@@ -3007,11 +3017,12 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
             None => {
                 no_upload_memory();
                 // Leave the unflushed writes buffered for the next drain.
-                let guard = feed();
-                break (guard, std::time::Instant::now());
+                break feed();
             }
         }
     };
+    #[cfg(feature = "diagnostics")]
+    let send_held = std::time::Instant::now();
     let mut sc = SUBMIT_COALESCE.lock().unwrap_or_else(|e| e.into_inner());
     QUEUED.store(!guard.pending_small.is_empty(), Ordering::Release);
     std::mem::swap(&mut queued, &mut guard.queued);
@@ -3022,7 +3033,8 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
         (heap.start, heap.shadow.buffer.clone())
     });
     drop(guard);
-    count(HELD_US, held.elapsed().as_micros() as u64);
+    #[cfg(feature = "diagnostics")]
+    count(HELD_US, send_held.elapsed().as_micros() as u64);
     let Some((heap_start, buffer)) = heap_info else {
         drop(sc);
         drop(made);

@@ -1432,16 +1432,21 @@ fn eval_pad(
         // sends A (land vehicles only). In normal driving, LMB fires RB without
         // RMB braking or strobing LB; in Cinematic Camera, RMB / LMB stay LT / RT
         // so `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work alongside W / S.
-        if cinematic {
-            left_trigger = left_trigger.max(move_down);
-            right_trigger = right_trigger.max(move_up);
-        } else {
-            let lt_kb = axis_any(&b.axes[0], &[2]);
-            let rt_kb = axis_any(&b.axes[1], &[1]);
-            left_trigger = lt_kb.max(move_down).max(ui_pad.left_trigger);
-            right_trigger = rt_kb.max(move_up).max(ui_pad.right_trigger);
-            if !radial_wheel && held(1) {
-                buttons |= RIGHT_SHOULDER;
+        // While the radial wheel is open, leave on-foot LT / RT triggers
+        // (RMB / LMB) intact for cycling items inside a slot without letting
+        // W / S latch the triggers or LMB fire RB.
+        if !radial_wheel {
+            if cinematic {
+                left_trigger = left_trigger.max(move_down);
+                right_trigger = right_trigger.max(move_up);
+            } else {
+                let lt_kb = axis_any(&b.axes[0], &[2]);
+                let rt_kb = axis_any(&b.axes[1], &[1]);
+                left_trigger = lt_kb.max(move_down).max(ui_pad.left_trigger);
+                right_trigger = rt_kb.max(move_up).max(ui_pad.right_trigger);
+                if held(1) {
+                    buttons |= RIGHT_SHOULDER;
+                }
             }
         }
         let lean_fwd = u8::from(key_held(keys, 0x10)) as f32;
@@ -2258,6 +2263,62 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(off_aim_x.buttons & X, X);
+    }
+
+    #[test]
+    fn driving_radial_wheel_keeps_mouse_triggers_without_ws_latching() {
+        let b = parse("LT = Mouse2\nRT = Mouse1\nMoveUp = W\nMoveDown = S\n").expect("parses");
+
+        // While driving with radial wheel open, RMB -> LT and LMB -> RT stay intact,
+        // and LMB does not fire RB.
+        let rmb = eval_pad(
+            &b,
+            |vk| vk == 2,
+            &[],
+            Seat::Driver,
+            false,
+            true,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+        );
+        assert_eq!((rmb.buttons & RIGHT_SHOULDER, rmb.left_trigger, rmb.right_trigger), (0, 1.0, 0.0));
+
+        let lmb = eval_pad(
+            &b,
+            |vk| vk == 1,
+            &[],
+            Seat::Driver,
+            false,
+            true,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+        );
+        assert_eq!((lmb.buttons & RIGHT_SHOULDER, lmb.left_trigger, lmb.right_trigger), (0, 0.0, 1.0));
+
+        // Holding W / S while radial wheel is open must not latch RT / LT.
+        for cinematic in [false, true] {
+            let ws = eval_pad(
+                &b,
+                |vk| vk == b'W' || vk == b'S',
+                &[ks(b'W'), ks(b'S')],
+                Seat::Driver,
+                cinematic,
+                true,
+                UiMode::None,
+                PadState::default(),
+                0,
+                [0.0; 2],
+            );
+            assert_eq!(
+                (ws.buttons & RIGHT_SHOULDER, ws.left_trigger, ws.right_trigger),
+                (0, 0.0, 0.0),
+                "W/S must not latch triggers while radial wheel is open (cinematic={cinematic})"
+            );
+        }
     }
 
     fn click_sprint_keys(b: &Bindings) -> Vec<u8> {

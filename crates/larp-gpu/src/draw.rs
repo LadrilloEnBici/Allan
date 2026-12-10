@@ -2050,6 +2050,32 @@ impl<T> Picked<T> {
     }
 }
 
+/// Per-frame gate for the whole-heap buffer pass. Serializes admitted passes
+/// and publishes completion only after all descriptor updates and refresh
+/// requests have been recorded so a later recorder cannot skip the pass while
+/// an earlier frame's refreshes are still in flight.
+struct HeapPass<'a> {
+    completed: &'a AtomicU64,
+    stamp: u64,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> HeapPass<'a> {
+    fn begin(completed: &'a AtomicU64, lock: &'a std::sync::Mutex<()>, frame: u64) -> Option<Self> {
+        let stamp = frame.saturating_add(1);
+        if completed.load(Ordering::Acquire) >= stamp {
+            return None;
+        }
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A recorder for this frame or a newer one may have finished while we waited.
+        (completed.load(Ordering::Relaxed) < stamp).then_some(Self { completed, stamp, _lock: guard })
+    }
+
+    fn finish(self) {
+        self.completed.store(self.stamp, Ordering::Release);
+    }
+}
+
 /// The pass's slots of one host heap, with what names the ones to look at
 /// again: a release by the entry of the view it ends, a change of host
 /// copies by the memory it is told for.
@@ -4410,11 +4436,12 @@ impl State {
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+        static FRAME: AtomicU64 = AtomicU64::new(0);
+        static WHOLE_PASS: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let frame = crate::frame::current();
-        if FRAME.swap(frame, Ordering::Relaxed) == frame {
+        let Some(pass) = HeapPass::begin(&FRAME, &WHOLE_PASS, frame) else {
             return Some(gpu);
-        }
+        };
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
@@ -4619,6 +4646,7 @@ impl State {
                 }
             }
         }
+        pass.finish();
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -8908,6 +8936,45 @@ mod picks_tests {
             picks.update(slot, now);
             assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
         }
+    }
+
+    #[test]
+    fn heap_pass_publishes_only_after_refresh() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let completed = AtomicU64::new(0);
+        let lock = Mutex::new(());
+        let pass = super::HeapPass::begin(&completed, &lock, 0).unwrap();
+        assert_eq!(completed.load(Ordering::Acquire), 0);
+        pass.finish();
+        assert_eq!(completed.load(Ordering::Acquire), 1);
+        assert!(super::HeapPass::begin(&completed, &lock, 0).is_none());
+    }
+
+    #[test]
+    fn heap_pass_frame_gate_rejects_out_of_order_and_duplicate_frames() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let run = |gate: &AtomicU64, lock: &Mutex<()>, frame: u64| {
+            let Some(pass) = super::HeapPass::begin(gate, lock, frame) else { return false };
+            pass.finish();
+            true
+        };
+        let gate = AtomicU64::new(0);
+        let lock = Mutex::new(());
+        let frames = [0u64, 0, 11, 10, 11, 12];
+        let admitted: Vec<bool> = frames.iter().map(|&f| run(&gate, &lock, f)).collect();
+        assert_eq!(admitted, vec![true, false, true, false, false, true]);
+        assert_eq!(gate.load(Ordering::Relaxed), 13);
+
+        assert!(run(&gate, &lock, u64::MAX - 2));
+        assert_eq!(gate.load(Ordering::Acquire), u64::MAX - 1);
+        assert!(run(&gate, &lock, u64::MAX - 1));
+        assert_eq!(gate.load(Ordering::Acquire), u64::MAX);
+        assert!(!run(&gate, &lock, u64::MAX));
+        assert!(!run(&gate, &lock, 0));
     }
 }
 

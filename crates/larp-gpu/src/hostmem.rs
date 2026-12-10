@@ -175,6 +175,42 @@ fn sub(pool: usize, place: usize, bytes: u64) {
     BYTES[pool][place].fetch_sub(bytes, Ordering::Relaxed);
 }
 
+/// The bytes the host device gives a resource described by `desc`
+/// (`GetResourceAllocationInfo`'s size), cached by description to avoid
+/// thousands of repeated driver queries per second while streaming.
+/// `None` without a host device.
+pub(crate) fn allocation_bytes(desc: &D3D12_RESOURCE_DESC) -> Option<u64> {
+    type Key = (i32, u64, u64, u32, u16, u16, i32, u32, u32, i32, i32);
+    const MOST: usize = 1 << 16;
+    static SIZES: std::sync::Mutex<Option<std::collections::HashMap<Key, u64>>> = std::sync::Mutex::new(None);
+    let key: Key = (
+        desc.Dimension.0,
+        desc.Alignment,
+        desc.Width,
+        desc.Height,
+        desc.DepthOrArraySize,
+        desc.MipLevels,
+        desc.Format.0,
+        desc.SampleDesc.Count,
+        desc.SampleDesc.Quality,
+        desc.Layout.0,
+        desc.Flags.0,
+    );
+    if let Some(&bytes) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+        return Some(bytes);
+    }
+    let host = crate::host::host()?;
+    // SAFETY: a plain query on a live device.
+    let bytes = unsafe { host.device.GetResourceAllocationInfo(0, &[*desc]).SizeInBytes };
+    let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+    let sizes = sizes.get_or_insert_with(Default::default);
+    if sizes.len() >= MOST {
+        sizes.clear();
+    }
+    sizes.insert(key, bytes);
+    Some(bytes)
+}
+
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
 /// into `pool` until the host destroys it.
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
@@ -183,9 +219,8 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
     let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
         desc.Width.next_multiple_of(64 << 10)
     } else {
-        let Some(host) = crate::host::host() else { return };
-        // SAFETY: a plain query on a live device.
-        unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }
+        let Some(bytes) = allocation_bytes(&desc) else { return };
+        bytes
     };
     tag(resource, pool, place_of(heap), bytes);
 }
