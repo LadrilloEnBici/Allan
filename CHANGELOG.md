@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.15-allan.8 — Indirect RTAS Ray-Dispatch Skip (`ExecuteIndirect`), Mutual-Exclusion Anti-Conflict Audit & Updated Allan Defaults
+
+- **Fixed `RT Bypass` (`Hemispheric` / `Radiance Cascades 2.5D`) & `Temporal RT Trace Rate` skipping 0 indirect RT dispatches (`draw.rs` + `rt_throttle.rs`):**
+  - GTA VI dispatches most of its tile-binned / compacted RTGI and RT-reflection compute shaders through `ExecuteIndirect` (`exec_kind == DISPATCH`), which previously bypassed `rt_throttle`.
+  - Added `rt_throttle::should_skip_indirect(hash, has_rtas)` right in `draw.rs`'s `execute_indirect` path (and lowered direct `MIN_SCREEN_GROUPS` from `256` to `64`), so both direct and indirect RTAS ray-tracing dispatches are now genuinely skipped/throttled with Enhanced Barrier reconciliation.
+- **Full Anti-Conflict / Mutual-Exclusion Guards (Launcher Backend + UI):**
+  - **`True D3D12 Async Compute` vs `Subrender Workers`:** automatically locks `LARP_SUBRENDER_WORKERS=5` (stock) when `Async Compute` is ON so `subrender.rs` no longer silently disables GTA VI's async compute queue, with a clear UI lock notice.
+  - **`Resolution` vs `Ultrawide`:** dims & disables the Resolution selector on both Play and Settings while `Ultrawide` is ON (explaining that `uw-options.ini` `auto_res = true` overrides output resolution to monitor native).
+  - **`RT Bypass` vs `Temporal RT Trace Rate`:** automatically suppresses `LARP_RT_HALF_RATE` and dims it in the UI whenever `RT Bypass` is active; dims GI Intensity / HDR Soft-Clamp / Skip RT BVH Build when `RT Bypass` is `Off`.
+  - **`Step Frame Pacing` vs Frame Generation:** automatically disables `LARP_FRAME_PACING` and dims its controls whenever DLSS FG, XeSS FG, or ANR FG is active so it never fights Streamline/XeSS pacing.
+- **Updated Default Profile:**
+  - Updated fresh-install defaults in `config.rs` and `settings.rs` to match Allan's current tested config (`stream_budget = 2560`, `dlss_preset = K`, `upscaler_mode = quality`, `texture_detail = 1 level down`, `rt_bypass = hemispheric`, `downgrade_fp16_rt = on`, `async_compute = on`, `perf_overlay = on`, `frame_pacing = off`).
+
 ## 0.4.15-allan.7 — Real RTAS Ray-Dispatch Skip for RT Bypass (Hemispheric & Radiance Cascades 2.5D) + Smart VODKA Shader Cache Selector
 
 - **Real RT Core Offload for `RT Bypass` (`Hemispheric` & `Radiance Cascades 2.5D`) and `Temporal RT Trace Rate`:**

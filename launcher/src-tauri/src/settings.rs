@@ -129,11 +129,12 @@ pub fn default_picture_values() -> Values {
         ("heat_haze".into(), "off".into()),
         ("first_person".into(), "off".into()),
         ("upscaler".into(), "dlss".into()),
-        ("upscaler_mode".into(), "performance".into()),
+        ("upscaler_mode".into(), "quality".into()),
         ("frame_generator".into(), "dlss".into()),
         ("frame_generation".into(), "3x".into()),
         ("reflex".into(), "boost".into()),
         ("taa".into(), "1".into()),
+        ("texture_detail".into(), "1 level down".into()),
     ])
 }
 
@@ -374,7 +375,8 @@ mod tests {
         let seeded = load_or_seed(temp.path()).unwrap();
         assert_eq!(seeded.get("frame_rate").map(String::as_str), Some("30"));
         assert_eq!(seeded.get("upscaler").map(String::as_str), Some("dlss"));
-        assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("performance"));
+        assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(seeded.get("texture_detail").map(String::as_str), Some("1 level down"));
         assert_eq!(seeded.get("frame_generation").map(String::as_str), Some("3x"));
         assert_eq!(seeded.get("reflex").map(String::as_str), Some("boost"));
 

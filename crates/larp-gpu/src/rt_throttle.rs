@@ -66,7 +66,7 @@ struct HashConfig {
 
 const WARMUP_FRAMES: u64 = 120;
 const RESET_GRACE_FRAMES: u64 = 8;
-const MIN_SCREEN_GROUPS: u64 = 256;
+const MIN_SCREEN_GROUPS: u64 = 64;
 
 static LIVE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static HASH_CONFIG: OnceLock<HashConfig> = OnceLock::new();
@@ -218,6 +218,15 @@ pub(crate) fn should_skip_dispatch(
         SKIPPED_COUNT.fetch_add(1, Ordering::Relaxed);
     }
     skip
+}
+
+/// Decides whether an indirect compute dispatch (`ExecuteIndirect`) should be
+/// skipped under Temporal Half/Third-Rate RT or RT Bypass (`Hemispheric` / `Radiance Cascades`).
+/// GTA VI dispatches most of its tile-binned / compacted RTGI and RT-reflection
+/// passes via `ExecuteIndirect`, where the grid size lives in GPU memory.
+pub(crate) fn should_skip_indirect(hash: &str, has_rtas: bool) -> bool {
+    // Pass a synthetic grid meeting MIN_SCREEN_GROUPS since indirect args live on GPU.
+    should_skip_dispatch(hash, [MIN_SCREEN_GROUPS as u32, 1, 1], has_rtas, true)
 }
 
 /// One-line live status for the `F10`/`F11` Allan menu.

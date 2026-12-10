@@ -342,6 +342,45 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       return { disabled: true, offHint: 'Only applies when MFG-Unlocker or XeSS Frame Generation is active.' }
     }
   }
+  if (key === 'resolution' && config.launch.ultrawide) {
+    return {
+      disabled: true,
+      offHint: 'Overridden by Ultrawide (ultrawide\\uw-options.ini auto_res = true forces native monitor resolution). Turn Ultrawide Off to pick a custom 16:9 resolution.',
+    }
+  }
+  if (key === 'subrenderWorkers' && config.launch.asyncCompute) {
+    return {
+      disabled: true,
+      offHint: 'Locked to 5 (Stock) while True D3D12 Async Compute is active (6–8 workers disable the title\'s async compute queue).',
+    }
+  }
+  if (key === 'rtHalfRate' && config.launch.rtBypass !== 'off') {
+    return {
+      disabled: true,
+      offHint: 'Superseded by RT Bypass (Hemispheric / Radiance Cascades already skips screen-space RTAS ray dispatches). Turn RT Bypass Off to use Half/Third-Rate RT.',
+    }
+  }
+  if ((key === 'rtBypassGiIntensity' || key === 'rtBypassHdrClamp' || key === 'skipRtBuild') && config.launch.rtBypass === 'off') {
+    return {
+      disabled: true,
+      offHint: 'Only applies when RT Bypass (Hemispheric or Radiance Cascades 2.5D) is active.',
+    }
+  }
+  if (key === 'framePacing' || key === 'framePacingOffsetMs') {
+    const anyFg =
+      config.launch.anrFrameGeneration !== 'off' ||
+      config.launch.xessFrameGeneration !== 'off' ||
+      !fgOff
+    if (anyFg) {
+      return {
+        disabled: true,
+        offHint: 'Automatically disabled while Frame Generation is active (Streamline / XeSS / ANR runs its own frame pacer).',
+      }
+    }
+    if (key === 'framePacingOffsetMs' && config.launch.framePacing === 'off') {
+      return { disabled: true, offHint: 'Turn on Step Frame Pacing above to adjust the latency offset.' }
+    }
+  }
   if (key === 'scaling_mode') {
     if (up !== 'off') return { disabled: true, offHint: 'Only applies when Upscaler is Off (DLSS/FSR override render scale).' }
   }
@@ -834,7 +873,7 @@ function formatSliderReadout(
   }
 }
 
-function renderResolutionSelectHtml(id: string): string {
+function renderResolutionSelectHtml(id: string, disabled = false): string {
   const resDef = definitions.get('resolution')
   const choices = resDef?.choices ?? ['1280x720', '1600x900', '1920x1080', '2560x1440', '3840x2160']
   const current = config.launch.resolution
@@ -843,8 +882,8 @@ function renderResolutionSelectHtml(id: string): string {
     ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
   ]
   return `
-    <div class="select-wrap">
-      <select id="${id}" class="select-native" data-option="resolution">
+    <div class="select-wrap${disabled ? ' disabled' : ''}">
+      <select id="${id}" class="select-native" data-option="resolution"${disabled ? ' disabled' : ''}>
         ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
@@ -1099,7 +1138,13 @@ function renderQuickGraphicsInner(): string {
           { value: 'series-x', label: 'Series X' },
         ]),
       )}
-      ${row('Resolution', 'Size of the game window.', renderResolutionSelectHtml('quick-resolution'))}
+      ${row(
+        'Resolution',
+        config.launch.ultrawide
+          ? 'Locked to monitor native by Ultrawide (turn Ultrawide Off in Settings → Graphics to change).'
+          : 'Size of the game window.',
+        renderResolutionSelectHtml('quick-resolution', config.launch.ultrawide),
+      )}
       ${row(
         'Upscaler',
         'Draws at a lower resolution and upscales the picture.',

@@ -7306,12 +7306,19 @@ impl State {
             return false;
         }
         if exec_kind == DISPATCH {
-            if let Some(hash) = p.stages.first().map(|s| s.shader.hash.as_str())
-                && crate::neural_denoiser::should_skip_compute(hash)
-            {
-                crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
-                crate::neural_denoiser::note_skipped(hash);
-                return true;
+            if let Some(stage) = p.stages.first() {
+                let hash = stage.shader.hash.as_str();
+                if crate::neural_denoiser::should_skip_compute(hash) {
+                    crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
+                    crate::neural_denoiser::note_skipped(hash);
+                    return true;
+                }
+                let has_rtas =
+                    stage.walks_listed || stage.heap_structures || stage.plan.structures;
+                if crate::rt_throttle::should_skip_indirect(hash, has_rtas) {
+                    crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
+                    return true;
+                }
             }
             self.observe_rr_dispatch(p);
         }

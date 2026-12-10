@@ -87,17 +87,17 @@ impl Default for LaunchOptions {
             console: "series-s".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
-            stream_budget: None,
+            stream_budget: Some(2560),
             card_budget: None,
             ultimate_edition: false,
             vice_city_pack: false,
-            dlss_preset: "L".into(),
+            dlss_preset: "K".into(),
             dlss_int8: "auto-precision".into(),
             rt: "hardware".into(),
             mip_bias: None,
             subrender_workers: 8,
             lazy_pipelines: false,
-            perf_overlay: false,
+            perf_overlay: true,
             ultrawide: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -110,18 +110,18 @@ impl Default for LaunchOptions {
             xess_frame_generation: "off".into(),
             mfg_menu_key: "insert".into(),
             vram_guard: "balanced".into(),
-            rt_bypass: "off".into(),
+            rt_bypass: "hemispheric".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
             skip_rt_build: false,
             neural_denoiser: false,
             vrs_mode: "off".into(),
-            offload_cold_l0: true,
-            frame_pacing: "stepped".into(),
-            frame_pacing_offset_ms: 2.0,
+            offload_cold_l0: false,
+            frame_pacing: "off".into(),
+            frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
-            downgrade_fp16_rt: false,
-            async_compute: false,
+            downgrade_fp16_rt: true,
+            async_compute: true,
             scan_rtgi: false,
         }
     }
@@ -754,11 +754,13 @@ mod tests {
     #[test]
     fn rt_bypass_and_neural_denoiser_defaults_and_bounds() {
         let mut config = Config::default();
-        assert_eq!(config.launch.rt_bypass, "off");
+        assert_eq!(config.launch.rt_bypass, "hemispheric");
         assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
         assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
         assert!(!config.launch.neural_denoiser);
-        config.launch.rt_bypass = "hemispheric".into();
+        assert!(config.launch.downgrade_fp16_rt);
+        assert!(config.launch.async_compute);
+        config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;
         config.launch.rt_bypass_hdr_clamp = 0.25;
         config.launch.neural_denoiser = true;

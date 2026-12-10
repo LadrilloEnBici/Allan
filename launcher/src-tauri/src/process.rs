@@ -429,11 +429,36 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         launch.console.as_str()
     };
+    let fg_any_active = anr_active
+        || launch.xess_frame_generation != "off"
+        || loaded_settings
+            .as_ref()
+            .ok()
+            .and_then(|s| s.get("frame_generation"))
+            .is_some_and(|v| matches!(v.as_str(), "2x" | "3x" | "4x"));
+    // Anti-conflict rules:
+    // 1. Subrender > 5 patches GTA VI to disable internal async compute; when
+    //    True D3D12 Async Compute is ON, force stock 5 subrender workers so the
+    //    async compute queue actually runs work instead of being a no-op.
+    // 2. When RT Bypass (Hemispheric / Radiance Cascades) is active, it already
+    //    skips all screen-space RTAS dispatches, so suppress Temporal RT Half-Rate.
+    // 3. When Frame Generation is active, Streamline / XeSS / ANR runs its own
+    //    frame pacer, so suppress Step Frame Pacing to prevent cadence fighting.
+    let effective_rt_half_rate = if launch.rt_bypass != "off" {
+        "off"
+    } else {
+        launch.rt_half_rate.as_str()
+    };
+    let effective_frame_pacing = if fg_any_active {
+        "off"
+    } else {
+        launch.frame_pacing.as_str()
+    };
 
     child.env("LARP_RT", &launch.rt);
-    // In Bandaid CPU mode, let LARP_THREADS_AUTO size subrender workers to the
-    // host CPU topology unless the user explicitly overrode away from default (8).
-    if !(bandaid_cpu && launch.subrender_workers == 8) {
+    if launch.async_compute {
+        child.env("LARP_SUBRENDER_WORKERS", "5");
+    } else if !(bandaid_cpu && launch.subrender_workers == 8) {
         child.env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
@@ -482,12 +507,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_OFFLOAD_COLD_L0",
             if launch.offload_cold_l0 { "1" } else { "0" },
         )
-        .env("LARP_FRAME_PACING", &launch.frame_pacing)
+        .env("LARP_FRAME_PACING", effective_frame_pacing)
         .env(
             "LARP_FRAME_PACING_OFFSET_MS",
             format!("{:.2}", launch.frame_pacing_offset_ms),
         )
-        .env("LARP_RT_HALF_RATE", &launch.rt_half_rate)
+        .env("LARP_RT_HALF_RATE", effective_rt_half_rate)
         .env(
             "LARP_DOWNGRADE_FP16_RT",
             if launch.downgrade_fp16_rt { "1" } else { "0" },

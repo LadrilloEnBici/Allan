@@ -180,7 +180,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'asyncCompute',
     label: 'True D3D12 Async Compute',
     description:
-      'Routes the title\'s compute queues onto a dedicated D3D12 Compute command queue (LARP_ASYNC_COMPUTE=1) to overlap compute/RT work with graphics passes on RTX GPUs.',
+      'Routes the title\'s compute queues onto a dedicated D3D12 Compute command queue (LARP_ASYNC_COMPUTE=1) to overlap compute/RT work with graphics passes on RTX GPUs. Automatically locks Subrender Workers to 5 (Stock) since 6–8 workers disable the title\'s internal async compute.',
     control: 'toggle',
   },
   {
