@@ -102,11 +102,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtBypass',
     label: 'RT Bypass',
     description:
-      'Reemplaza los shaders de RTGI definidos en rt_bypass_hashes.json por un fallback hemisférico liviano en shader-replace/ (con respaldo automático .manu-backup) y calibración HDR para evitar luces altas quemadas o exceso de bloom.',
+      'Hemisférico reemplaza los hashes de rt_bypass_hashes.json por luz ambiental liviana. Radiance Cascades (2.5D) corre 4 cascadas GI nativas en D3D12 sobre el G-Buffer (albedo + normales oct24 + depth + HDR lineal) con rebote de color real y cero ruido, sin requerir hashes manuales de PIX.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['hemispheric', 'Hemisférico (Máx FPS)'],
+      ['hemispheric', 'Hemisférico'],
+      ['radiance_cascades', 'Radiance Cascades 2.5D'],
     ],
   },
   {
@@ -183,6 +184,13 @@ export const launchFields: LaunchFieldMeta[] = [
     max: 4.0,
     step: 0.1,
     unit: 'ms',
+  },
+  {
+    key: 'scanRtgi',
+    label: 'Scan RTGI & Denoiser Shaders',
+    description:
+      'Modo diagnóstico (LARP_SCAN_RTGI=1): captura los dispatches compute de los primeros 120 frames, identifica los shaders RTGI/Denoiser y sus bindings (tablas, SRV/UAV, RTAS) y guarda rtgi_scan_report.json junto a vodka.exe.',
+    control: 'toggle',
   },
   {
     key: 'console',
@@ -536,6 +544,7 @@ export const advancedEngineFields: string[] = [
   'streamBudget',
   'cardBudget',
   'dstorageCacheGb',
+  'scanRtgi',
   'scaling_mode',
   'taa',
   'motion_blur_limit',

@@ -51,6 +51,7 @@ export interface LaunchOptions {
   offloadColdL0: boolean
   framePacing: string
   framePacingOffsetMs: number
+  scanRtgi: boolean
 }
 
 export interface Theme {

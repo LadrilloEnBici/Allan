@@ -158,6 +158,12 @@ enum Command {
     /// Probe host DirectX 12 Shader Model 6.10 and LinAlg INT8 (Tensor Core)
     /// capabilities using the bundled Agility SDK 1.621 runtime.
     GpuCaps,
+    /// Scan known GTA VI RTGI / Denoiser shader hashes against shader-replace and cache.
+    ScanRtgi {
+        /// Optional path to write JSON report (`rtgi_scan_report.json` by default).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -239,6 +245,25 @@ fn main() -> Result<()> {
             }
             Err(err) => anyhow::bail!("{err}"),
         },
+        Command::ScanRtgi { out } => {
+            let replace_dir = std::env::var_os("LARP_SHADER_REPLACE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|e| e.parent().map(|d| d.join("shader-replace")))
+                        .filter(|p| p.is_dir())
+                });
+            let cache_dir = larp_core::Config::load().ok().map(|c| c.cache_dir);
+            let (summary, json) = larp_gpu::rtgi_scan::offline_scan(replace_dir.as_deref(), cache_dir.as_deref());
+            print!("{summary}");
+            if let Some(path) = out {
+                std::fs::write(&path, json.as_bytes())?;
+                println!("Wrote {}", path.display());
+            }
+            Ok(())
+        }
     }
 }
 

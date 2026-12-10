@@ -258,7 +258,7 @@ pub fn sync_shaders(root: &Path, shader_dir: Option<&Path>, options: &LaunchOpti
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
 
-    if options.rt_bypass == "off" {
+    if options.rt_bypass == "off" || options.rt_bypass == "radiance_cascades" {
         for file in &previous.files {
             restore_or_remove(file)?;
         }

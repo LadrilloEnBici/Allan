@@ -442,6 +442,43 @@ fn prepared_texture(
     Ok(tex.clone())
 }
 
+pub(crate) struct RcGBuffer {
+    pub albedo: ID3D12Resource,
+    pub albedo_view_format: u32,
+    pub normals: ID3D12Resource,
+    pub normals_view_format: u32,
+    pub oct24: bool,
+    _held: Vec<crate::resource::Held>,
+}
+
+/// Lightweight G-buffer fetch (`albedo` + `normals`) for Screen-Space Radiance
+/// Cascades 2.5D (`crate::radiance_cascades`), avoiding Ray Reconstruction's
+/// 5 conversion targets when RR itself is disabled.
+pub(crate) fn gather_for_rc(list: &HostList, render: [u32; 2]) -> Option<RcGBuffer> {
+    let map = match map()? {
+        Ok(m) => m,
+        Err(_) => return None,
+    };
+    let now = crate::queue::presented() + 1;
+    let bound = gbuffer::latest_for(render)?;
+    if now.saturating_sub(bound.frame) > FRESH_FRAMES {
+        return None;
+    }
+    let mut held = Vec::new();
+    let albedo_addr = *bound.slots.get(map.albedo)?;
+    let normals_addr = *bound.slots.get(map.normals)?;
+    let albedo = prepared_texture(list, albedo_addr, "rc albedo", &mut held, render).ok()?;
+    let normals = prepared_texture(list, normals_addr, "rc normals", &mut held, render).ok()?;
+    Some(RcGBuffer {
+        albedo,
+        albedo_view_format: map.pass[map.albedo],
+        normals,
+        normals_view_format: map.pass[map.normals],
+        oct24: map.normals_kind == Normals::Oct24,
+        _held: held,
+    })
+}
+
 pub(crate) fn gather(
     list: &HostList,
     render: [u32; 2],

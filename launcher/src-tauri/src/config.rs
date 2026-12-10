@@ -74,6 +74,7 @@ pub struct LaunchOptions {
     pub offload_cold_l0: bool,
     pub frame_pacing: String,
     pub frame_pacing_offset_ms: f32,
+    pub scan_rtgi: bool,
 }
 
 impl Default for LaunchOptions {
@@ -113,6 +114,7 @@ impl Default for LaunchOptions {
             offload_cold_l0: false,
             frame_pacing: "off".into(),
             frame_pacing_offset_ms: 1.5,
+            scan_rtgi: false,
         }
     }
 }
@@ -238,7 +240,10 @@ impl Config {
             "Choose a supported VRAM guard profile"
         );
         ensure!(
-            matches!(options.rt_bypass.as_str(), "off" | "hemispheric"),
+            matches!(
+                options.rt_bypass.as_str(),
+                "off" | "hemispheric" | "radiance_cascades"
+            ),
             "Choose a supported RT Bypass mode"
         );
         ensure!(

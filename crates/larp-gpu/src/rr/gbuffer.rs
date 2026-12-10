@@ -72,7 +72,7 @@ pub(crate) fn pass_key(formats: &[u32]) -> String {
 }
 
 pub(crate) fn active() -> bool {
-    super::ready() || probe_frames().is_some()
+    super::ready() || probe_frames().is_some() || crate::radiance_cascades::active()
 }
 
 fn probe_frames() -> Option<u64> {

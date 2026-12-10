@@ -82,6 +82,8 @@ pub mod frame;
 pub mod hdr;
 pub mod linalg;
 pub mod neural_denoiser;
+pub mod radiance_cascades;
+pub mod rtgi_scan;
 pub mod vrs;
 mod finals;
 pub mod cardzones;
