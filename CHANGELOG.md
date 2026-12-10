@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0-allan.15 — Clancy v1.7.1 Stability, RT, GPU, HLE & CPU Port
+
+- **Ray Tracing & GPU Stability / Visual Fixes (ported from `ka1qux/clancy-larp` `v1.7.1`):**
+  - **Sky / Cloud Fog Artifact Fix (`#5522`, `descriptor/host.rs`):** Added 4 KiB `VIEW_SLACK` (`with_slack`) on typed buffer SRV/UAV views within their host allocation, fixing squares/stale blocks in sky fog and clouds while panning the camera.
+  - **Cross-Queue RT Synchronization (`#5507`, `host.rs` + `rt.rs`):** Tracked RT traversal reads (`DIRTY_RT_READ`) and AS/positions writes (`DIRTY_RT_WRITE`) on `HostList` and ordered cross-queue RT writes against RT reads/writes in `Touch::meet()` without serializing non-RT compute.
+  - **RT `PERFORM_UPDATE` Validation (`#5464`, `rt.rs`):** Stored `build_flags` and a stable geometry/instance `geom_sig` per built/copied acceleration structure so incompatible `PERFORM_UPDATE` requests fall back cleanly to full builds (while preserving Allan/VODKA's NVIDIA `ALLOW_COMPACTION` strip on updates).
+  - **Descriptor Heap & Shadow Safety (`#5488`, `#5504`, `#5470`, `#5122`, `#5466`, `#5473`):**
+    - Moved backing `ID3D12Resource` ownership into `Shifts<B>` so cloned `Arc<Shifts>` handles never outlive the shift buffer mapping.
+    - Replaced `FRAME.swap` with `HeapPass` in `draw.rs` so whole-heap buffer pass completion is published only after all descriptor updates and refreshes are recorded.
+    - Retired removed and replaced `Shadow` entries outside `BUFFERS.write()` in `shadow.rs`.
+    - Returned full-write status from `host::write_mapped` and updated relay references (`take_stored`) only for bytes that actually reached title memory.
+    - Fixed `wcheap::unlocking` read-lock unlock bug (`if lock.mode == 1 { return; }`) so read unlocks never clear active write locks.
+    - Fixed unaligned `D3D12_SHADER_BYTECODE` reads (`read_unaligned`) in `pipeline::create_stream`.
+- **HLE & Input Stability Fixes:**
+  - **DirectStorage File Refcounting (`#5461`, `dstorage.rs`):** Retained `IDStorageFile` COM refcounts across queued and running reads (`QueuedRequest`) and released them outside the scheduler lock before publishing completion.
+  - **XAsync Completion Queue & Callback Retention (`#5490`, `xasync.rs`):** Captured and retained `Arc<Queue>` and completion routine before `OP_CLEANUP` / publishing terminal status.
+  - **Driving Radial Wheel Mouse Fix (`#5524`, `gameinput/mnk.rs`):** Kept RMB/LMB triggers active for cycling items in the radial wheel while driving without W/S latching or LMB firing RB.
+- **Hot-Path CPU Micro-Optimizations (`1e7e961`):**
+  - Cached `ID3D12Device::GetResourceAllocationInfo` results by resource descriptor (`hostmem::allocation_bytes`) across committed allocations, host texture creation, and placed texture events.
+  - Gated `heapfeed` debug counters and `Instant::now()` lock timing to `diagnostics` builds only.
+  - Changed `dstorage::submit` to drop the scheduler lock and wake only `pending.clamp(1, 64)` workers via `notify_one()` instead of thundering-herding the entire pool with `notify_all()`.
+- **Packaged as `Allan Launcher v15.exe` + `allan.exe` (Fat LTO):**
+  - Verified with **295/295** `larp-gpu` and **107/107** `larp-hle` unit tests passing (0 warnings).
+
 ## 0.5.0-allan.14 — Upstream VODKA v0.5.0 Merge (+27% City CPU Speedup, Native Intel XeSS 3.0.2 SR & FG, World Sliders & 8 GB VRAM Fixes)
 
 - **Merged Upstream `skuza-oss/vodka` `v0.5.0` Engine & City CPU Overhaul:**
