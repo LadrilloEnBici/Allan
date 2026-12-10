@@ -92,7 +92,7 @@ impl Default for LaunchOptions {
             ultimate_edition: false,
             vice_city_pack: false,
             dlss_preset: "K".into(),
-            dlss_int8: "auto-precision".into(),
+            dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
             subrender_workers: 8,
@@ -108,7 +108,7 @@ impl Default for LaunchOptions {
             mfg_unlocker: PathBuf::new(),
             anr_frame_generation: "off".into(),
             xess_frame_generation: "off".into(),
-            mfg_menu_key: "insert".into(),
+            mfg_menu_key: "f11".into(),
             vram_guard: "balanced".into(),
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
@@ -116,8 +116,8 @@ impl Default for LaunchOptions {
             skip_rt_build: false,
             neural_denoiser: false,
             vrs_mode: "off".into(),
-            offload_cold_l0: false,
-            frame_pacing: "off".into(),
+            offload_cold_l0: true,
+            frame_pacing: "stepped".into(),
             frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
             downgrade_fp16_rt: false,
@@ -701,7 +701,7 @@ mod tests {
     fn dlss_int8_defaults_and_validates_modes() {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
-        assert_eq!(config.launch.dlss_int8, "auto-precision");
+        assert_eq!(config.launch.dlss_int8, "off");
         for mode in [
             "off",
             "auto-precision",

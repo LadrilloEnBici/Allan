@@ -130,11 +130,12 @@ pub fn default_picture_values() -> Values {
         ("first_person".into(), "off".into()),
         ("upscaler".into(), "dlss".into()),
         ("upscaler_mode".into(), "quality".into()),
+        ("ray_reconstruction".into(), "off".into()),
         ("frame_generator".into(), "dlss".into()),
         ("frame_generation".into(), "3x".into()),
-        ("reflex".into(), "boost".into()),
+        ("reflex".into(), "on".into()),
         ("taa".into(), "1".into()),
-        ("texture_detail".into(), "1 level down".into()),
+        ("texture_detail".into(), "2 levels down".into()),
     ])
 }
 
@@ -376,9 +377,10 @@ mod tests {
         assert_eq!(seeded.get("frame_rate").map(String::as_str), Some("30"));
         assert_eq!(seeded.get("upscaler").map(String::as_str), Some("dlss"));
         assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("quality"));
-        assert_eq!(seeded.get("texture_detail").map(String::as_str), Some("1 level down"));
+        assert_eq!(seeded.get("texture_detail").map(String::as_str), Some("2 levels down"));
+        assert_eq!(seeded.get("ray_reconstruction").map(String::as_str), Some("off"));
         assert_eq!(seeded.get("frame_generation").map(String::as_str), Some("3x"));
-        assert_eq!(seeded.get("reflex").map(String::as_str), Some("boost"));
+        assert_eq!(seeded.get("reflex").map(String::as_str), Some("on"));
 
         // User edits are never overwritten on subsequent loads.
         save(temp.path(), &Values::from([("frame_rate".into(), "60".into())])).unwrap();

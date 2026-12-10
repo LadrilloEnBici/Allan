@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.15-allan.10 — Updated Default 8 GB Series S Profile (Balanced VRAM Guard + Clean Water/HDR, Ray Reconstruction Off)
+
+- **Updated Default Allan Config (`config.rs` + `settings.rs`):**
+  - Fresh installs now seed the verified stable, flicker/flare-free Series S 8 GB profile:
+    - **Picture / Upscaling:** `upscaler = dlss`, `upscaler_mode = quality`, `dlss_preset = K`, `ray_reconstruction = off`, `frame_generator = dlss`, `frame_generation = 3x`, `reflex = on`, `texture_detail = 2 levels down`, `frame_rate = 30`, `display_mode = borderless`.
+    - **VRAM & Performance:** `vram_guard = balanced`, `offload_cold_l0 = on`, `stream_budget = 2560`, `subrender_workers = 8`, `dlss_int8 = off`, `mfg_menu_key = f11`, `frame_pacing = stepped` *(auto-suppressed while FG is active)*.
+    - **Clean HDR / Water:** `rt_bypass = off`, `rt_half_rate = off`, `downgrade_fp16_rt = off`, `vrs_mode = off`, `async_compute = off`.
+  - Keeps `resolution = default` (`Auto`), `ultrawide = false`, and `card_budget = auto` generic for fresh installs across 16:9 / 21:9 / 32:9 monitors and all GPU VRAM sizes.
+
 ## 0.4.15-allan.9 — DLSS-Scaled Custom Ultrawide Resolutions, F10 Live Reset Crash Fix & Async Compute Safety
 
 - **Custom Ultrawide Resolutions Scaled by DLSS (`larp-game` + `larp-ultrawide` + Launcher):**
