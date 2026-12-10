@@ -196,7 +196,16 @@ pub fn options() -> Options {
         text = Some(out);
     }
     let mut o = parse(&text.unwrap_or_default());
-    if o.res.is_none() && o.auto_res {
+    // When the launcher or user passes an explicit `LARP_RESOLUTION=WxH`
+    // (e.g. a custom 21:9 / 32:9 resolution scaled by DLSS), honour it ahead of
+    // `auto_res` so custom ultrawide resolutions work without editing the ini.
+    if let Some(env_res) = std::env::var("LARP_RESOLUTION").ok().and_then(|v| parse_env_res(&v)) {
+        o.res = Some(env_res);
+        eprintln!(
+            "uw: LARP_RESOLUTION: using {}x{} (upscaler/DLSS scales internal render resolution)",
+            env_res.0, env_res.1
+        );
+    } else if o.res.is_none() && o.auto_res {
         o.res = screen_size();
         match o.res {
             Some((w, h)) => eprintln!("uw: auto_res: using the monitor's {w}x{h}"),
@@ -204,6 +213,14 @@ pub fn options() -> Options {
         }
     }
     o
+}
+
+/// Parses `WxH` from `LARP_RESOLUTION` within the valid VI-Ultrawide bounds.
+fn parse_env_res(raw: &str) -> Option<(u32, u32)> {
+    let trimmed = raw.trim();
+    let (w, h) = trimmed.split_once('x').or_else(|| trimmed.split_once('X'))?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    ((640..=7680).contains(&w) && (360..=4320).contains(&h)).then_some((w, h))
 }
 
 /// The primary monitor's size, if it is inside the range res_x/res_y accept.
@@ -329,5 +346,16 @@ mod tests {
         assert!(parse("res_x = 10\nres_y = 10\n").res.is_none(), "out of range");
         assert!(parse("fov_scale = 1\n").fov.is_none(), "1 is no change");
         assert!(parse("fov_scale = 9\n").fov.is_none(), "out of range");
+    }
+
+    #[test]
+    fn env_resolution_parses_ultrawide_sizes_and_rejects_invalid() {
+        assert_eq!(parse_env_res("2560x1080"), Some((2560, 1080)));
+        assert_eq!(parse_env_res("2224X936"), Some((2224, 936)));
+        assert_eq!(parse_env_res(" 1920x816 "), Some((1920, 816)));
+        assert_eq!(parse_env_res("5120x1440"), Some((5120, 1440)));
+        assert_eq!(parse_env_res("default"), None);
+        assert_eq!(parse_env_res("320x240"), None);
+        assert_eq!(parse_env_res("9999x1080"), None);
     }
 }

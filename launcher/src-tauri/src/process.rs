@@ -475,6 +475,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .env("LARP_ARENA_KEEP", "256")
             .env("LARP_AUDIO_BUFFER_MS", "80");
     }
+    let effective_ultrawide =
+        launch.ultrawide || is_ultrawide_resolution(&launch.resolution);
     child
         .env(
             "LARP_LAZY_PIPELINES",
@@ -484,7 +486,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_PERF_OVERLAY",
             if launch.perf_overlay { "1" } else { "0" },
         )
-        .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" })
+        .env("LARP_ULTRAWIDE", if effective_ultrawide { "1" } else { "0" })
         .env("LARP_RT_BYPASS", &launch.rt_bypass)
         .env(
             "LARP_RT_BYPASS_GI_INTENSITY",
@@ -1072,6 +1074,19 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     message
 }
 
+/// Returns true when `res` (`WxH`) is wider than 16:9 (e.g. 21:9 or 32:9),
+/// which requires VI-Ultrawide (`LARP_ULTRAWIDE=1`) so GTA VI accepts the
+/// custom resolution, scales HUD/FOV cleanly, and lets DLSS/FSR upscale to it.
+pub(crate) fn is_ultrawide_resolution(res: &str) -> bool {
+    let Some((w, h)) = res.trim().split_once('x').or_else(|| res.trim().split_once('X')) else {
+        return false;
+    };
+    let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) else {
+        return false;
+    };
+    h > 0 && (w as f64 / h as f64) > 1.85
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1309,5 +1324,20 @@ mod tests {
             resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn ultrawide_resolutions_auto_enable_ultrawide_flag() {
+        assert!(is_ultrawide_resolution("2560x1080"));
+        assert!(is_ultrawide_resolution("2224x936"));
+        assert!(is_ultrawide_resolution("1920x816"));
+        assert!(is_ultrawide_resolution("1712x720"));
+        assert!(is_ultrawide_resolution("3440x1440"));
+        assert!(is_ultrawide_resolution("5120x1440"));
+        assert!(is_ultrawide_resolution("3840x1080"));
+        assert!(is_ultrawide_resolution("2560x720"));
+        assert!(!is_ultrawide_resolution("1920x1080"));
+        assert!(!is_ultrawide_resolution("1664x936"));
+        assert!(!is_ultrawide_resolution("default"));
     }
 }

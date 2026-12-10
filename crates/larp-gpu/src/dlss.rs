@@ -1255,7 +1255,23 @@ fn make_feature(
         "right before the DLSS feature is made"
     });
     // SAFETY: an open host list, a map of the core's and its out pointer.
-    let result = unsafe { (ngx.create)(list, feature_id, params, &mut handle) };
+    let mut preset_used = preset_val;
+    let mut result = unsafe { (ngx.create)(list, feature_id, params, &mut handle) };
+    if (!succeeded(result) || handle.is_null()) && packed.is_none() && preset_val != PRESET_K {
+        tracing::warn!(
+            preset = preset_name(preset_val),
+            result = format_args!("{result:#x}"),
+            render = format_args!("{}x{}", render[0], render[1]),
+            output = format_args!("{}x{}", output[0], output[1]),
+            "DLSS: feature creation failed with custom preset; retrying with Preset K"
+        );
+        for hint in hints {
+            map.set_u32(hint, PRESET_K);
+        }
+        handle = std::ptr::null_mut();
+        preset_used = PRESET_K;
+        result = unsafe { (ngx.create)(list, feature_id, params, &mut handle) };
+    }
     memory(if packed.is_some() {
         "right after the DLSS Ray Reconstruction feature is made"
     } else {
@@ -1272,7 +1288,7 @@ fn make_feature(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
-        preset = preset_name(preset_val),
+        preset = preset_name(preset_used),
         flags = format_args!("{flags:#x}"),
         ray_reconstruction = packed.is_some(),
         packed_roughness = packed,
@@ -1565,20 +1581,27 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
         let fov = read(desc, 0x1A4);
         let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
-        let rc_color = crate::radiance_cascades::record(
-            list,
-            state,
-            color,
-            depth,
-            render,
-            depth_inverted,
-            hdr,
-            pre_exposure,
-        );
-        let color = rc_color.as_ref().map_or(color, |r| {
-            list.keep(r);
-            r.as_raw()
-        });
+        let mut rc_ran = false;
+        let mut color = color;
+        let mut run_rc = |list: &crate::host::HostList, state: &mut crate::draw::State, cur: *mut c_void| -> *mut c_void {
+            if !rc_ran {
+                rc_ran = true;
+                if let Some(rc) = crate::radiance_cascades::record(
+                    list,
+                    state,
+                    cur,
+                    depth,
+                    render,
+                    depth_inverted,
+                    hdr,
+                    pre_exposure,
+                ) {
+                    list.keep(&rc);
+                    return rc.as_raw();
+                }
+            }
+            cur
+        };
         let sharpen_src = crate::sharpen::prepare_dlss_target(out, hdr);
         let dlss_out = sharpen_src.as_ref().map_or(out, |(r, _, _)| {
             list.keep(r);
@@ -1589,6 +1612,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             let request = FeatureRequest { packed: Some(guides.packed), ..request };
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
             if let Some(feature) = feature {
+                color = run_rc(list, state, color);
                 crate::cardzones::own(list, "layer: DLSS Ray Reconstruction");
                 let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
                 let wtv = guides.view.map(|v| v.world_to_view);
@@ -1644,6 +1668,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
                 return;
             };
+            color = run_rc(list, state, color);
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
             crate::cardzones::own(list, "layer: DLSS upscale");
             let sr_reset = reset || crate::rr::switching(false);

@@ -191,12 +191,18 @@ RWTexture2D<float4> g_out  : register(u0);
 
 float3 sanitize_hdr(float3 c) {
     float3 s = float3(
-        (c.r > 0.0 && c.r < 64.0) ? c.r : (c.r >= 64.0 ? 64.0 : 0.0),
-        (c.g > 0.0 && c.g < 64.0) ? c.g : (c.g >= 64.0 ? 64.0 : 0.0),
-        (c.b > 0.0 && c.b < 64.0) ? c.b : (c.b >= 64.0 ? 64.0 : 0.0)
+        (isfinite(c.r) && c.r > 0.0) ? min(c.r, 16.0) : 0.0,
+        (isfinite(c.g) && c.g > 0.0) ? min(c.g, 16.0) : 0.0,
+        (isfinite(c.b) && c.b > 0.0) ? min(c.b, 16.0) : 0.0
     );
-    // Softly compress ultra-bright specular peaks before injecting into GI cascades.
-    return s / (1.0 + s * 0.25);
+    // Compress by peak channel & gently desaturate extreme emissives (tail lights,
+    // neon signs) so screen-space cascade bounces never bloom into intense red flares.
+    float peak = max(s.r, max(s.g, s.b));
+    float luma = dot(s, float3(0.2126, 0.7152, 0.0722));
+    float3 balanced = lerp(float3(luma, luma, luma), s, 0.65);
+    float cap = max(1.25 * g_pre_exposure, 0.25);
+    float scale = (peak > 1e-4) ? (min(peak, cap) / (peak * (1.0 + peak / cap))) : 0.0;
+    return balanced * scale;
 }
 
 float linearize_depth(float d) {
@@ -503,6 +509,15 @@ static PASS: OnceLock<Option<Pass>> = OnceLock::new();
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
 static FRAMES_RUN: AtomicU64 = AtomicU64::new(0);
 static GBUF_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// Releases cached ping-pong / composite targets when the host GPU is settled
+/// (e.g. during an upscaler resolution reset) so old-resolution VRAM is freed
+/// cleanly without colliding with in-flight command lists.
+pub(crate) fn release_targets() {
+    if let Some(Some(pass)) = PASS.get() {
+        *pass.targets.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {

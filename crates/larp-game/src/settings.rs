@@ -324,6 +324,16 @@ pub const SETTINGS: &[Setting] = &[
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
             c("1280x720", size(1280, 720)),
+            // 21:9 Ultrawide (DLSS-scaled via VI-Ultrawide)
+            c("3440x1440", size(3440, 1440)),
+            c("2560x1080", size(2560, 1080)),
+            c("2224x936", size(2224, 936)),
+            c("1920x816", size(1920, 816)),
+            c("1712x720", size(1712, 720)),
+            // 32:9 Super-Ultrawide (DLSS-scaled via VI-Ultrawide)
+            c("5120x1440", size(5120, 1440)),
+            c("3840x1080", size(3840, 1080)),
+            c("2560x720", size(2560, 720)),
         ],
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
         env: Some("LARP_RESOLUTION"),

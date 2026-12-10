@@ -178,9 +178,9 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'asyncCompute',
-    label: 'True D3D12 Async Compute',
+    label: 'True D3D12 Async Compute (Experimental)',
     description:
-      'Routes the title\'s compute queues onto a dedicated D3D12 Compute command queue (LARP_ASYNC_COMPUTE=1) to overlap compute/RT work with graphics passes on RTX GPUs. Automatically locks Subrender Workers to 5 (Stock) since 6–8 workers disable the title\'s internal async compute.',
+      'Experimental: routes the title\'s compute queues onto a dedicated D3D12 Compute command queue (LARP_ASYNC_COMPUTE=1) and forces Subrender Workers to 5. Leave Off for maximum stability (default VODKA already uses a dedicated second queue safely).',
     control: 'toggle',
   },
   {
@@ -307,8 +307,8 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'ultrawide',
-    label: 'Ultrawide',
-    description: 'Loads the bundled VI-Ultrawide mod by outcome: renders at your monitor\'s own resolution (21:9, 32:9) with the HUD and menus fitted to it. Options in ultrawide\\uw-options.ini.',
+    label: 'Ultrawide (DLSS-Scaled)',
+    description: 'Loads the bundled VI-Ultrawide mod by outcome (21:9, 32:9) with fitted HUD, menus, and FOV, scaled internally by DLSS/FSR. Pick a custom 21:9/32:9 output in Resolution or leave Resolution on Auto for your monitor\'s native size.',
     control: 'toggle',
   },
   {
@@ -603,7 +603,7 @@ export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition
 export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Borderless fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed uses a standard movable frame. Alt+Enter toggles anytime.',
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
-  resolution: 'Output display resolution.',
+  resolution: 'Output display resolution (16:9, 21:9 Ultrawide, or 32:9 Super-Ultrawide). DLSS / FSR automatically scales internal render resolution from this output.',
   frame_rate: 'Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.',
   upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS or FSR.',
   upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',

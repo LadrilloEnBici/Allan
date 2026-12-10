@@ -11428,15 +11428,38 @@ impl HostList {
     /// back before the list closes, so every list finds it resting.
     fn own_use(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
         let Some(rest) = copy.rest() else { return };
-        let wanted = legal_for(copy.flags(), wanted);
-        let to = if wanted & !rest == 0 { rest } else { wanted };
+        // On a true D3D12_COMMAND_LIST_TYPE_COMPUTE list, graphics-only states
+        // (PIXEL_SHADER_RESOURCE, RENDER_TARGET, DEPTH_*, RESOLVE_*, etc.) are
+        // illegal in legacy ResourceBarrier and cause DXGI_ERROR_INVALID_CALL.
+        let on_compute = crate::queues::async_compute()
+            && unsafe { self.list.GetType() }
+                == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        let sanitize_compute = |s: u32| -> u32 {
+            if !on_compute {
+                return s;
+            }
+            // Valid on compute lists: COMMON(0), VERTEX_AND_CONSTANT_BUFFER(0x1),
+            // UNORDERED_ACCESS(0x8), NON_PIXEL_SHADER_RESOURCE(0x40),
+            // INDIRECT_ARGUMENT(0x200), COPY_DEST(0x400), COPY_SOURCE(0x800).
+            const COMPUTE_VALID: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800;
+            let kept = s & COMPUTE_VALID;
+            if s & 0x80 != 0 {
+                // PIXEL_SHADER_RESOURCE -> NON_PIXEL_SHADER_RESOURCE
+                kept | 0x40
+            } else {
+                kept
+            }
+        };
+        let rest_c = sanitize_compute(rest);
+        let wanted = sanitize_compute(legal_for(copy.flags(), wanted));
+        let to = if wanted & !rest_c == 0 { rest_c } else { wanted };
         let from = {
             let mut away = self.away.lock().unwrap_or_else(|e| e.into_inner());
             let at = away.iter().position(|(c, _)| std::sync::Arc::ptr_eq(c, copy));
-            let from = at.map_or(rest, |at| away[at].1);
+            let from = at.map_or(rest_c, |at| away[at].1);
             match at {
                 _ if from == to => return,
-                Some(at) if to == rest => drop(away.swap_remove(at)),
+                Some(at) if to == rest_c => drop(away.swap_remove(at)),
                 Some(at) => away[at].1 = to,
                 None => away.push((copy.clone(), to)),
             }
@@ -11451,11 +11474,22 @@ impl HostList {
     /// Before the close: every texture of the layer's own the list has out
     /// of its resting state goes back to it ([`HostList::own_use`]).
     fn own_back(&self) {
+        let on_compute = crate::queues::async_compute()
+            && unsafe { self.list.GetType() }
+                == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
         let away = std::mem::take(&mut *self.away.lock().unwrap_or_else(|e| e.into_inner()));
         let barriers: Vec<D3D12_RESOURCE_BARRIER> = away
             .iter()
             .filter_map(|(copy, state)| {
-                let rest = copy.rest()?;
+                let mut rest = copy.rest()?;
+                if on_compute {
+                    const COMPUTE_VALID: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800;
+                    let kept = rest & COMPUTE_VALID;
+                    rest = if rest & 0x80 != 0 { kept | 0x40 } else { kept };
+                }
+                if *state == rest {
+                    return None;
+                }
                 Some(transition(&copy.texture, D3D12_RESOURCE_STATES(*state as i32), D3D12_RESOURCE_STATES(rest as i32)))
             })
             .collect();

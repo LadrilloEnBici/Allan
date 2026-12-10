@@ -110,7 +110,7 @@ impl Default for LaunchOptions {
             xess_frame_generation: "off".into(),
             mfg_menu_key: "insert".into(),
             vram_guard: "balanced".into(),
-            rt_bypass: "hemispheric".into(),
+            rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
             skip_rt_build: false,
@@ -120,8 +120,8 @@ impl Default for LaunchOptions {
             frame_pacing: "off".into(),
             frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
-            downgrade_fp16_rt: true,
-            async_compute: true,
+            downgrade_fp16_rt: false,
+            async_compute: false,
             scan_rtgi: false,
         }
     }
@@ -754,12 +754,12 @@ mod tests {
     #[test]
     fn rt_bypass_and_neural_denoiser_defaults_and_bounds() {
         let mut config = Config::default();
-        assert_eq!(config.launch.rt_bypass, "hemispheric");
+        assert_eq!(config.launch.rt_bypass, "off");
         assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
         assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
         assert!(!config.launch.neural_denoiser);
-        assert!(config.launch.downgrade_fp16_rt);
-        assert!(config.launch.async_compute);
+        assert!(!config.launch.downgrade_fp16_rt);
+        assert!(!config.launch.async_compute);
         config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;
         config.launch.rt_bypass_hdr_clamp = 0.25;

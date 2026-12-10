@@ -342,12 +342,6 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       return { disabled: true, offHint: 'Only applies when MFG-Unlocker or XeSS Frame Generation is active.' }
     }
   }
-  if (key === 'resolution' && config.launch.ultrawide) {
-    return {
-      disabled: true,
-      offHint: 'Overridden by Ultrawide (ultrawide\\uw-options.ini auto_res = true forces native monitor resolution). Turn Ultrawide Off to pick a custom 16:9 resolution.',
-    }
-  }
   if (key === 'subrenderWorkers' && config.launch.asyncCompute) {
     return {
       disabled: true,
@@ -873,18 +867,97 @@ function formatSliderReadout(
   }
 }
 
+function isUltrawideResolution(res: string): boolean {
+  const m = /^(\d+)[xX](\d+)$/.exec(res.trim())
+  if (!m) return false
+  const w = Number(m[1])
+  const h = Number(m[2])
+  return h > 0 && w / h > 1.85
+}
+
+const resolutionLabels: Record<string, string> = {
+  '3440x1440': '3440×1440 (21:9 UWQHD)',
+  '2560x1080': '2560×1080 (21:9 UWFHD)',
+  '2224x936': '2224×936 (21:9 936p — High FPS)',
+  '1920x816': '1920×816 (21:9 816p — Max FPS)',
+  '1712x720': '1712×720 (21:9 720p — Ultra FPS)',
+  '5120x1440': '5120×1440 (32:9 DQHD)',
+  '3840x1080': '3840×1080 (32:9 DFHD)',
+  '2560x720': '2560×720 (32:9 720p)',
+  '3840x2160': '3840×2160 (4K 16:9)',
+  '2560x1440': '2560×1440 (1440p 16:9)',
+  '1920x1080': '1920×1080 (1080p 16:9)',
+  '1664x936': '1664×936 (936p 16:9)',
+  '1280x720': '1280×720 (720p 16:9)',
+}
+
+function dlssRenderScaleSummary(res: string): string {
+  const m = /^(\d+)[xX](\d+)$/.exec(res.trim())
+  if (!m) {
+    return config.launch.ultrawide
+      ? 'Uses monitor native resolution via VI-Ultrawide, scaled internally by DLSS/FSR.'
+      : 'Output display resolution (16:9, 21:9, or 32:9).'
+  }
+  const ow = Number(m[1])
+  const oh = Number(m[2])
+  const up = settingValue('upscaler')
+  if (up === 'off') {
+    return `${ow}×${oh} native output (upscaler Off).`
+  }
+  const mode = settingValue('upscaler_mode')
+  const scaleMap: Record<string, [number, string]> = {
+    native: [1.0, 'Native / DLAA'],
+    'ultra quality': [0.77, 'Ultra Quality'],
+    quality: [0.6667, 'Quality'],
+    balanced: [0.58, 'Balanced'],
+    performance: [0.5, 'Performance'],
+    'ultra performance': [0.3333, 'Ultra Performance'],
+  }
+  const [scale, modeLabel] = scaleMap[mode] ?? [0.6667, 'Quality']
+  const grid = 16
+  const snap = (out: number) => Math.max(1, Math.min(Math.floor(out / grid), Math.floor((out * scale) / grid + 0.5))) * grid
+  const rw = snap(ow)
+  const rh = snap(oh)
+  const upLabel = up === 'fsr' ? 'FSR' : 'DLSS'
+  const uwNote = isUltrawideResolution(res) ? ' (Ultrawide auto-enabled)' : ''
+  return `${ow}×${oh} → ${upLabel} ${modeLabel} renders at ${rw}×${rh}${uwNote}.`
+}
+
 function renderResolutionSelectHtml(id: string, disabled = false): string {
   const resDef = definitions.get('resolution')
-  const choices = resDef?.choices ?? ['1280x720', '1600x900', '1920x1080', '2560x1440', '3840x2160']
+  const choices = resDef?.choices ?? [
+    '3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720',
+    '3440x1440', '2560x1080', '2224x936', '1920x816', '1712x720',
+    '5120x1440', '3840x1080', '2560x720',
+  ]
   const current = config.launch.resolution
-  const opts: [string, string][] = [
-    ['default', 'Auto (Desktop)'],
-    ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
+  const std169: string[] = []
+  const uw219: string[] = []
+  const uw329: string[] = []
+  for (const c of choices) {
+    const m = /^(\d+)[xX](\d+)$/.exec(c)
+    if (!m) {
+      std169.push(c)
+      continue
+    }
+    const aspect = Number(m[1]) / Math.max(1, Number(m[2]))
+    if (aspect >= 3.0) uw329.push(c)
+    else if (aspect > 1.85) uw219.push(c)
+    else std169.push(c)
+  }
+  const optHtml = (c: string) =>
+    `<option value="${esc(c)}"${current === c ? ' selected' : ''}>${esc(resolutionLabels[c] ?? formatChoiceLabel(c))}</option>`
+  const autoLabel = config.launch.ultrawide ? 'Auto (Monitor Native Ultrawide)' : 'Auto (Desktop)'
+  const groups = [
+    `<option value="default"${current === 'default' ? ' selected' : ''}>${esc(autoLabel)}</option>`,
+    uw219.length ? `<optgroup label="21:9 Ultrawide (DLSS-scaled)">${uw219.map(optHtml).join('')}</optgroup>` : '',
+    uw329.length ? `<optgroup label="32:9 Super-Ultrawide (DLSS-scaled)">${uw329.map(optHtml).join('')}</optgroup>` : '',
+    std169.length ? `<optgroup label="16:9 Standard">${std169.map(optHtml).join('')}</optgroup>` : '',
   ]
   return `
     <div class="select-wrap${disabled ? ' disabled' : ''}">
       <select id="${id}" class="select-native" data-option="resolution"${disabled ? ' disabled' : ''}>
-        ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+        ${groups.join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
     </div>`
@@ -1140,10 +1213,8 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Resolution',
-        config.launch.ultrawide
-          ? 'Locked to monitor native by Ultrawide (turn Ultrawide Off in Settings → Graphics to change).'
-          : 'Size of the game window.',
-        renderResolutionSelectHtml('quick-resolution', config.launch.ultrawide),
+        dlssRenderScaleSummary(config.launch.resolution),
+        renderResolutionSelectHtml('quick-resolution', false),
       )}
       ${row(
         'Upscaler',
@@ -1286,7 +1357,11 @@ function renderTitleSettingRow(def: Definition): string {
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
-  const desc = dim.disabled && dim.offHint ? dim.offHint : friendlyDescriptions[def.key] ?? def.description
+  const desc = dim.disabled && dim.offHint
+    ? dim.offHint
+    : isRes
+      ? dlssRenderScaleSummary(config.launch.resolution)
+      : friendlyDescriptions[def.key] ?? def.description
 
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
@@ -1314,13 +1389,14 @@ function renderTitleSettingRow(def: Definition): string {
       ],
       dim.disabled,
     )
+  } else if (isRes) {
+    cellClass += ' wide'
+    controlHtml = renderResolutionSelectHtml(id, dim.disabled)
   } else {
     cellClass += ' wide'
-    const defaultLabel = isRes
-      ? 'Auto (Desktop)'
-      : def.defaultDetail
-        ? `Auto (${formatChoiceLabel(def.defaultDetail)})`
-        : 'Auto'
+    const defaultLabel = def.defaultDetail
+      ? `Auto (${formatChoiceLabel(def.defaultDetail)})`
+      : 'Auto'
     const opts: [string, string][] = [
       ['default', defaultLabel],
       ...choicesFor(def.key, def.choices).map(choice => [choice, formatChoiceLabel(choice)] as [string, string]),
@@ -2946,6 +3022,9 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
+  if (key === 'resolution' && typeof value === 'string' && isUltrawideResolution(value)) {
+    config.launch.ultrawide = true
+  }
   if (key === 'xessFrameGeneration' && value !== 'off') config.launch.useMfgUnlocker = true
   if (key === 'console') dropNativeOnSeriesS()
   const field = launchFields.find(f => f.key === key)

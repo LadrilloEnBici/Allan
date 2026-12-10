@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.15-allan.9 — DLSS-Scaled Custom Ultrawide Resolutions, F10 Live Reset Crash Fix & Async Compute Safety
+
+- **Custom Ultrawide Resolutions Scaled by DLSS (`larp-game` + `larp-ultrawide` + Launcher):**
+  - Added native **21:9 Ultrawide** (`3440×1440`, `2560×1080`, `2224×936`, `1920×816`, `1712×720`) and **32:9 Super-Ultrawide** (`5120×1440`, `3840×1080`, `2560×720`) presets directly to the Resolution selector (grouped into `21:9 Ultrawide`, `32:9 Super-Ultrawide`, and `16:9 Standard`).
+  - Updated `crates/larp-ultrawide/src/options.rs` to honour `LARP_RESOLUTION=WxH` ahead of `auto_res`, keeping upscaling active (`disable_upscaling = off`) so DLSS/FSR automatically scales the internal render resolution from your chosen Ultrawide output.
+  - Selecting any 21:9 or 32:9 resolution automatically enables `LARP_ULTRAWIDE=1` (HUD, menus, FOV, aspect ratio) and shows a live DLSS/FSR internal render resolution readout right under the Resolution dropdown (e.g., `2560×1080 → DLSS Quality renders at 1712×720`, `2224×936 → DLSS Quality renders at 1488×624`).
+- **Fixed F10 Live Upscaler / DLSS Quality Switch Crash (`0x887A0001` / `0xBAD00002`):**
+  - `dlssfg::on_upscaler_reset()` now drains all host graphics + compute GPU work (`host::settle_for_fence()`) and Streamline's side queue **before** disengaging Streamline (`slDLSSGSetOptions`) and releasing old-resolution DLSS features / Radiance Cascades targets.
+  - `dlss::dispatch()` now runs `ensure_feature(...)` **before** `radiance_cascades::record(...)` so `NVSDK_NGX_D3D12_CreateFeature` executes on a clean command list, and automatically retries with **Preset K** if a custom preset fails feature creation.
+- **Fixed `True D3D12 Async Compute` Instant Device Removed (`0x887A0001`) & Safe Defaults:**
+  - Set `async_compute = false`, `rt_bypass = off`, and `downgrade_fp16_rt = false` as safe defaults in `config.rs`, and marked `True D3D12 Async Compute` as experimental in the UI.
+  - Sanitized legacy `D3D12_RESOURCE_STATES` in `host.rs::own_use`/`own_back` on `D3D12_COMMAND_LIST_TYPE_COMPUTE` command lists so graphics-only states (`PIXEL_SHADER_RESOURCE`, etc.) are mapped safely.
+- **Fixed Red HDR Flares in Radiance Cascades 2.5D:**
+  - Updated `sanitize_hdr()` in `radiance_cascades.rs` to compress by peak channel with `isfinite` guards and mild chroma balancing so bright tail lights/neons no longer bounce into intense red flares.
+
 ## 0.4.15-allan.8 — Indirect RTAS Ray-Dispatch Skip (`ExecuteIndirect`), Mutual-Exclusion Anti-Conflict Audit & Updated Allan Defaults
 
 - **Fixed `RT Bypass` (`Hemispheric` / `Radiance Cascades 2.5D`) & `Temporal RT Trace Rate` skipping 0 indirect RT dispatches (`draw.rs` + `rt_throttle.rs`):**

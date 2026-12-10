@@ -1497,24 +1497,31 @@ static SL_LAST_RENDER: Mutex<Option<[u32; 2]>> = Mutex::new(None);
 static SL_RESET_COOLDOWN: AtomicU32 = AtomicU32::new(0);
 
 /// Called when the title runs a frame reset or recreates its upscaler context
-/// (e.g. changing DLSS Quality / Performance live). Disengages Streamline /
-/// XeMFG, drains any in-flight presenting command lists, drops stale
-/// old-resolution input copies to reclaim VRAM immediately, and arms a short
-/// plain-present cooldown so FG re-engages cleanly at the new render size.
+/// (e.g. changing DLSS Quality / Performance live). Drains all host graphics
+/// and compute work FIRST so Streamline, NGX, and old-resolution targets are
+/// never torn down while in flight, then disengages Streamline / XeMFG, frees
+/// stale copies to reclaim VRAM immediately, and arms a short plain-present
+/// cooldown so FG re-engages cleanly at the new render size.
 pub(crate) fn on_upscaler_reset() {
-    if SL_EACH.load(Relaxed) > 0 || RUNNING.load(Relaxed) != 0 {
-        crate::streamline::dlssg(false, 1);
-    }
+    // 1. Drain the main graphics + compute queues first so no in-flight frame
+    //    references the old DLSS feature, Streamline state, or old-res targets.
+    crate::host::settle_for_fence();
+    // 2. Drain Streamline's own side queue before changing DLSS-G options.
     if let Some(side) = held(&SL_SIDE).as_mut() {
         side.wait();
         side.reap();
     }
+    if SL_EACH.load(Relaxed) > 0 || RUNNING.load(Relaxed) != 0 {
+        crate::streamline::dlssg(false, 1);
+    }
     forget_inputs();
     *held(&SL_EARLIER) = None;
     *held(&SL_LAST_RENDER) = None;
-    // Free idle depth/MV copy textures from the old resolution immediately so
-    // the title's new render targets have headroom on 8 GB cards.
+    // Free idle depth/MV copy textures and RC targets from the old resolution
+    // immediately so the title's new render targets + NGX feature have headroom
+    // on 8 GB cards.
     held(&COPIES).retain(|c| Arc::strong_count(c) > 1);
+    crate::radiance_cascades::release_targets();
     SL_RESET_COOLDOWN.store(6, Relaxed);
 }
 
