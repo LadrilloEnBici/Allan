@@ -436,7 +436,7 @@ impl Regions {
 }
 
 /// Answers Windows gave a thread about the page after an instruction's: the
-/// instruction's address, and whether that page is readable.
+/// instruction's address, whether that page is readable, and remaining uses.
 #[derive(Debug, Clone, Copy)]
 struct Answers {
     slots: [(u64, bool, u32); 4],

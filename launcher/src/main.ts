@@ -23,6 +23,7 @@ import {
   launchFields,
   pathFields,
   postfxFields,
+  worldFields,
   promptStyleOptions,
   runtimeHighlights,
   segmentedTitleControls,
@@ -83,17 +84,18 @@ const TITLE_CASE: Values = {
   windowed: 'Windowed',
   dlss: 'DLSS',
   fsr: 'FSR',
+  xess: 'XeSS',
   rcas: 'RCAS',
   cas: 'CAS',
   off: 'Off',
   on: 'On',
   boost: 'Boost',
   hardware: 'Hardware',
-  native: 'Native / DLAA',
+  native: 'Native / DLAA (Experimental)',
   quality: 'Quality',
   balanced: 'Balanced',
   performance: 'Perf',
-  'ultra quality': 'Ultra Quality',
+  'ultra quality': 'Ultra Quality (Experimental)',
   'ultra performance': 'Ultra Perf',
   '2x': '2×',
   '3x': '3×',
@@ -313,7 +315,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
   }
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
-    if (up === 'off' || up === 'fsr') {
+    if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
     }
   }
@@ -324,8 +326,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr') {
-      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto (FSR uses built-in RCAS).' }
+    if (up === 'off' || up === 'fsr' || up === 'xess') {
+      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).' }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
@@ -333,14 +335,14 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'frame_generator') {
-    if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS or FSR.' }
+    if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS, FSR, or XeSS.' }
   }
   if (key === 'useMfgUnlocker') {
     if (config.launch.dlssInt8 !== 'off' && !fgMulti) {
       return { disabled: true, offHint: 'Disabled while DLSS INT8 is active with 2× FG (DLSS INT8 handles 2× directly; 3×/4× automatically switches to MFG-Unlocker).' }
     }
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
-    if (gen === 'fsr') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
+    if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
   }
   if (key === 'mfgMenuKey') {
     if (config.launch.xessFrameGeneration === 'off' && (!config.launch.useMfgUnlocker || (config.launch.dlssInt8 !== 'off' && !fgMulti))) {
@@ -401,8 +403,9 @@ function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): voi
 }
 
 function refineFailureNotice(raw: string): { text: string; actions: NoticeAction[] } {
+  const isPagefileOom = /os error 1455|virtual memory \/ pagefile|paging file is too small/i.test(raw)
   const isGpuReset = /0x887a000[567]|gpu driver reset|device removed/i.test(raw)
-  const isVramOrOom = /0xc0000409|out of vram/i.test(raw)
+  const isVramOrOom = !isPagefileOom && /0xc0000409|out of vram/i.test(raw)
   const missingFixes = setupChecks.filter(c => c.fix && c.id !== 'gpu' && c.id !== 'driver')
   const warnings = setupChecks.filter(c => (c.status === 'bad' || c.status === 'warn') && !c.fix)
 
@@ -410,6 +413,28 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
   if (missingFixes.length > 0) {
     actions.push({ label: `Apply missing fixes (${missingFixes.length})`, action: 'setup-apply-all', primary: true })
     actions.push({ label: 'Open PC Setup', action: 'notice-open-setup' })
+  }
+
+  if (isPagefileOom) {
+    const pf = setupChecks.find(c => c.id === 'pagefile')
+    if (pf?.fix) {
+      return {
+        text: `Windows ran out of virtual memory / pagefile (os error 1455): ${pf.detail} Click below to set your pagefile to System Managed, then restart Windows.`,
+        actions: [
+          { label: 'Set Pagefile to System Managed', action: 'setup-apply-all', primary: true },
+          { label: 'Open PC Setup', action: 'notice-open-setup' },
+          { label: 'Open Logs Folder', action: 'open-logs' },
+        ],
+      }
+    }
+    const detail = pf?.status === 'warn' ? ` ${pf.detail}` : ' Free up 20+ GB on your Windows drive (or add a pagefile on another SSD) and close browsers/heavy apps.'
+    return {
+      text: `Windows ran out of virtual memory / pagefile (os error 1455): Commit limit was exhausted.${detail}`,
+      actions: [
+        { label: 'Open PC Setup', action: 'notice-open-setup' },
+        { label: 'Open Logs Folder', action: 'open-logs' },
+      ],
+    }
   }
 
   if (isGpuReset || isVramOrOom) {
@@ -434,16 +459,17 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
 
     // All PC Setup fixes are already applied — only suggest settings not yet lowered.
     const tips: string[] = []
-    const tex = Number(settingValue('texture_detail') ?? '0')
-    if (!Number.isNaN(tex) && tex >= 0) tips.push('lower Texture Detail (-1 or -2)')
+    const tex = String(settingValue('texture_detail') ?? 'default').toLowerCase()
+    if (tex === 'default' || tex === 'full' || tex === '0') tips.push('lower Texture Detail (-1 or -2)')
     const fg = String(settingValue('frame_generation') ?? 'off').toLowerCase()
-    if (fg !== 'off' && fg !== '0') tips.push('try Frame Generation Off')
+    if (fg !== 'off' && fg !== 'default' && fg !== '0') tips.push('try Frame Generation Off')
     const mode = String(settingValue('upscaler_mode') ?? '').toLowerCase()
     if (mode === 'native' || mode === 'ultra quality' || mode === 'quality') {
       tips.push('lower Upscaler Mode to Balanced or Performance')
     }
-    const rt = String(settingValue('ray_tracing') ?? '').toLowerCase()
-    if (rt !== 'off' && rt !== '0') tips.push('try Ray Tracing Off to test stability')
+    if (config.launch.console === 'series-x') {
+      tips.push('try Series S profile to cut VRAM usage')
+    }
     if (warnings.length > 0) {
       tips.push(`check ${warnings.map(w => w.title).join(', ')} in PC Setup`)
     }
@@ -1138,7 +1164,7 @@ function renderMfgBannerOnPlay(): string {
   const fgVal = settingValue('frame_generation')
   const fgActive = fgVal !== 'default' && fgVal !== 'off'
   const genVal = settingValue('frame_generator')
-  const usingDlssFg = fgActive && genVal !== 'fsr'
+  const usingDlssFg = fgActive && genVal !== 'fsr' && genVal !== 'xess'
 
   if (!stack.checked) return ''
 
@@ -1185,6 +1211,35 @@ function renderMfgBannerOnPlay(): string {
       <div class="mfg-inline-actions">
         <button type="button" class="btn sm primary" data-action="install-dlss-fg">
           ${icons.download}<span>Install &amp; Unlock</span>
+        </button>
+      </div>
+    </div>`
+}
+
+function renderXessBannerOnPlay(): string {
+  if (!runtimesChecked) return ''
+  const up = settingValue('upscaler')
+  const fg = settingValue('frame_generation')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const gen = settingValue('frame_generator')
+  const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
+  if (!wantsXess) return ''
+  const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
+  if (!missing) return ''
+  const unavailable = !config.paths.larpExe
+  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
+  return `
+    <div class="mfg-inline-bar is-missing">
+      <div class="mfg-inline-info">
+        <span class="dot warn"></span>
+        <span>
+          <strong>Intel XeSS 3.0.2 Runtime Required</strong>
+          <span class="mfg-inline-sub">Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        <button type="button" class="btn sm primary" data-runtime="xess" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
+          ${icons.download}<span>Install XeSS</span>
         </button>
       </div>
     </div>`
@@ -1247,6 +1302,7 @@ function renderQuickGraphicsInner(): string {
         </div>`,
       )}
     </div>
+    ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
 }
 
@@ -1731,10 +1787,15 @@ function renderUpscalingCallout(): string {
 
 function renderDlssRuntimeCallouts(): string {
   if (!runtimesChecked) return ''
+  const dlssAvailable = !getFieldDimState('dlssInt8').disabled
+  const fg = settingValue('frame_generation')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && settingValue('frame_generator') === 'xess')
   const features = [
+    { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: config.launch.anrFrameGeneration !== 'off', id: 'anr-fg', label: 'Apex ANR Frame Generation (Beta)' },
-    { enabled: !getFieldDimState('ray_reconstruction').disabled && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
-    { enabled: !getFieldDimState('dlssInt8').disabled && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
+    { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
+    { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
   ]
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
@@ -3108,6 +3169,9 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       settingsRequest++
       values = {}
       await refreshSettings()
+      if (previous) {
+        setNotice(`Data folder changed. Existing saves in "${previous}" were not moved — use PC Setup → Import Saves if you want to copy them here.`)
+      }
     }
     if (key === 'bindings' || key === 'gameDir') {
       bindingsState = undefined
@@ -3447,7 +3511,7 @@ async function resetActiveSettingsTab(): Promise<void> {
   let tabLabel = ''
   if (settingsTab === 'graphics') {
     tabLabel = 'Graphics'
-    launchChanged = resetKeys([...graphicsTabFields, ...postfxFields])
+    launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields])
   } else if (settingsTab === 'upscaling') {
     tabLabel = 'Upscaling & Frame Gen'
     launchChanged = resetKeys(upscalingTabFields)

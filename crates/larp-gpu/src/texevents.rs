@@ -437,9 +437,6 @@ pub(crate) struct Hosted {
     resource: std::sync::RwLock<Option<ID3D12Resource>>,
     /// Unique D3D12MA defragmentation cookie (0 if committed or RT/DS).
     cookie: AtomicU64,
-    /// Marked with `D3D12_RESIDENCY_PRIORITY_MINIMUM` by `LARP_OFFLOAD_COLD_L0=1`
-    /// while cold under VRAM pressure (restored to `NORMAL` when headroom returns).
-    cold_hinted: AtomicBool,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -669,7 +666,6 @@ impl Hosted {
             made: OnceLock::new(),
             resource: std::sync::RwLock::new(None),
             cookie: AtomicU64::new(0),
-            cold_hinted: AtomicBool::new(false),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -957,113 +953,12 @@ pub(crate) fn lookup_defrag(cookie: u64) -> Option<Arc<Hosted>> {
 
 /// Under `LARP_OFFLOAD_COLD_L0=1`, hints cold read-only non-RT streamed textures
 /// (`DEFRAG_HOSTED` — strictly excluding active Render Targets, G-Buffer, depth,
-/// and UAV textures) with `D3D12_RESIDENCY_PRIORITY_MINIMUM` when VRAM reaches
-/// >=85% of budget so WDDM pages them cleanly to system RAM (`L0`) ahead of hot
-/// frame surfaces. Restores `NORMAL` residency priority once VRAM drops <=75%.
-pub(crate) fn hint_cold_residency() {
-    use windows::Win32::Graphics::Direct3D12::{
-        D3D12_RESIDENCY_PRIORITY_MINIMUM, D3D12_RESIDENCY_PRIORITY_NORMAL, ID3D12Device1,
-        ID3D12Pageable,
-    };
-    use windows::core::Interface;
-
-    const BATCH_MAX: usize = 32;
-    const COLD_SUBMISSIONS: u64 = 240;
-
-    if !crate::cardmem::offload_cold_l0() {
-        return;
-    }
-    let Some(f) = crate::cardmem::figures() else {
-        return;
-    };
-    if f.budget == 0 {
-        return;
-    }
-    let demote = f.used >= (f.budget / 100 * 85);
-    let restore = f.used <= (f.budget / 100 * 75);
-    if !demote && !restore {
-        return;
-    }
-    let Some(host) = crate::host::host() else {
-        return;
-    };
-    let Ok(dev1) = host.device.cast::<ID3D12Device1>() else {
-        return;
-    };
-    let (started, _) = crate::host::submissions();
-
-    let candidates: Vec<Arc<Hosted>> = {
-        let mut map = DEFRAG_HOSTED.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::with_capacity(BATCH_MAX);
-        map.retain(|_, weak| {
-            let Some(h) = weak.upgrade() else {
-                return false;
-            };
-            if out.len() < BATCH_MAX {
-                let hinted = h.cold_hinted.load(Relaxed);
-                if demote && !hinted {
-                    let sent = h.sent.load(Relaxed);
-                    if sent != 0 && started.saturating_sub(sent) >= COLD_SUBMISSIONS {
-                        out.push(h);
-                    }
-                } else if restore && hinted {
-                    out.push(h);
-                }
-            }
-            true
-        });
-        out
-    };
-
-    if candidates.is_empty() {
-        return;
-    }
-
-    let priority = if demote {
-        D3D12_RESIDENCY_PRIORITY_MINIMUM
-    } else {
-        D3D12_RESIDENCY_PRIORITY_NORMAL
-    };
-    let mut pageables: Vec<Option<ID3D12Pageable>> = Vec::with_capacity(candidates.len());
-    let mut touched: Vec<&Arc<Hosted>> = Vec::with_capacity(candidates.len());
-    for h in &candidates {
-        if let Some(res) = h.made()
-            && let Ok(pageable) = res.cast::<ID3D12Pageable>()
-        {
-            pageables.push(Some(pageable));
-            touched.push(h);
-        }
-    }
-    if pageables.is_empty() {
-        return;
-    }
-    let priorities = vec![priority; pageables.len()];
-    // SAFETY: `pageables` and `priorities` have equal length and hold valid live D3D12 resources.
-    let ok = unsafe {
-        dev1.SetResidencyPriority(
-            pageables.len() as u32,
-            pageables.as_ptr(),
-            priorities.as_ptr(),
-        )
-        .is_ok()
-    };
-    if ok {
-        for h in touched {
-            h.cold_hinted.store(demote, Relaxed);
-        }
-        static LOGGED: AtomicU64 = AtomicU64::new(0);
-        let n = LOGGED.fetch_add(1, Relaxed);
-        if n == 0 || n.is_multiple_of(30) {
-            tracing::debug!(
-                count = pageables.len(),
-                action = if demote { "demote-to-L0-hint" } else { "restore-normal" },
-                used_mb = f.used >> 20,
-                budget_mb = f.budget >> 20,
-                "LARP_OFFLOAD_COLD_L0: updated cold streamed texture residency priority"
-            );
-        }
-    }
-}
+/// No-op: `Hosted::made()` streamed textures are D3D12 placed resources inside
+/// D3D12MA heaps, and the D3D12 spec forbids calling `SetResidencyPriority` on
+/// placed resources (triggers `DXGI_ERROR_INVALID_CALL` `0x887A0001` at 85%
+/// VRAM / Alt-Tab; see upstream `f9be808`). Cold L0 offloading continues safely
+/// for static buffers via `shadow::demote_cold_carded()`.
+pub(crate) fn hint_cold_residency() {}
 
 /// Invalidates staged views and returns every shader-visible slot currently
 /// showing any of `moved` so the caller can rebuild their SRVs immediately.

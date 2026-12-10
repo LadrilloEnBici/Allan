@@ -223,9 +223,21 @@ fn parse_env_res(raw: &str) -> Option<(u32, u32)> {
     ((640..=7680).contains(&w) && (360..=4320).contains(&h)).then_some((w, h))
 }
 
-/// The primary monitor's size, if it is inside the range res_x/res_y accept.
+/// The primary monitor's size in pixels, if it is inside the range res_x/res_y accept.
+///
+/// Asked per-monitor DPI aware so Windows reports real physical pixels instead of the
+/// DPI-scaled size when display scaling (>100%) is active.
 fn screen_size() -> Option<(u32, u32)> {
-    let (w, h) = unsafe { (crate::sys::GetSystemMetrics(0), crate::sys::GetSystemMetrics(1)) }; // SM_CX/CYSCREEN
+    use crate::sys::{GetSystemMetrics, SetThreadDpiAwarenessContext};
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    let (w, h) = unsafe {
+        let was = SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+        let size = (GetSystemMetrics(0), GetSystemMetrics(1)); // SM_CX/CYSCREEN
+        if was != 0 {
+            SetThreadDpiAwarenessContext(was);
+        }
+        size
+    };
     ((640..=7680).contains(&w) && (360..=4320).contains(&h)).then_some((w as u32, h as u32))
 }
 
@@ -276,6 +288,14 @@ fn parse(text: &str) -> Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_size_leaves_the_threads_dpi_awareness_as_it_was() {
+        use crate::sys::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext};
+        let before = unsafe { GetThreadDpiAwarenessContext() };
+        let _ = screen_size();
+        assert_ne!(unsafe { AreDpiAwarenessContextsEqual(before, GetThreadDpiAwarenessContext()) }, 0);
+    }
 
     #[test]
     fn the_shipped_text_only_turns_on_auto_res() {

@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::object::{self, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
@@ -185,10 +185,11 @@ struct AddressWait {
 fn address_wait() -> &'static AddressWait {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 
-    static API: OnceLock<AddressWait> = OnceLock::new();
+    static API: std::sync::OnceLock<AddressWait> = std::sync::OnceLock::new();
     API.get_or_init(|| {
         let name = windows::core::w!("api-ms-win-core-synch-l1-2-0.dll");
-        // SAFETY: NUL-terminated API set name and procedure names; lives for process lifetime.
+        // SAFETY: NUL-terminated library and procedure names. A loaded
+        // API set remains available for the life of the process.
         unsafe {
             let mut module = GetModuleHandleW(name.as_ptr());
             if module.is_null() {
@@ -210,35 +211,26 @@ fn address_wait() -> &'static AddressWait {
 
 pub(crate) fn wake_address(addr: *const c_void) {
     if let Some(wake) = address_wait().wake {
-        // SAFETY: live fence value address key for waking blocked waiters.
+        // SAFETY: the live address is a key for waking blocked threads.
         unsafe { wake(addr) };
     }
 }
 
-/// Waits for `*addr` to change from `*cmp`, or sleeps `timeout_ms` if `WaitOnAddress` is unavailable.
+/// Wait for a value change, or the timeout if address waits are unavailable.
 ///
 /// # Safety
-/// `addr` and `cmp` must be valid, readable, and properly aligned for `size` bytes (1, 2, 4, or 8).
+///
+/// `addr` and `cmp` must be valid, readable, and properly aligned for `size`
+/// bytes for the full duration of the call, and `size` must be one of the
+/// widths accepted by `WaitOnAddress` (1, 2, 4, or 8 bytes).
 pub unsafe fn wait_on_address(addr: *const c_void, cmp: *const c_void, size: usize, timeout_ms: u32) -> bool {
     if let Some(wait) = address_wait().wait {
-        // SAFETY: caller upholds validity and alignment of `addr` and `cmp`.
+        // SAFETY: the caller passes live equally sized values.
         unsafe { wait(addr, cmp, size, timeout_ms) != 0 }
     } else {
         std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms)));
         false
     }
-}
-
-/// Whether to install the title's `WaitOnAddress` fence wait detour (`larp #4477`),
-/// enabled by default (`LARP_OPT_FENCE_WAIT=0` disables it).
-pub fn opt_fence_wait() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("LARP_OPT_FENCE_WAIT").ok().as_deref().map(str::trim),
-            Some("0" | "off" | "OFF" | "false" | "FALSE" | "no")
-        )
-    })
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {

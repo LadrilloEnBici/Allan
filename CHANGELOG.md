@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0-allan.14 — Upstream VODKA v0.5.0 Merge (+27% City CPU Speedup, Native Intel XeSS 3.0.2 SR & FG, World Sliders & 8 GB VRAM Fixes)
+
+- **Merged Upstream `skuza-oss/vodka` `v0.5.0` Engine & City CPU Overhaul:**
+  - **Major City CPU Speedup (+27% CPU-bound FPS on 6C/12T CPUs):** Waves 1–8 & Phases 1–4 CPU optimizations — multi-threaded deferred command lists, batch-stealing & priority-promoted `thin::submitted`, lock-free `HostHeap::make_from` / `resource::hosted` / `DONE_WAITERS`, `WaitOnAddress` fence waits, zero-copy standing descriptor table fast path, `byte_views` SRV cache (~2,500 SRVs/frame), `HostList` MRU/dirty-mask tracking, minimal-span `SetRoot32BitConstants`, sharded barrier-aware heap-feed coalescing, O(1) wave-batched `mips_send`, 128-byte unrolled AVX2 `safecopy`, 6-core scheduler pack (title thread priority cap on ≤12T CPUs, ToolHelp32 D3D background compiler throttling, 4-class DirectStorage priority), and `NtQuery` overlay telemetry.
+  - **Full Native Intel XeSS 3.0.2 Super Resolution & Frame Generation (2×–4×):** Works natively on NVIDIA GPUs as well as Intel/AMD, with 1-click **Install XeSS** (pinned SHA-256) in Play, Settings, and Runtimes.
+  - **Streamline DLSS-G Overhaul:** 4-buffer Streamline swap chain (`LARP_SL_BUFFERS=4`), proxied direct command queue + DXGI factory, `VALID_UNTIL_PRESENT` tagging, validated camera/projection constants (`LARP_SLFG_NO_CAMERA=1`), and Alt-Tab / map-screen auto re-arm.
+  - **Visual, Stability & 8 GB VRAM Fixes:**
+    - Fixed illegal `SetResidencyPriority` on placed mip textures (`0x887A0001` on Alt-Tab / 85% VRAM) + 8 GB VRAM shield.
+    - Fixed RTX 50 white cutscenes / auto-exposure runaway (PR #142 in `narrow_raw_loads`).
+    - Fixed NVIDIA black objects & tree flickering (#109), indoor RT sunlight leaks (#66), low-commit-headroom pipeline throttling (#129), display sleep during gamepad play (#96), zombie headless window exit (#121), Ultrawide DPI `auto_res` scaling (#82), and 20 s stall stack dumps (#122).
+  - **Shader Compiler Upgrades:** Combined upstream `fold_simple_diamonds`, 4-lane descriptor loads, CFG simplification (#3758), and comment-insensitive shader cache hash with Allan's **Pure Code Sinking** and **Register-Aware LICM**.
+- **New Launcher Controls Integrated into Allan's Elevated Card UI (`Allan Launcher v14.exe` + `allan.exe`):**
+  - **World & Performance card (applied live):** Draw Distance, Crowd Density, and Traffic Density sliders under **Settings → Graphics**.
+  - **Allow Tearing toggle (`LARP_NO_TEARING=1`)** and **20 FPS cap** option.
+  - Preserves all Allan features: Custom Loading Screens (`loading/`), Prioritize RAM Over Page File, DLSS-scaled 21:9/32:9 Ultrawide resolutions, VRAM Guard, Cold L0 offload, Bandaid CPU (S), Smart Shader Cache auto-discovery, Play Active Profile Summary Strip, Global Settings Search (`Ctrl+K`), Vice City + Allan colors, and 8-bit titles.
+
 ## 0.4.15-allan.13 — Lower Shader VGPR Pressure (Pure Code Sinking & Register-Aware LICM)
 
 - **DXIL Pure Code Sinking (`opt.rs::sink_pure_to_use`):**
