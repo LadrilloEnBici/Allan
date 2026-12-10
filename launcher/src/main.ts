@@ -29,21 +29,6 @@ import {
   type LaunchFieldMeta,
   type SegmentedOption,
 } from './controls'
-import {
-  applyThemeToDocument,
-  buildThemeForPreset,
-  contrastInkForHex,
-  CORE_TOKEN_KEYS,
-  detectActivePreset,
-  formatCssTokensSnippet,
-  getPreset,
-  hasCustomTokenOverrides,
-  isValidHex,
-  normalizeHex,
-  PALETTE_PRESETS,
-  resolveEffectiveTokens,
-  THEME_TOKENS,
-} from './palette'
 import type {
   AutoCenterMode,
   Bindings,
@@ -59,7 +44,6 @@ import type {
   Package,
   PathCheckState,
   Paths,
-  PresetId,
   ProcessKind,
   ProcessStatus,
   PromptStyle,
@@ -161,10 +145,6 @@ let autoScroll = true
 let search = ''
 let settingsTab: SettingsTab = 'graphics'
 let untestedOpen = false
-let paletteOpen = false
-let tokensOpen = false
-let colorSaveTimer: number | undefined
-let copyFeedbackTimer: number | undefined
 let bindingsState: Bindings | undefined
 let bindingsPath = ''
 let bindingsExists = false
@@ -329,8 +309,24 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS or FSR.' }
   }
   if (key === 'useMfgUnlocker') {
+    if (config.launch.dlssInt8 !== 'off') {
+      return { disabled: true, offHint: 'Disabled while DLSS INT8 is active (DLSS INT8 handles Frame Generation directly; running both crashes).' }
+    }
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
     if (gen === 'fsr') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
+  }
+  if (key === 'mfgMenuKey') {
+    if (config.launch.xessFrameGeneration === 'off' && (!config.launch.useMfgUnlocker || config.launch.dlssInt8 !== 'off')) {
+      return { disabled: true, offHint: 'Only applies when MFG-Unlocker or XeSS Frame Generation is active.' }
+    }
+  }
+  if (key === 'scaling_mode') {
+    if (up !== 'off') return { disabled: true, offHint: 'Only applies when Upscaler is Off (DLSS/FSR override render scale).' }
+  }
+  if (key === 'motion_blur_limit' || key === 'motion_blur_scale') {
+    if (settingValue('motion_blur') === 'off') {
+      return { disabled: true, offHint: 'Only applies when Motion Blur is enabled.' }
+    }
   }
   return { disabled: false }
 }
@@ -454,13 +450,6 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   }
 }
 
-function scheduleColorSave(): void {
-  window.clearTimeout(colorSaveTimer)
-  colorSaveTimer = window.setTimeout(() => {
-    void saveConfig().catch(() => undefined)
-  }, 220)
-}
-
 /* ============================================================================
  * Live Process Log Parsing (FPS & Shader Prep Counters)
  * ============================================================================ */
@@ -539,7 +528,7 @@ function getPageTitleHtml(): string {
   if (tab !== 'Play') return esc(tab)
   if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
   if (process?.active && process.kind === 'shaders') return 'Preparing <b>shaders</b>'
-  if (!ready) return 'Set up <b>VODKA</b>'
+  if (!ready) return 'Set up <b>Allan</b>'
   return 'Ready to <b>play</b>'
 }
 
@@ -547,8 +536,8 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `VODKA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.'
+        ? `Allan v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        : 'Two steps: point Allan at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -591,24 +580,6 @@ function updateTopbarLiveChip(): void {
     if (label) label.textContent = runtimeProgress?.message ? `Installing · ${runtimeProgress.message}` : 'Installing runtimes…'
   } else {
     chip.hidden = true
-  }
-}
-
-function updatePaletteTrigger(): void {
-  const active = detectActivePreset(config.theme)
-  const custom = hasCustomTokenOverrides(config.theme)
-  const preset = getPreset(active)
-  const resolved = resolveEffectiveTokens(config.theme)
-  const nameEl = el('palette-trigger-name')
-  const swatchesEl = el('palette-trigger-swatches')
-  if (nameEl) nameEl.textContent = custom ? `${preset.name} (Custom)` : preset.name
-  if (swatchesEl) {
-    swatchesEl.innerHTML = [resolved.bg, resolved.surface, resolved.accent]
-      .map(c => `<span class="swatch-dot" style="background:${c}"></span>`)
-      .join('')
-  }
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-chip[data-preset]')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.preset === active && !custom))
   }
 }
 
@@ -680,7 +651,6 @@ function updateChrome(): void {
   if (titleEl) titleEl.innerHTML = getPageTitleHtml()
   if (metaEl) metaEl.textContent = getTopbarSubtitle()
   updateTopbarLiveChip()
-  updatePaletteTrigger()
 
   const quickLaunch = el<HTMLButtonElement>('topbar-launch')
   if (quickLaunch) {
@@ -1055,7 +1025,7 @@ function renderFactsBarInner(): string {
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : 'Not set'
   const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || 8
+  const totalCount = packages.length || 9
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? 'Checking runtimes…'
@@ -1658,26 +1628,10 @@ function commitCapturedKey(token: string): void {
   void persistBindings('Keybind saved')
 }
 
-function renderAppearanceSection(): string {
-  const active = detectActivePreset(config.theme)
-  const custom = hasCustomTokenOverrides(config.theme)
-  const preset = getPreset(active)
-  const resolved = resolveEffectiveTokens(config.theme)
-  const chips = PALETTE_PRESETS.map(p => {
-    const pressed = p.id === active && !custom
-    return `<button type="button" class="theme-chip" data-preset="${p.id}" aria-pressed="${pressed}" title="${esc(p.tagline)}">
-      <span class="theme-chip-dots" aria-hidden="true">
-        <span style="background:${p.tokens.bg}"></span>
-        <span style="background:${p.tokens.surface}"></span>
-        <span style="background:${p.tokens.accent}"></span>
-      </span>
-      <span>${esc(p.name)}</span>
-    </button>`
-  }).join('')
-
+function renderInterfaceSection(): string {
   return `
     <div class="adv-section">
-      <h3 class="adv-section-title">Appearance &amp; Theme</h3>
+      <h3 class="adv-section-title">Interface</h3>
       <div class="flat-rows">
         <div class="setting-row">
           <div class="setting-info">
@@ -1687,34 +1641,6 @@ function renderAppearanceSection(): string {
             <p class="setting-desc">Auto grows the launcher with its window, so a maximized window on a big screen gets bigger text and controls.</p>
           </div>
           <div class="setting-control-cell">${renderUiScaleControl()}</div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <div class="setting-label-row">
-              <span class="setting-label">Color Theme</span>
-            </div>
-            <p class="setting-desc">Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.</p>
-          </div>
-          <div class="setting-control-cell">
-            <div class="theme-presets-inline">${chips}</div>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <div class="setting-label-row">
-              <span class="setting-label">Palette Studio</span>
-            </div>
-            <p class="setting-desc">Fine-tune individual background, surface, text, and accent colors for both launcher and overlays.</p>
-          </div>
-          <div class="setting-control-cell">
-            <button type="button" class="palette-trigger" id="palette-trigger"
-              data-action="open-palette" aria-haspopup="dialog" aria-expanded="${paletteOpen}" aria-controls="palette-drawer">
-              <span class="swatch-trio" id="palette-trigger-swatches" aria-hidden="true">
-                ${[resolved.bg, resolved.surface, resolved.accent].map(c => `<span class="swatch-dot" style="background:${c}"></span>`).join('')}
-              </span>
-              <span id="palette-trigger-name">${esc(custom ? `${preset.name} (Custom)` : preset.name)}</span>
-            </button>
-          </div>
         </div>
       </div>
     </div>`
@@ -2028,7 +1954,7 @@ function drawSettingsTabContent(): void {
       <div class="flat-rows">
         ${gameTabLaunchFields.map(renderFieldByKey).join('')}
       </div>
-      ${renderAppearanceSection()}
+      ${renderInterfaceSection()}
       <div class="adv-section">
         <h3 class="adv-section-title">Paths &amp; Driver Profile</h3>
         <div class="flat-rows">
@@ -2484,152 +2410,6 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
     const jump = el('jump-latest')
     if (jump) jump.hidden = true
   }
-}
-
-/* ============================================================================
- * PALETTE STUDIO (Slide-over Drawer)
- * ============================================================================ */
-
-function setPaletteOpen(next: boolean): void {
-  paletteOpen = next
-  const drawer = el('palette-drawer')
-  const backdrop = el('drawer-backdrop')
-  const trigger = el('palette-trigger')
-  if (drawer) {
-    drawer.classList.toggle('open', next)
-    drawer.setAttribute('aria-hidden', String(!next))
-  }
-  if (backdrop) backdrop.classList.toggle('open', next)
-  if (trigger) trigger.setAttribute('aria-expanded', String(next))
-
-  if (next) {
-    drawPaletteDrawer()
-    window.setTimeout(() => {
-      drawer?.querySelector<HTMLElement>('button, input')?.focus()
-    }, 50)
-  } else {
-    trigger?.focus()
-  }
-}
-
-function drawPaletteDrawer(): void {
-  const body = el('palette-drawer-body')
-  const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
-  if (!body) return
-
-  const activePreset = detectActivePreset(config.theme)
-  const custom = hasCustomTokenOverrides(config.theme)
-  const resolved = resolveEffectiveTokens(config.theme)
-
-  const presetsHtml = PALETTE_PRESETS.map(preset => {
-    const isPressed = preset.id === activePreset && !custom
-    return `
-      <button type="button" class="preset-card" data-preset="${preset.id}" aria-pressed="${isPressed}">
-        <span class="preset-card-left">
-          <span class="preset-chip" aria-hidden="true">
-            <span style="background:${preset.tokens.bg}"></span>
-            <span style="background:${preset.tokens.surface}"></span>
-            <span style="background:${preset.tokens.accent}"></span>
-          </span>
-          <span>
-            <span class="preset-name">${esc(preset.name)}</span><br>
-            <span class="preset-tagline">${esc(preset.tagline)}</span>
-          </span>
-        </span>
-        <span class="preset-check">${icons.check}</span>
-      </button>`
-  }).join('')
-
-  const coreHtml = CORE_TOKEN_KEYS.map(key => {
-    const meta = THEME_TOKENS.find(t => t.key === key)!
-    const val = resolved[key]
-    return `
-      <div class="swatch-field">
-        <span class="swatch-field-label">${esc(meta.label)}</span>
-        <div class="swatch-input-row">
-          <input type="color" class="swatch-picker" data-swatch-picker="${key}" value="${val}" aria-label="${esc(meta.label)} color picker">
-          <input type="text" class="swatch-hex" data-swatch-hex="${key}" value="${val}" maxlength="7" spellcheck="false" aria-label="${esc(meta.label)} hex">
-        </div>
-      </div>`
-  }).join('')
-
-  const allTokensHtml = THEME_TOKENS.map(meta => {
-    const val = resolved[meta.key]
-    return `
-      <div class="token-row">
-        <span class="token-row-label" title="--${meta.key}">${esc(meta.label)}</span>
-        <input type="color" class="swatch-picker" data-swatch-picker="${meta.key}" value="${val}" aria-label="${esc(meta.label)} picker">
-        <input type="text" class="swatch-hex" data-swatch-hex="${meta.key}" value="${val}" maxlength="7" spellcheck="false" aria-label="${esc(meta.label)} hex">
-      </div>`
-  }).join('')
-
-  body.innerHTML = `
-    <div>
-      <div class="drawer-section-label">Color Presets</div>
-      <div class="preset-list">${presetsHtml}</div>
-    </div>
-    <div>
-      <div class="drawer-section-label">Quick Swatches</div>
-      <div class="swatch-grid">${coreHtml}</div>
-    </div>
-    <details class="tokens-disclosure" id="palette-tokens-disclosure"${tokensOpen ? ' open' : ''}>
-      <summary>
-        <span>All 14 CSS Tokens</span>
-        <span class="chevron">${icons.chevron}</span>
-      </summary>
-      <div class="token-list">${allTokensHtml}</div>
-    </details>`
-
-  if (resetBtn) {
-    resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
-  }
-}
-
-function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccent = false): void {
-  const normalized = normalizeHex(hexValue)
-  if (!isValidHex(normalized)) return
-
-  if (detectActivePreset(config.theme) === 'ink') {
-    const inkTokens = getPreset('ink').tokens
-    config.theme.colors = { ...inkTokens, ...config.theme.colors }
-  }
-
-  config.theme.colors[tokenKey] = normalized
-
-  if (fromCoreAccent && tokenKey === 'accent') {
-    const autoInk = contrastInkForHex(normalized)
-    config.theme.colors['accent-fg'] = autoInk
-    for (const input of document.querySelectorAll<HTMLInputElement>(
-      `[data-swatch-picker="accent-fg"], [data-swatch-hex="accent-fg"]`,
-    )) {
-      input.value = autoInk
-      input.removeAttribute('aria-invalid')
-    }
-  }
-
-  for (const input of document.querySelectorAll<HTMLInputElement>(
-    `[data-swatch-picker="${CSS.escape(tokenKey)}"], [data-swatch-hex="${CSS.escape(tokenKey)}"]`,
-  )) {
-    if (document.activeElement !== input) input.value = normalized
-    input.removeAttribute('aria-invalid')
-  }
-
-  applyThemeToDocument(config.theme)
-  updatePaletteTrigger()
-
-  const activePreset = detectActivePreset(config.theme)
-  const custom = hasCustomTokenOverrides(config.theme)
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.preset-card[data-preset]')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.preset === activePreset && !custom))
-  }
-  const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
-  if (resetBtn) {
-    resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
-  }
-
-  scheduleColorSave()
 }
 
 /* ============================================================================
@@ -3282,7 +3062,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">Coming from LarpCity?</span>
         </div>
-        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current VODKA saves are backed up first, never deleted.</span></div>
+        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current Allan saves are backed up first, never deleted.</span></div>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
@@ -3358,12 +3138,6 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       if (process?.active || process?.failed) selectTab('Console')
       else selectTab('Play')
       break
-    case 'open-palette':
-      setPaletteOpen(!paletteOpen)
-      break
-    case 'close-palette':
-      setPaletteOpen(false)
-      break
     case 'win-min':
       await getCurrentWindow().minimize()
       break
@@ -3374,29 +3148,6 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'win-close':
       await getCurrentWindow().close()
       break
-    case 'palette-reset': {
-      const activePreset = detectActivePreset(config.theme)
-      const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
-      applyThemeToDocument(config.theme)
-      drawPaletteDrawer()
-      updatePaletteTrigger()
-      await saveConfig()
-      break
-    }
-    case 'palette-copy': {
-      const css = formatCssTokensSnippet(config.theme)
-      await navigator.clipboard.writeText(css)
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>Copied</span>`
-        window.clearTimeout(copyFeedbackTimer)
-        copyFeedbackTimer = window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1600)
-      }
-      break
-    }
     case 'clear-search': {
       search = ''
       const inp = el<HTMLInputElement>('setting-search')
@@ -3547,7 +3298,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.4.13-allan.4'
+  const version = boot?.appVersion || '0.4.13-allan.5'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3642,7 +3393,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice('Stop VODKA before installing an update.', true)
+    setNotice('Stop Allan before installing an update.', true)
     return
   }
   if (runtimeBusy) {
@@ -3670,11 +3421,6 @@ async function installUpdate(): Promise<void> {
 function wireEvents(): void {
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
-
-    if (target.id === 'drawer-backdrop') {
-      setPaletteOpen(false)
-      return
-    }
 
     const button = target.closest<HTMLButtonElement>('button')
     if (!button) return
@@ -3759,7 +3505,8 @@ function wireEvents(): void {
           saveTitleSetting(key, val)
           refreshSettingsViewPreservingFocus()
         } else {
-          setLaunchOptionValue(key as keyof LaunchOptions, val)
+          const typed = key === 'subrenderWorkers' ? Number.parseInt(val, 10) : val
+          setLaunchOptionValue(key as keyof LaunchOptions, typed)
         }
       } else if (button.dataset.revertKind && button.dataset.revertKey) {
         const kind = button.dataset.revertKind
@@ -3779,13 +3526,6 @@ function wireEvents(): void {
           b.setAttribute('aria-pressed', String(b.dataset.logFilter === logFilter))
         }
         appendConsoleLines(logLines, true)
-      } else if (button.dataset.preset) {
-        const nextPreset = button.dataset.preset as PresetId
-        config.theme = buildThemeForPreset(nextPreset)
-        applyThemeToDocument(config.theme)
-        drawPaletteDrawer()
-        updatePaletteTrigger()
-        await saveConfig()
       }
     } catch (error) {
       setNotice(error, true)
@@ -3825,13 +3565,6 @@ function wireEvents(): void {
         void persistBindings('Sensitivity saved')
       } else {
         target.value = String(bindingsState[key])
-      }
-    } else if (target.dataset.swatchHex) {
-      const token = target.dataset.swatchHex
-      if (!isValidHex(target.value)) {
-        const resolved = resolveEffectiveTokens(config.theme)
-        target.value = resolved[token]
-        target.removeAttribute('aria-invalid')
       }
     }
   })
@@ -3884,10 +3617,6 @@ function wireEvents(): void {
         if (numInput) numInput.value = String(parsed)
         scheduleBindingsSave('Sensitivity saved')
       }
-    } else if (target.dataset.swatchPicker) {
-      const key = target.dataset.swatchPicker
-      const isCore = CORE_TOKEN_KEYS.includes(key as (typeof CORE_TOKEN_KEYS)[number])
-      applyTokenColorChange(key, target.value, isCore)
     } else if (target.dataset.kbBool && bindingsState) {
       const key = target.dataset.kbBool as
         | 'nativeAim'
@@ -3911,14 +3640,6 @@ function wireEvents(): void {
       } else {
         target.value = String(bindingsState[key])
       }
-    } else if (target.dataset.swatchHex) {
-      const key = target.dataset.swatchHex
-      if (isValidHex(target.value)) {
-        const isCore = CORE_TOKEN_KEYS.includes(key as (typeof CORE_TOKEN_KEYS)[number])
-        applyTokenColorChange(key, target.value, isCore)
-      } else {
-        target.setAttribute('aria-invalid', 'true')
-      }
     }
   })
 
@@ -3926,9 +3647,7 @@ function wireEvents(): void {
     'toggle',
     event => {
       const target = event.target as HTMLElement
-      if (target.id === 'palette-tokens-disclosure') {
-        tokensOpen = (target as HTMLDetailsElement).open
-      } else if (target.id === 'advanced-disclosure') {
+      if (target.id === 'advanced-disclosure') {
         untestedOpen = (target as HTMLDetailsElement).open
       } else if (target.id === 'kb-look-disclosure') {
         lookKeysOpen = (target as HTMLDetailsElement).open
@@ -3950,11 +3669,6 @@ function wireEvents(): void {
         }
         const token = domKeyToToken(event)
         if (token) commitCapturedKey(token)
-        return
-      }
-      if (event.key === 'Escape' && paletteOpen) {
-        event.preventDefault()
-        setPaletteOpen(false)
         return
       }
 
@@ -4166,7 +3880,7 @@ function mountShell(): void {
           </nav>
           <div class="rail-footer">
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-              <span class="rail-update-ver">v0.2.0</span>
+              <span class="rail-update-ver">v0.4.13-allan.5</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>
@@ -4179,7 +3893,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">Play</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="VODKA update" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="Allan update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4203,20 +3917,7 @@ function mountShell(): void {
           ${icons.play}<span>Play</span>
         </button>
       </footer>
-    </div>
-
-    <div class="drawer-backdrop" id="drawer-backdrop"></div>
-    <aside class="palette-drawer" id="palette-drawer" role="dialog" aria-label="Palette Studio" aria-hidden="true">
-      <div class="drawer-head">
-        <span class="drawer-head-title">${icons.palette}<span>Palette Studio</span></span>
-        <button type="button" class="btn sm icon-only ghost" data-action="close-palette" aria-label="Close Palette Studio">${icons.close}</button>
-      </div>
-      <div class="drawer-body" id="palette-drawer-body"></div>
-      <div class="drawer-foot">
-        <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">Reset</button>
-        <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>Copy CSS Tokens</span></button>
-      </div>
-    </aside>`
+    </div>`
 }
 
 async function main(): Promise<void> {
@@ -4270,7 +3971,7 @@ async function main(): Promise<void> {
     }),
   ])
 
-  applyThemeToDocument(config.theme)
+  document.documentElement.dataset.theme = 'allan'
   wireEvents()
   renderPane()
   void syncWindowMaxState()

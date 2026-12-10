@@ -197,13 +197,10 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
     Some(lines.join("\r\n") + "\r\n")
 }
 
-fn overlay_theme_env(theme: &config::Theme) -> String {
-    let mut parts = Vec::with_capacity(1 + theme.colors.len());
-    parts.push(theme.preset.clone());
-    for (key, value) in &theme.colors {
-        parts.push(format!("{key}={value}"));
-    }
-    parts.join(";")
+fn overlay_theme_env(_theme: &config::Theme) -> String {
+    // Fixed high-contrast Allan + Vice City palette mirrored to the in-game F9/F10 HUD.
+    "allan;bg=#0b0714;bg-elevated=#140d24;surface=#21163a;surface-hover=#2f2052;border=#432e6e;border-strong=#7b53bd;fg=#fff8f4;fg-muted=#ddd2f0;fg-subtle=#b0a2cc;accent=#e64840;ok=#38e8a5;warn=#ffb648;danger=#ff4d6d"
+        .to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -39,6 +39,10 @@ Settings → Graphics adds **RT Bypass** (`Off` / `Hemisférico (Máx FPS)`):
   - Small host-copy packing (`LARP_PACK_COPIES`, auto-enabled on `< 10 GiB` GPUs, `larp #3169`): packs ≤ 192 KiB copies 4-per-256 KiB heap to cut D3D12 committed-resource overhead and VRAM fragmentation.
   - CPU fence-wait `WaitOnAddress` hook (`LARP_OPT_FENCE_WAIT`, default on, `larp #4477`): replaces title busy-spin at `+0x4FB0AD0` with 64-iter spin + `WaitOnAddress` woken from `fence::set`.
   - Immediate stale `Shadow` release on span invalidation (`larp #4726`), DirectStorage 4-class Realtime priority preservation (`larp #4014`), and decaying `console_insn` page-readable cache (`larp #4362`).
+- **Allan Vice City UI Redesign & Settings Cleanup (`v0.4.13-allan.5`):**
+  - High-contrast Vice City + Allan (Smiling Friends) palette locked across the launcher and in-game `F9`/`F10` HUD (midnight violet `#0b0714`/`#140d24`, Allan coral-red `#e64840`, Allan tie sky-blue `#4ec5f1`, Vice neon magenta `#ff3ea5`, sunset gold `#ffb648`). Theme picker and Palette Studio removed.
+  - Bundled **Press Start 2P** (DaFont 8-bit bitmap font, SIL OFL 1.1) for section/page/card titles and **Barlow** (SIL OFL 1.1) for crisp body typography.
+  - Cleaned obsolete/invalid UI settings: constrained `subrenderWorkers` to engine-supported `5..=8`, removed legacy `rt` and developer-only `lazyPipelines` switches from Advanced, fixed contextual dimming (`dlssInt8`/`useMfgUnlocker`/`mfgMenuKey`/`scaling_mode`/motion blur), and removed legacy `VODKA` UI strings.
 
 ## DirectX 12 SM 6.10, `dx::linalg` INT8 & Neural Denoiser
 

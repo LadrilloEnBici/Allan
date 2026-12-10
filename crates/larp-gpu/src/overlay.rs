@@ -251,6 +251,22 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
+    const ALLAN: Self = Self {
+        bg: [0x0b, 0x07, 0x14],
+        bg_elevated: [0x14, 0x0d, 0x24],
+        surface: [0x21, 0x16, 0x3a],
+        surface_hover: [0x2f, 0x20, 0x52],
+        border: [0x43, 0x2e, 0x6e],
+        border_strong: [0x7b, 0x53, 0xbd],
+        fg: [0xff, 0xf8, 0xf4],
+        fg_muted: [0xdd, 0xd2, 0xf0],
+        fg_subtle: [0xb0, 0xa2, 0xcc],
+        accent: [0xe6, 0x48, 0x40],
+        ok: [0x38, 0xe8, 0xa5],
+        warn: [0xff, 0xb6, 0x48],
+        danger: [0xff, 0x4d, 0x6d],
+    };
+
     const EMBER: Self = Self {
         bg: [0x0c, 0x0b, 0x0a],
         bg_elevated: [0x14, 0x12, 0x10],
@@ -349,6 +365,7 @@ impl OverlayPalette {
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "allan" => Some(Self::ALLAN),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -360,7 +377,7 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::EMBER;
+        let mut p = Self::ALLAN;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -409,7 +426,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::EMBER)
+            .unwrap_or(OverlayPalette::ALLAN)
     })
 }
 
@@ -943,10 +960,11 @@ mod theme_tests {
 
     #[test]
     fn overlay_palette_parses_presets_and_token_overrides() {
+        assert_eq!(OverlayPalette::parse("allan"), OverlayPalette::ALLAN);
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::ALLAN);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);
