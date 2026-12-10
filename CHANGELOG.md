@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.15-allan.12 — Prioritize Physical RAM Over Page File (Soft Working-Set Floor & Memory Priority)
+
+- **Windows RAM Residency Priority (`LARP_RAM_PRIORITY=1`, enabled by default):**
+  - Hints the Windows Memory Manager to keep `allan.exe`, Cold L0 offloaded textures, and shader caches in physical RAM rather than proactively trimming them to `pagefile.sys`:
+    - Explicitly sets `ProcessMemoryPriority = MEMORY_PRIORITY_NORMAL (5)` on startup so Windows trims background apps first.
+    - Applies a safe, non-hard-locked **soft** working-set floor via `SetProcessWorkingSetSizeEx(..., flags = 0)` scaled to installed and free physical RAM (up to **12 GiB** soft floor / **24 GiB** soft max on 32 GB systems; always leaves at least **4 GiB** untouched for Windows/DWM/drivers; skips automatically if `< 5 GiB` free — never requires admin rights and never hard-locks RAM).
+- **Longer System-RAM Shadow Retention (`host.rs`):**
+  - When `LARP_RAM_PRIORITY` is active and `≥ 8 GiB` physical RAM is free, keeps loose system-RAM shadow buffers warm for **30 s** instead of **10 s** (still drops rapidly to `5 s` under 4 GiB and `2 s` under 2 GiB).
+- **Launcher Control (`Settings → Graphics → VRAM & Memory`):**
+  - Added the **Prioritize RAM Over Page File** toggle (default **On**), packaged as **`Allan Launcher v12.exe`** + **`allan.exe`** (Fat LTO).
+
 ## 0.4.15-allan.11 — Cleaner UX/UI, Custom Loading Screens Swapper & Allan Binary Naming
 
 - **Custom Loading Screens Slideshow (`loading/` Folder + `LARP_LOADING_SCREENS`):**
