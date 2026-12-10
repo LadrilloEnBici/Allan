@@ -76,6 +76,14 @@ fn check_path(key: String, path: PathBuf) -> Reply<()> {
 }
 
 #[tauri::command]
+fn resolve_cache_dir(path: PathBuf) -> Reply<config::CacheResolution> {
+    reply((|| {
+        validate_path("cacheDir", &path)?;
+        Ok(config::inspect_shader_cache_dir(&path))
+    })())
+}
+
+#[tauri::command]
 fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
     let _lock = state.settings_io.lock().unwrap();
     reply((|| {
@@ -380,6 +388,7 @@ fn main() {
             bootstrap,
             hardware_info,
             check_path,
+            resolve_cache_dir,
             save_config,
             load_settings,
             save_settings,

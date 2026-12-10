@@ -165,15 +165,18 @@ fn parse_toml(text: &str) -> HashConfig {
 }
 
 /// Decides whether a compute dispatch on the current frame should be skipped
-/// under Temporal Half-Rate / Third-Rate RT.
+/// under Temporal Half-Rate / Third-Rate RT OR RT Bypass (Hemispheric / Radiance Cascades 2.5D).
 pub(crate) fn should_skip_dispatch(
     hash: &str,
     grid: [u32; 3],
     has_rtas: bool,
-    stores_images: bool,
+    _stores_images: bool,
 ) -> bool {
+    let rc_bypass = crate::radiance_cascades::active();
+    let hemi_bypass = crate::radiance_cascades::hemispheric_active();
+    let full_bypass = rc_bypass || hemi_bypass;
     let active = mode();
-    if active == Mode::Off {
+    if !full_bypass && active == Mode::Off {
         return false;
     }
     let frame = crate::frame::current();
@@ -184,17 +187,33 @@ pub(crate) fn should_skip_dispatch(
     if cfg.is_some_and(|c| c.exclude.contains(hash)) {
         return false;
     }
+    let total_groups = u64::from(grid[0])
+        .saturating_mul(u64::from(grid[1]))
+        .saturating_mul(u64::from(grid[2].max(1)));
     let explicit_include = cfg.is_some_and(|c| !c.include.is_empty());
     let eligible = if explicit_include {
         cfg.is_some_and(|c| c.include.contains(hash))
     } else {
-        has_rtas && stores_images && u64::from(grid[0]) * u64::from(grid[1]) >= MIN_SCREEN_GROUPS
+        has_rtas && total_groups >= MIN_SCREEN_GROUPS
     };
     if !eligible {
         return false;
     }
     ELIGIBLE_SEEN.fetch_add(1, Ordering::Relaxed);
-    let skip = (frame % active.period()) != 0;
+    let skip = if full_bypass {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            tracing::info!(
+                mode = if rc_bypass { "radiance_cascades" } else { "hemispheric" },
+                hash,
+                groups = total_groups,
+                "RT Bypass: skipping screen-space RTAS ray-tracing dispatches to free RT Cores"
+            );
+        });
+        true
+    } else {
+        (frame % active.period()) != 0
+    };
     if skip {
         SKIPPED_COUNT.fetch_add(1, Ordering::Relaxed);
     }
@@ -203,13 +222,24 @@ pub(crate) fn should_skip_dispatch(
 
 /// One-line live status for the `F10`/`F11` Allan menu.
 pub fn status() -> String {
+    let rc_bypass = crate::radiance_cascades::active();
+    let hemi_bypass = crate::radiance_cascades::hemispheric_active();
     let m = mode();
     let seen = ELIGIBLE_SEEN.load(Ordering::Relaxed);
     let skipped = SKIPPED_COUNT.load(Ordering::Relaxed);
-    match m {
-        Mode::Off => "Full-rate ray tracing every frame.".into(),
-        _ if seen == 0 => format!("RT trace rate: {} (waiting for gameplay warmup).", m.label()),
-        _ => format!("RT trace rate: {} (skipped {skipped} / {seen} ray dispatches).", m.label()),
+    if rc_bypass || hemi_bypass {
+        let label = if rc_bypass { "Radiance Cascades 2.5D" } else { "Hemispheric" };
+        if seen == 0 {
+            format!("{label} RT bypass: waiting for gameplay warmup.")
+        } else {
+            format!("{label} RT bypass: skipped {skipped} / {seen} ray dispatches.")
+        }
+    } else {
+        match m {
+            Mode::Off => "Full-rate ray tracing every frame.".into(),
+            _ if seen == 0 => format!("RT trace rate: {} (waiting for gameplay warmup).", m.label()),
+            _ => format!("RT trace rate: {} (skipped {skipped} / {seen} ray dispatches).", m.label()),
+        }
     }
 }
 

@@ -54,6 +54,7 @@ struct RcConfig {
 
 static LIVE_INIT: OnceLock<()> = OnceLock::new();
 static LIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LIVE_HEMISPHERIC: AtomicBool = AtomicBool::new(false);
 static LIVE_GI_INTENSITY: AtomicU32 = AtomicU32::new(0x3d75_c28f); // 0.06f32
 static LIVE_HDR_CLAMP: AtomicU32 = AtomicU32::new(0x3e19_999a); // 0.15f32
 
@@ -64,6 +65,7 @@ fn ensure_init() {
             .trim()
             .to_ascii_lowercase();
         let active = matches!(mode.as_str(), "radiance_cascades" | "rc" | "ssrc");
+        let hemispheric = matches!(mode.as_str(), "hemispheric" | "hemi");
         let gi_intensity = std::env::var("LARP_RT_BYPASS_GI_INTENSITY")
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -77,13 +79,20 @@ fn ensure_init() {
             .unwrap_or(0.15)
             .clamp(0.05, 0.50);
         LIVE_ACTIVE.store(active, Relaxed);
+        LIVE_HEMISPHERIC.store(hemispheric, Relaxed);
         LIVE_GI_INTENSITY.store(gi_intensity.to_bits(), Relaxed);
         LIVE_HDR_CLAMP.store(hdr_clamp.to_bits(), Relaxed);
         if active {
             tracing::info!(
                 gi_intensity,
                 hdr_clamp,
-                "radiance cascades: 2.5D Screen-Space Radiance Cascades active (4 levels, half-res RGBA16F)"
+                "radiance cascades: 2.5D Screen-Space Radiance Cascades active (4 levels, half-res RGBA16F; skipping RTAS ray dispatches)"
+            );
+        } else if hemispheric {
+            tracing::info!(
+                gi_intensity,
+                hdr_clamp,
+                "RT Bypass: Hemispheric fallback active (skipping RTAS ray dispatches)"
             );
         }
     });
@@ -103,10 +112,22 @@ pub fn active() -> bool {
     config().active
 }
 
+/// Whether Hemispheric RT Bypass is enabled (`LARP_RT_BYPASS=hemispheric`).
+pub fn hemispheric_active() -> bool {
+    ensure_init();
+    LIVE_HEMISPHERIC.load(Relaxed)
+}
+
 /// Toggles Screen-Space Radiance Cascades 2.5D live from the in-game settings menu.
 pub fn ask_active(on: bool) {
     ensure_init();
     LIVE_ACTIVE.store(on, Relaxed);
+}
+
+/// Toggles Hemispheric RT Bypass live from the in-game settings menu.
+pub fn ask_hemispheric(on: bool) {
+    ensure_init();
+    LIVE_HEMISPHERIC.store(on, Relaxed);
 }
 
 /// Updates linear GI intensity (`0.01..=0.25`) live from the in-game settings menu.

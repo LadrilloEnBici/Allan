@@ -316,7 +316,10 @@ fn ours(target: Target, value: Option<f64>) {
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
-        Target::RtBypass => larp_gpu::radiance_cascades::ask_active(value.is_some_and(|v| (v - 2.0).abs() < 0.1)),
+        Target::RtBypass => {
+            larp_gpu::radiance_cascades::ask_hemispheric(value.is_some_and(|v| (v - 1.0).abs() < 0.1));
+            larp_gpu::radiance_cascades::ask_active(value.is_some_and(|v| (v - 2.0).abs() < 0.1));
+        }
         Target::RtBypassGiIntensity => larp_gpu::radiance_cascades::ask_gi_intensity(value.unwrap_or(0.06) as f32),
         Target::RtBypassHdrClamp => larp_gpu::radiance_cascades::ask_hdr_clamp(value.unwrap_or(0.15) as f32),
         Target::VrsMode => {
@@ -362,7 +365,9 @@ fn ours_status(target: Target) -> String {
         Target::Hdr => larp_gpu::hdr::status(),
         Target::RtBypass | Target::RtBypassGiIntensity | Target::RtBypassHdrClamp => {
             if larp_gpu::radiance_cascades::active() {
-                "Radiance Cascades 2.5D active (live over G-Buffer).".into()
+                "Radiance Cascades 2.5D active (skipping RTAS ray dispatches).".into()
+            } else if larp_gpu::radiance_cascades::hemispheric_active() {
+                "Hemispheric RT Bypass active (skipping RTAS ray dispatches).".into()
             } else {
                 "Standard hardware RT lighting active.".into()
             }

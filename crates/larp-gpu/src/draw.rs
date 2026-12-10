@@ -4485,7 +4485,7 @@ impl State {
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         if let Some(stage) = p.stages.first() {
             let translated = stage.translated();
-            let has_rtas = stage.walks_listed || stage.heap_structures;
+            let has_rtas = stage.walks_listed || stage.heap_structures || stage.plan.structures;
             if crate::rt_throttle::should_skip_dispatch(
                 stage.shader.hash.as_str(),
                 [x, y, z],

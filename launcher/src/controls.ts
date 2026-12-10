@@ -34,7 +34,7 @@ export const pathFields: PathFieldMeta[] = [
     key: 'cacheDir',
     label: 'Shader Cache Directory',
     shortLabel: 'Cache',
-    help: 'Compiled shaders and pipeline cache',
+    help: 'Compiled shaders and pipeline blobs. Selecting an original VODKA folder automatically detects and reuses its cache subfolder.',
   },
   {
     key: 'bindings',

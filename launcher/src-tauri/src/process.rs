@@ -266,10 +266,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     config::validate_path("cacheDir", &paths.cache_dir)?;
     config::validate_path("shaderReplace", &paths.shader_replace)?;
 
-    fs::create_dir_all(&paths.cache_dir).context("Creating the shader cache directory")?;
+    let resolved_cache = config::resolve_shader_cache_dir(&paths.cache_dir);
+    fs::create_dir_all(&resolved_cache).context("Creating the shader cache directory")?;
     child
         .env("LARP_GAME_DIR", &paths.game_dir)
-        .env("LARP_CACHE_DIR", &paths.cache_dir);
+        .env("LARP_CACHE_DIR", &resolved_cache);
     let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
     let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
         if !paths.shader_replace.is_dir() {

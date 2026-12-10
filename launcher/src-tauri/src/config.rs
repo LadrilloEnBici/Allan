@@ -467,6 +467,205 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheResolution {
+    pub resolved: PathBuf,
+    pub discovered_subfolder: bool,
+    pub has_shaders: bool,
+    pub has_pipelines: bool,
+    pub summary: String,
+}
+
+fn dir_has_entries(path: &Path) -> bool {
+    fs::read_dir(path)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
+fn cache_root_score(dir: &Path) -> (u32, bool, bool) {
+    if !dir.is_dir() {
+        return (0, false, false);
+    }
+    let shaders_dir = dir.join("shaders");
+    let pipelines_dir = dir.join("pipelines");
+    let has_shaders = shaders_dir.is_dir() && dir_has_entries(&shaders_dir);
+    let has_created = pipelines_dir.join("created-pipelines.bin").is_file();
+    let has_blobs = pipelines_dir.is_dir()
+        && fs::read_dir(&pipelines_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n == "blobs" || n.starts_with("blobs-"))
+            });
+    let has_pipelines = has_created || has_blobs || (pipelines_dir.is_dir() && dir_has_entries(&pipelines_dir));
+
+    let mut score = 0u32;
+    if has_created || has_blobs {
+        score += 100;
+    } else if has_pipelines {
+        score += 45;
+    }
+    if has_shaders {
+        score += 60;
+    } else if shaders_dir.is_dir() {
+        score += 20;
+    }
+    if dir.join("dstorage").is_dir() {
+        score += 10;
+    }
+    (score, has_shaders, has_pipelines)
+}
+
+fn skip_cache_scan_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dlss"
+            | "dlss-int8"
+            | "fsr"
+            | "streamline"
+            | "dxc"
+            | "d3d12"
+            | "logs"
+            | "mfg"
+            | "anr-fg"
+            | "ultrawide"
+            | "shader-replace"
+            | "saves"
+            | "storage"
+            | "dist"
+            | "game"
+    ) || lower.starts_with("blobs")
+}
+
+/// Inspects `selected` and searches up to 3 subfolder levels for an existing
+/// VODKA / larp shader & pipeline cache (`shaders/` + `pipelines/` / `blobs*`).
+/// If the user picked `.../cache/shaders` or `.../cache/pipelines`, normalizes
+/// back to the parent cache root. Returns `selected` unchanged when empty/new.
+pub fn inspect_shader_cache_dir(selected: &Path) -> CacheResolution {
+    // 1. Direct child (`.../cache/shaders` or `.../cache/pipelines`) -> parent root.
+    if let Some(name) = selected.file_name().and_then(|n| n.to_str())
+        && (name.eq_ignore_ascii_case("shaders") || name.eq_ignore_ascii_case("pipelines"))
+        && let Some(parent) = selected.parent()
+    {
+        let (pscore, pshaders, ppipelines) = cache_root_score(parent);
+        if pscore >= 45 {
+            return CacheResolution {
+                resolved: parent.to_path_buf(),
+                discovered_subfolder: true,
+                has_shaders: pshaders,
+                has_pipelines: ppipelines,
+                summary: cache_summary(pshaders, ppipelines, true),
+            };
+        }
+    }
+
+    // 2. Selected directory itself is already a cache root.
+    let (self_score, self_shaders, self_pipelines) = cache_root_score(selected);
+    if self_score >= 45 {
+        return CacheResolution {
+            resolved: selected.to_path_buf(),
+            discovered_subfolder: false,
+            has_shaders: self_shaders,
+            has_pipelines: self_pipelines,
+            summary: cache_summary(self_shaders, self_pipelines, false),
+        };
+    }
+
+    // 3. Breadth-first scan of subfolders (depth 1..=3) for an original VODKA cache.
+    if selected.is_dir() {
+        let mut queue = std::collections::VecDeque::from([(selected.to_path_buf(), 0usize)]);
+        let mut best: Option<(u32, usize, PathBuf, bool, bool)> = None;
+        let mut visited = 0usize;
+        while let Some((dir, depth)) = queue.pop_front() {
+            if depth >= 3 || visited >= 120 {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 120 {
+                    break;
+                }
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                if name
+                    .to_str()
+                    .is_some_and(skip_cache_scan_name)
+                {
+                    continue;
+                }
+                let next_depth = depth + 1;
+                let (score, has_shaders, has_pipelines) = cache_root_score(&path);
+                if score >= 45 {
+                    let better = match &best {
+                        None => true,
+                        Some((best_score, best_depth, _, _, _)) => {
+                            score > *best_score || (score == *best_score && next_depth < *best_depth)
+                        }
+                    };
+                    if better {
+                        best = Some((score, next_depth, path.clone(), has_shaders, has_pipelines));
+                    }
+                } else if next_depth < 3 {
+                    queue.push_back((path, next_depth));
+                }
+            }
+        }
+        if let Some((_, _, resolved, has_shaders, has_pipelines)) = best {
+            return CacheResolution {
+                resolved,
+                discovered_subfolder: true,
+                has_shaders,
+                has_pipelines,
+                summary: cache_summary(has_shaders, has_pipelines, true),
+            };
+        }
+    }
+
+    CacheResolution {
+        resolved: selected.to_path_buf(),
+        discovered_subfolder: false,
+        has_shaders: self_shaders,
+        has_pipelines: self_pipelines,
+        summary: "New / empty cache folder".into(),
+    }
+}
+
+fn cache_summary(has_shaders: bool, has_pipelines: bool, discovered: bool) -> String {
+    let prefix = if discovered {
+        "VODKA cache found in subfolder"
+    } else {
+        "VODKA cache detected"
+    };
+    match (has_shaders, has_pipelines) {
+        (true, true) => format!("{prefix} (shaders & pipeline blobs ready)"),
+        (true, false) => format!("{prefix} (translated shaders ready)"),
+        (false, true) => format!("{prefix} (pipeline blobs ready)"),
+        (false, false) => "Ready".into(),
+    }
+}
+
+/// Resolves the effective `LARP_CACHE_DIR`, reusing an existing VODKA cache
+/// subfolder if `selected` is a parent directory containing one.
+pub fn resolve_shader_cache_dir(selected: &Path) -> PathBuf {
+    inspect_shader_cache_dir(selected).resolved
+}
+
 pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
     let is_legacy_name = paths
         .larp_exe
@@ -569,6 +768,34 @@ mod tests {
         config.launch.rt_bypass_gi_intensity = 0.06;
         config.launch.rt_bypass_hdr_clamp = 0.01;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn resolves_vodka_shader_cache_in_subfolders_and_normalizes_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let vodka_root = dir.path().join("vodka-win64");
+        let cache = vodka_root.join("cache");
+        fs::create_dir_all(cache.join("shaders")).unwrap();
+        fs::create_dir_all(cache.join("pipelines").join("blobs-win-10de")).unwrap();
+        fs::write(cache.join("shaders").join("abc.dxil"), b"dxil").unwrap();
+        fs::write(cache.join("pipelines").join("created-pipelines.bin"), b"pso").unwrap();
+
+        // Picking parent VODKA directory discovers `vodka-win64/cache`.
+        let res = inspect_shader_cache_dir(&vodka_root);
+        assert_eq!(res.resolved, cache);
+        assert!(res.discovered_subfolder);
+        assert!(res.has_shaders && res.has_pipelines);
+
+        // Picking nested `cache/shaders` normalizes back up to `cache`.
+        let child_res = inspect_shader_cache_dir(&cache.join("shaders"));
+        assert_eq!(child_res.resolved, cache);
+        assert!(child_res.discovered_subfolder);
+
+        // Picking a brand-new empty folder preserves it unchanged.
+        let fresh = dir.path().join("brand-new-cache");
+        let fresh_res = inspect_shader_cache_dir(&fresh);
+        assert_eq!(fresh_res.resolved, fresh);
+        assert!(!fresh_res.discovered_subfolder);
     }
 
     #[test]

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.15-allan.7 — Real RTAS Ray-Dispatch Skip for RT Bypass (Hemispheric & Radiance Cascades 2.5D) + Smart VODKA Shader Cache Selector
+
+- **Real RT Core Offload for `RT Bypass` (`Hemispheric` & `Radiance Cascades 2.5D`) and `Temporal RT Trace Rate`:**
+  - Updated `draw.rs` and `rt_throttle.rs` to detect all RTAS-bound screen-space ray-tracing compute dispatches (`stage.walks_listed || stage.heap_structures || stage.plan.structures`, including replaced/bindless DXIL RT shaders whose static `stores_images` flag is false).
+  - Both **`Hemispheric`** and **`Radiance Cascades 2.5D`** now actually skip heavy screen-space RTAS ray-tracing dispatches every frame after warmup (with Enhanced Barrier reconciliation) instead of running hardware RT on top of the fallback — unlocking genuine native FPS gains while keeping custom non-RTAS hemispheric shaders running normally.
+  - Wired live `F10`/`F11` switching for `Hemispheric` alongside `Radiance Cascades 2.5D`, with live skipped-dispatch counts shown in the `Allan` tab.
+- **Smart VODKA Shader Cache Folder Selector (Play + Settings → Game & Paths):**
+  - Added `config::inspect_shader_cache_dir()` / `resolve_shader_cache_dir()` and the `resolve_cache_dir` Tauri command: picking an original VODKA folder (or any parent folder up to 3 levels above `cache/`) automatically discovers and reuses its compiled `shaders/` & `pipelines/` (`blobs*`) subfolder; picking a child `shaders/` or `pipelines/` folder automatically normalizes back to the parent cache root.
+  - Added a 1-click **Shader cache folder** picker directly on the **Play** Quick Settings card (synced with **Settings → Game & Paths**).
+
 ## 0.4.15-allan.6 — Automatic Safety Lock for 3×/4× Frame Generation + DLSS INT8 (`subframe 2` Crash Fix)
 
 - **Prevented instant `0x887A0001` / `subframe 2` startup crash when combining `3×`/`4×` Frame Generation with `DLSS INT8` (`dlssg_sm86.dll`):**

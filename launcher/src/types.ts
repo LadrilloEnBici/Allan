@@ -16,6 +16,14 @@ export interface Paths {
   shaderReplace: string
 }
 
+export interface CacheResolution {
+  resolved: string
+  discoveredSubfolder: boolean
+  hasShaders: boolean
+  hasPipelines: boolean
+  summary: string
+}
+
 export interface LaunchOptions {
   console: string
   resolution: string

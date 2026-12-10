@@ -35,6 +35,7 @@ import type {
   Bindings,
   BindingsPayload,
   Bootstrap,
+  CacheResolution,
   Config,
   Definition,
   Hardware,
@@ -1115,6 +1116,14 @@ function renderQuickGraphicsInner(): string {
         'FPS cap',
         'Highest frame rate the game runs at.',
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+      )}
+      ${row(
+        'Shader cache folder',
+        'Pick a cache folder or an original VODKA folder to auto-reuse its shaders & pipeline blobs.',
+        `<div class="path-inline">
+          <span class="path-inline-val" title="${esc(config.paths.cacheDir)}">${esc(config.paths.cacheDir ? baseName(config.paths.cacheDir) : 'Default')}</span>
+          <button type="button" class="btn sm" data-pick="cacheDir">${icons.folder}<span>Browse</span></button>
+        </div>`,
       )}
     </div>
     ${renderMfgBannerOnPlay()}`
@@ -2651,12 +2660,24 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
   if (value === previous) return
   const input = el<HTMLInputElement>('path-' + key)
   try {
-    await invoke<void>('check_path', { key, path: value })
+    let finalValue = value
+    let cacheNote: string | undefined
+    if (key === 'cacheDir') {
+      const res = await invoke<CacheResolution>('resolve_cache_dir', { path: value })
+      finalValue = res.resolved
+      if (res.discoveredSubfolder) {
+        cacheNote = `${res.summary}: ${res.resolved}`
+      } else if (res.hasShaders || res.hasPipelines) {
+        cacheNote = `${res.summary} (${res.resolved})`
+      }
+    } else {
+      await invoke<void>('check_path', { key, path: value })
+    }
     if (key === 'dataDir') await flushSettingWrites()
-    if (key === 'mfgUnlocker') config.launch.mfgUnlocker = value
-    else config.paths[key] = value
-    if (input) input.value = input.title = value
-    setNotice()
+    if (key === 'mfgUnlocker') config.launch.mfgUnlocker = finalValue
+    else config.paths[key] = finalValue
+    if (input) input.value = input.title = finalValue
+    setNotice(cacheNote)
     await saveConfig(key === 'mfgUnlocker' ? 'Custom MFG DLL' : pathFields.find(f => f.key === key)?.label)
 
     if (key === 'dataDir') {
@@ -2675,6 +2696,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       void refreshRuntimes(tab === 'Runtimes')
     }
     if (tab === 'Settings') drawSettingsTabContent()
+    if (tab === 'Play') updateQuickGraphics()
     await refreshReady()
   } catch (error) {
     if (input && (key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]) === previous) {
