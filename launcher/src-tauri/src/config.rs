@@ -35,6 +35,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
+    pub loading_screens: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -176,6 +177,8 @@ impl Config {
             .filter(|dir| !dir.as_os_str().is_empty())
             .flat_map(|dir| {
                 [
+                    dir.join("allan.exe"),
+                    dir.join("bin").join("allan.exe"),
                     dir.join("vodka.exe"),
                     dir.join("bin").join("vodka.exe"),
                     dir.join("larp.exe"),
@@ -200,6 +203,14 @@ impl Config {
                 base.join("data")
             }
         });
+        let loading_screens = from_env("LARP_LOADING_SCREENS").unwrap_or_else(|| {
+            [beside, cwd.as_deref()]
+                .into_iter()
+                .flatten()
+                .flat_map(|dir| [dir.join("loading"), dir.join("loading-screens")])
+                .find(|dir| dir.is_dir())
+                .unwrap_or_default()
+        });
         Self {
             paths: Paths {
                 game_dir,
@@ -208,6 +219,7 @@ impl Config {
                 bindings,
                 cache_dir: from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache")),
                 shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+                loading_screens,
             },
             ..Self::default()
         }
@@ -406,8 +418,10 @@ pub fn is_launcher_exe(path: &Path) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| {
-            n.eq_ignore_ascii_case("vodka-launcher.exe")
-                || n.eq_ignore_ascii_case("larp-launcher.exe")
+            let low = n.to_ascii_lowercase();
+            low == "vodka-launcher.exe"
+                || low == "larp-launcher.exe"
+                || (low.starts_with("allan launcher") && low.ends_with(".exe"))
         });
     if by_name {
         return true;
@@ -432,11 +446,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the VODKA executable (vodka.exe)"
+                "Select the Allan core executable (allan.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),
-                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
+                "That is the launcher itself. Select allan.exe instead."
             );
         }
         "dataDir" => {
@@ -449,6 +463,12 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
             ensure!(
                 path.as_os_str().is_empty() || absolute(path)?.is_dir(),
                 "Select a shader replacement folder"
+            );
+        }
+        "loadingScreens" => {
+            ensure!(
+                path.as_os_str().is_empty() || absolute(path)?.is_dir(),
+                "Select a loading screens folder"
             );
         }
         "bindings" | "mfgUnlocker" => {
@@ -671,23 +691,27 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe") || n.eq_ignore_ascii_case("vodka.exe"));
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
-        if sibling.is_file() {
-            paths.larp_exe = sibling;
-            return true;
+        for candidate in ["allan.exe", "vodka.exe"] {
+            let sibling = parent.join(candidate);
+            if sibling.is_file() && sibling != paths.larp_exe {
+                paths.larp_exe = sibling;
+                return true;
+            }
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for candidate in ["allan.exe", "vodka.exe"] {
+            let beside_core = dir.join(candidate);
+            if beside_core.is_file() {
+                paths.larp_exe = beside_core;
+                return true;
+            }
         }
     }
     false

@@ -250,6 +250,7 @@ pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format:
                 .collect();
             tracing::info!(pass = %key, ?size, slots = ?slot_desc, "Ray Reconstruction: G-buffer pass matched");
         }
+        crate::loading_screens::mark_world_entered();
         LATEST.lock().unwrap_or_else(|e| e.into_inner()).record(Bound {
             frame,
             slots: resolved.iter().map(|s| s.resource).collect(),

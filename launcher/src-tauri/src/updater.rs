@@ -245,6 +245,24 @@ pub fn cleanup_old_launcher() {
     if staged.is_file() {
         let _ = fs::remove_file(&staged);
     }
+    if let Some(dir) = exe.parent()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p != exe
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| {
+                        let low = n.to_ascii_lowercase();
+                        low.ends_with(".exe.old") || low.ends_with(".exe.new")
+                    })
+            {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
 }
 
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -446,8 +464,20 @@ fn download_verified_zip(
     Ok(temp)
 }
 
+fn is_launcher_archive_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low == "vodka-launcher.exe"
+        || low == "larp-launcher.exe"
+        || (low.starts_with("allan launcher") && low.ends_with(".exe"))
+}
+
+fn is_core_archive_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low == "allan.exe" || low == "vodka.exe" || low == "larp.exe"
+}
+
 /// Relative path allowed to be extracted from an Allan release archive.
-/// Never touches `data/`, `cache/`, runtime DLL folders, `launcher-config.json`, `rt_bypass_hashes.json`, or game files.
+/// Never touches `data/`, `cache/`, `loading/`, runtime DLL folders, `launcher-config.json`, `rt_bypass_hashes.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let mut trimmed = normalized.trim_start_matches("./");
@@ -472,11 +502,13 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let first = iter.next()?.as_os_str().to_str()?;
     let second = iter.next();
     match (first, second) {
-        (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
-            | "MANU.md" | "CHANGELOG.md",
-            None,
-        ) => Some(clean),
+        (name, None)
+            if is_core_archive_name(name)
+                || is_launcher_archive_name(name)
+                || matches!(name, "LICENSE" | "README.md" | "MANU.md" | "CHANGELOG.md") =>
+        {
+            Some(clean)
+        }
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
         _ => None,
     }
@@ -550,13 +582,13 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
 }
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
-/// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
-/// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
-fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u8>>, bool)> {
+/// Returns any new launcher executable `(filename, bytes)` separately so the caller
+/// can perform self-replacement only after every non-launcher file (including `allan.exe`) succeeds.
+fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<(String, Vec<u8>)>, bool)> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    let mut launcher_bytes: Option<Vec<u8>> = None;
-    let mut installed_vodka_exe = false;
+    let mut launcher_payload: Option<(String, Vec<u8>)> = None;
+    let mut installed_core_exe = false;
 
     for i in 0..archive.len() {
         let mut member = archive.by_index(i).context("Reading ZIP entry")?;
@@ -582,31 +614,41 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka-launcher.exe") {
-            launcher_bytes = Some(bytes);
+        let top_name = rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if rel.parent().is_none_or(|p| p.as_os_str().is_empty()) && is_launcher_archive_name(top_name) {
+            launcher_payload = Some((top_name.to_owned(), bytes));
         } else {
-            if rel == Path::new("vodka.exe") {
-                installed_vodka_exe = true;
+            if rel.parent().is_none_or(|p| p.as_os_str().is_empty()) && is_core_archive_name(top_name) {
+                installed_core_exe = true;
             }
             entries.push((rel, bytes));
         }
     }
 
     ensure!(
-        !entries.is_empty() || launcher_bytes.is_some(),
-        "Downloaded release archive contained no VODKA files"
+        !entries.is_empty() || launcher_payload.is_some(),
+        "Downloaded release archive contained no Allan files"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace core executable first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    entries.sort_by_key(|(rel, _)| if rel == Path::new("vodka.exe") { 0 } else { 1 });
+    entries.sort_by_key(|(rel, _)| {
+        let is_core = rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_core_archive_name);
+        if is_core { 0 } else { 1 }
+    });
 
     for (rel, bytes) in entries {
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
     }
 
-    Ok((launcher_bytes, installed_vodka_exe))
+    Ok((launcher_payload, installed_core_exe))
 }
 
 /// Download, SHA-256 verify, extract, self-replace, and relaunch Allan from the latest GitHub Release.
@@ -641,29 +683,37 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
         None,
     );
     let archive_file = temp.reopen().context("Reopening downloaded update archive")?;
-    let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
+    let (launcher_payload, installed_core_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
 
-    // Migrate saved launcher-config.json from legacy larp.exe -> vodka.exe if applicable.
-    if installed_vodka_exe {
+    // Migrate saved launcher-config.json from legacy larp.exe / vodka.exe -> allan.exe if applicable.
+    if installed_core_exe {
         if let Ok(mut cfg) = Config::load(base) {
             if crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
                 let _ = cfg.save(base);
             }
         }
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
-        let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
-            let _ = fs::remove_file(&legacy);
+        if install_dir.join("allan.exe").is_file() {
+            for legacy_name in ["larp.exe", "vodka.exe"] {
+                let legacy = install_dir.join(legacy_name);
+                if legacy.is_file() {
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
         }
     }
 
     let mut relaunch_target = current_exe.clone();
-    if let Some(new_launcher) = launcher_bytes {
-        self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
-        if canonical_launcher != current_exe {
-            let _ = write_atomic_file(&canonical_launcher, &new_launcher);
+    if let Some((launcher_name, new_launcher)) = launcher_payload {
+        let canonical_launcher = install_dir.join(&launcher_name);
+        if canonical_launcher == current_exe {
+            self_replace_executable(&current_exe, &new_launcher)?;
+        } else {
+            write_atomic_file(&canonical_launcher, &new_launcher)?;
+            // Rename running older launcher to `.old` so next startup cleans it up.
+            let old = append_suffix(&current_exe, ".old");
+            let _ = fs::remove_file(&old);
+            let _ = fs::rename(&current_exe, &old);
             relaunch_target = canonical_launcher;
         }
     }
@@ -728,9 +778,9 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
-            zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file("allan.exe", opts).unwrap();
+            zw.write_all(b"NEW-ALLAN-CORE").unwrap();
+            zw.start_file("Allan Launcher v11.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
@@ -743,11 +793,14 @@ mod tests {
             zw.finish().unwrap();
         }
 
-        let (launcher, installed_vodka) =
+        let (launcher, installed_core) =
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert!(installed_vodka);
-        assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEW-VODKA-CORE");
+        assert!(installed_core);
+        assert_eq!(
+            launcher,
+            Some(("Allan Launcher v11.exe".to_owned(), b"NEW-LAUNCHER".to_vec()))
+        );
+        assert_eq!(fs::read(dir.path().join("allan.exe")).unwrap(), b"NEW-ALLAN-CORE");
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"

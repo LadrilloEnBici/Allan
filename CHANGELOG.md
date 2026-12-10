@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.15-allan.11 — Cleaner UX/UI, Custom Loading Screens Swapper & Allan Binary Naming
+
+- **Custom Loading Screens Slideshow (`loading/` Folder + `LARP_LOADING_SCREENS`):**
+  - Drop `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, or `.tif` images into a `loading/` folder next to `allan.exe` (or pick any folder in **Settings → Game & Paths → Custom Loading Screens Folder**) to loop custom cover-fitted artwork during startup loading across 16:9, 21:9, and 32:9 screens.
+  - Instantly releases memory and hands control back to the live game the millisecond the 3D world renders (zero gameplay overhead).
+- **Allan Binary Naming & Smart Versioned Self-Updater:**
+  - Renamed executables to **`allan.exe`** (core) and **`Allan Launcher v11.exe`** (versioned launcher, auto-migrating legacy `vodka.exe` / `larp.exe` configs and cleaning up old launcher binaries automatically on update).
+- **Elevated UX/UI Architecture (Preserving Vice City + Allan Palette, Circular Logo & 8-Bit Titles):**
+  - Replaced ungrouped walls of flat rows with 3-tier elevated cards (`.ui-card`, subtle top highlight, clear section subtitles, smooth row-hover tracking, refined 6px/10px corners, and high-contrast cyan focus rings).
+  - **Graphics Tab:** organized into 4 logical groups — **Display & Output**, **VRAM & Memory**, **Post-Processing & Camera**, and a collapsible **Experimental GPU & Ray Tracing** card (auto-opens whenever any experimental option is enabled).
+  - **Upscaling & FG Tab:** reordered into logical pipeline flow — **Super Resolution (DLSS / FSR)**, **Frame Generation & Latency**, and a collapsible **Alternative Frame-Gen Bridges** card.
+  - **Game & Paths / Advanced Tabs:** structured into cohesive cards with clean spacing and readable line lengths.
+- **Play Page Active Profile Summary Strip:**
+  - Added a 4-chip glanceable summary bar at the top of **Play** (**Profile**, **Output → Render** live DLSS scaling readout, **Upscaling & FG**, and **VRAM Guard**), each clickable to jump straight to its Settings tab, plus pill-styled System Facts footer chips.
+- **Global Settings Search (`Ctrl+K`), Tab Modified Counters & Inline Semantic Badges:**
+  - Promoted search into a persistent **Settings Toolbar** that filters live across **all** Settings tabs (Graphics, Upscaling, Game & Paths, Advanced, and 65 Untested Engine keys) without losing caret focus.
+  - Added compact modified-count pills on Settings tabs and inline **`EXPERIMENTAL`**, **`LOCKED`**, and **`N MODIFIED`** badges for instant scannability.
+
 ## 0.4.15-allan.10 — Updated Default 8 GB Series S Profile (Balanced VRAM Guard + Clean Water/HDR, Ray Reconstruction Off)
 
 - **Updated Default Allan Config (`config.rs` + `settings.rs`):**

@@ -98,6 +98,7 @@ pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
+pub mod loading_screens;
 pub mod overlay;
 pub mod pipeline;
 mod primitive;

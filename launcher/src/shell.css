@@ -48,22 +48,24 @@
   --font-display: Barlow, "Segoe UI", Tahoma, sans-serif;
   --font-pixel: "Press Start 2P", Consolas, monospace;
   --font-mono: Consolas, "Cascadia Mono", monospace;
-  --r: 4px;
-  --r-in: 3px;
-  --radius-xs: 2px;
+  --r: 6px;
+  --r-in: 4px;
+  --radius-xs: 3px;
   --radius-sm: var(--r);
-  --radius-md: 5px;
+  --radius-md: 10px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --rail-width: 212px;
-  --titlebar-height: 34px;
-  --footer-height: 72px;
+  --rail-width: 218px;
+  --titlebar-height: 36px;
+  --footer-height: 74px;
 
-  /* derived high-contrast surfaces: frame (deepest) / page / raised controls */
+  /* derived high-contrast surfaces: frame (deepest) / page / cards / raised controls */
   --frame: var(--bg);
   --page: var(--bg-elevated);
+  --card-bg: #19112f;
+  --card-border: #36245c;
   --raise: var(--surface);
   --raise-hi: var(--surface-hover);
-  --well: #090510;
+  --well: #0a0613;
   --line: var(--border);
   --accent-hi: #f55c54;
   --accent-soft: color-mix(in srgb, var(--accent) 18%, var(--page));
@@ -99,7 +101,7 @@ input:focus-visible,
 select:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--allan-tie);
   outline-offset: 2px;
 }
 
@@ -1407,4 +1409,329 @@ select:disabled {
 .runtime-tag.setup-tag-ok {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+
+/* ===========================================================================
+ * Elevated UX/UI System: Cards, Profile Summary, Badges, Global Search
+ * (100% Vice City + Allan palette & Press Start 2P section headers)
+ * ======================================================================== */
+
+.cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 6px 0 18px;
+}
+
+.ui-card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 6px 20px rgba(5, 2, 12, 0.35);
+  overflow: hidden;
+}
+
+.ui-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 20px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--raise) 58%, var(--card-bg)) 0%,
+    var(--card-bg) 100%
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--card-border) 85%, transparent);
+}
+
+.ui-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ui-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ui-card-title {
+  margin: 0;
+  font-family: var(--font-pixel);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vice-pink);
+  text-shadow: 1px 1px 0 #090510;
+}
+
+.ui-card-sub {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-subtle);
+  line-height: 1.4;
+}
+
+.ui-card-collapsible > summary.ui-card-head {
+  list-style: none;
+  cursor: pointer;
+  border-bottom-color: transparent;
+  transition: background 0.16s var(--ease);
+}
+
+.ui-card-collapsible > summary.ui-card-head::-webkit-details-marker {
+  display: none;
+}
+
+.ui-card-collapsible > summary.ui-card-head:hover {
+  background: color-mix(in srgb, var(--allan-tie) 7%, var(--raise));
+}
+
+.ui-card-collapsible[open] > summary.ui-card-head {
+  border-bottom-color: color-mix(in srgb, var(--card-border) 85%, transparent);
+}
+
+.ui-card-collapsible > summary .chevron {
+  flex: none;
+  color: var(--allan-tie);
+  transition: transform 0.2s var(--ease);
+}
+
+.ui-card-collapsible[open] > summary .chevron {
+  transform: rotate(180deg);
+}
+
+/* Rows inside cards: comfortable breathing room + subtle eye-tracking hover */
+.ui-card .flat-rows {
+  padding: 0;
+}
+
+.ui-card .setting-row {
+  padding: 12px 20px;
+  min-height: 62px;
+  border-bottom: 1px solid color-mix(in srgb, var(--card-border) 62%, transparent);
+  transition: background 0.14s var(--ease);
+}
+
+.ui-card .setting-row:last-child {
+  border-bottom: 0;
+}
+
+.ui-card .setting-row:hover {
+  background: rgba(78, 197, 241, 0.045);
+}
+
+.ui-card .setting-row.is-dimmed {
+  opacity: 0.68;
+}
+
+.ui-card .setting-row.is-dimmed:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ui-card .setting-desc {
+  max-width: 62ch;
+  line-height: 1.45;
+}
+
+.ui-card .adv-group-title {
+  padding: 14px 20px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--card-border) 62%, transparent);
+}
+
+.ui-card .adv-section {
+  padding: 0 20px 14px;
+}
+
+.ui-card .quick-item {
+  padding: 11px 20px;
+  min-height: 58px;
+  border-bottom: 1px solid color-mix(in srgb, var(--card-border) 62%, transparent);
+  transition: background 0.14s var(--ease);
+}
+
+.ui-card .quick-item:last-child {
+  border-bottom: 0;
+}
+
+.ui-card .quick-item:hover {
+  background: rgba(78, 197, 241, 0.045);
+}
+
+.ui-card .quick-pair .select-wrap {
+  width: 224px;
+}
+
+.ui-card .mfg-inline-bar {
+  margin: 12px 20px 16px;
+}
+
+/* Play Active Profile Summary Strip */
+.profile-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.profile-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.profile-chip:hover {
+  border-color: var(--allan-tie);
+  background: color-mix(in srgb, var(--allan-tie) 8%, var(--card-bg));
+  transform: translateY(-1px);
+}
+
+.profile-chip-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+.profile-chip-v {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.profile-chip:first-child {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* Inline Semantic Badges */
+.setting-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.setting-badge.is-exp {
+  background: color-mix(in srgb, var(--vice-sun) 16%, transparent);
+  color: var(--vice-sun);
+  border: 1px solid color-mix(in srgb, var(--vice-sun) 42%, transparent);
+}
+
+.setting-badge.is-locked {
+  background: color-mix(in srgb, var(--allan-tie) 14%, transparent);
+  color: var(--allan-tie);
+  border: 1px solid color-mix(in srgb, var(--allan-tie) 38%, transparent);
+}
+
+.setting-badge.is-mod {
+  background: color-mix(in srgb, var(--vice-pink) 16%, transparent);
+  color: #ff7cc2;
+  border: 1px solid color-mix(in srgb, var(--vice-pink) 42%, transparent);
+}
+
+/* Settings Tab Modified Counter Pill */
+.underline-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-mod-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vice-pink) 24%, var(--raise));
+  color: #ffd6ec;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Global Settings Search Toolbar */
+.settings-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 10px;
+}
+
+.settings-toolbar .search-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-summary {
+  margin: 2px 0 10px;
+  padding: 8px 14px;
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--allan-tie) 10%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--allan-tie) 30%, transparent);
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.search-summary strong {
+  color: var(--allan-tie);
+}
+
+/* System Facts footer chips */
+.facts-bar {
+  gap: 10px;
+  padding: 10px 0 2px;
+}
+
+.fact-item {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--fg-muted);
+  transition: border-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.fact-item.clickable:hover {
+  border-color: var(--allan-tie);
+  background: color-mix(in srgb, var(--allan-tie) 8%, var(--card-bg));
+  color: var(--fg);
+}
+
+/* Responsive profile strip */
+@media (max-width: 920px) {
+  .profile-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

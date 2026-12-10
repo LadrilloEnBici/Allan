@@ -1477,6 +1477,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     if ctx.is_null() {
         return FFX_PARAMETER;
     }
+    crate::loading_screens::mark_world_entered();
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx.cast::<Context>() };
     let title_list = read::<usize>(desc, 0x10) as This;

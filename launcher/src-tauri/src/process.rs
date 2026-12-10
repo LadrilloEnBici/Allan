@@ -265,6 +265,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     config::validate_path("gameDir", &paths.game_dir)?;
     config::validate_path("cacheDir", &paths.cache_dir)?;
     config::validate_path("shaderReplace", &paths.shader_replace)?;
+    config::validate_path("loadingScreens", &paths.loading_screens)?;
 
     let resolved_cache = config::resolve_shader_cache_dir(&paths.cache_dir);
     fs::create_dir_all(&resolved_cache).context("Creating the shader cache directory")?;
@@ -292,6 +293,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         );
     };
     child.env("LARP_SHADER_REPLACE", &dir);
+    let loading_dir = if !paths.loading_screens.as_os_str().is_empty() && paths.loading_screens.is_dir() {
+        Some(paths.loading_screens.clone())
+    } else {
+        ["loading", "loading-screens"]
+            .into_iter()
+            .map(|name| root.join(name))
+            .find(|p| p.is_dir())
+    };
+    if let Some(dir) = loading_dir {
+        child.env("LARP_LOADING_SCREENS", dir);
+    }
     if kind == Kind::Shaders {
         return Ok(child);
     }

@@ -10,10 +10,12 @@ import {
   advancedGroups,
   advancedOverrideFields,
   autoCenterOptions,
+  dualsenseFields,
+  experimentalSettingKeys,
   friendlyDescriptions,
   gameTabLaunchFields,
-  dualsenseFields,
   gameTabPathKeys,
+  graphicsSections,
   graphicsTabFields,
   icons,
   isBinarySwitchDef,
@@ -26,9 +28,11 @@ import {
   segmentedTitleControls,
   settingsTabs,
   sprintModeOptions,
+  upscalingSections,
   upscalingTabFields,
   type LaunchFieldMeta,
   type SegmentedOption,
+  type SettingSectionGroup,
 } from './controls'
 import type {
   AutoCenterMode,
@@ -141,6 +145,7 @@ let pathStates: Record<keyof Paths, PathCheckState> = {
   cacheDir: { state: 'missing', detail: 'Checking…' },
   bindings: { state: 'optional', detail: 'Optional' },
   shaderReplace: { state: 'optional', detail: 'Auto' },
+  loadingScreens: { state: 'optional', detail: 'Auto' },
 }
 type NoticeAction = { label: string; action: string; primary?: boolean }
 let notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
@@ -1245,7 +1250,74 @@ function renderQuickGraphicsInner(): string {
     ${renderMfgBannerOnPlay()}`
 }
 
+function renderPlaySummaryStrip(): string {
+  const consoleLabel =
+    config.launch.console === 'series-s-bandaid'
+      ? 'Bandaid CPU (S)'
+      : config.launch.console === 'series-x'
+        ? 'Series X'
+        : 'Series S'
+
+  const res = config.launch.resolution
+  const up = settingValue('upscaler')
+  const mode = settingValue('upscaler_mode')
+  const resShort = (() => {
+    const m = /^(\d+)[xX](\d+)$/.exec(res.trim())
+    if (!m) return config.launch.ultrawide ? 'Native Ultrawide' : 'Auto (Desktop)'
+    const ow = Number(m[1])
+    const oh = Number(m[2])
+    if (up === 'off') return `${ow}×${oh} Native`
+    const scales: Record<string, number> = {
+      native: 1.0,
+      'ultra quality': 0.77,
+      quality: 0.6667,
+      balanced: 0.58,
+      performance: 0.5,
+      'ultra performance': 0.3333,
+    }
+    const sc = scales[mode] ?? 0.6667
+    const snap = (out: number) => Math.max(1, Math.min(Math.floor(out / 16), Math.floor((out * sc) / 16 + 0.5))) * 16
+    return `${ow}×${oh} → ${snap(ow)}×${snap(oh)}`
+  })()
+
+  const fg = settingValue('frame_generation')
+  const upShort = (() => {
+    if (config.launch.anrFrameGeneration !== 'off') return `ANR ${config.launch.anrFrameGeneration.toUpperCase()} FG`
+    if (config.launch.xessFrameGeneration !== 'off') return `XeSS ${config.launch.xessFrameGeneration.toUpperCase()} FG`
+    const upPart = up === 'off' ? 'No Upscaler' : `${up === 'fsr' ? 'FSR' : 'DLSS'} ${formatChoiceLabel(mode === 'default' ? 'quality' : mode)}`
+    const fgPart = fg !== 'default' && fg !== 'off' ? ` · ${fg.toUpperCase()} FG` : ''
+    return upPart + fgPart
+  })()
+
+  const vramLabel =
+    config.launch.vramGuard === 'off'
+      ? 'Off'
+      : `${formatChoiceLabel(config.launch.vramGuard)}${config.launch.offloadColdL0 ? ' + L0' : ''}`
+
+  return `
+    <div class="profile-strip" aria-label="Active configuration summary">
+      <button type="button" class="profile-chip" data-jump-settings="graphics" title="Edit console profile">
+        <span class="profile-chip-k">Profile</span>
+        <span class="profile-chip-v">${esc(consoleLabel)}</span>
+      </button>
+      <button type="button" class="profile-chip" data-jump-settings="graphics" title="Edit display resolution">
+        <span class="profile-chip-k">Output → Render</span>
+        <span class="profile-chip-v">${esc(resShort)}</span>
+      </button>
+      <button type="button" class="profile-chip" data-jump-settings="upscaling" title="Edit upscaling and frame generation">
+        <span class="profile-chip-k">Upscaling &amp; FG</span>
+        <span class="profile-chip-v">${esc(upShort)}</span>
+      </button>
+      <button type="button" class="profile-chip" data-jump-settings="graphics" title="Edit VRAM guard and memory offload">
+        <span class="profile-chip-k">VRAM Guard</span>
+        <span class="profile-chip-v">${esc(vramLabel)}</span>
+      </button>
+    </div>`
+}
+
 function updateQuickGraphics(): void {
+  const strip = el('play-profile-strip')
+  if (strip) strip.innerHTML = renderPlaySummaryStrip()
   const host = el('quick-graphics-body')
   if (host) host.innerHTML = renderQuickGraphicsInner()
   updateChrome()
@@ -1333,9 +1405,14 @@ function renderPlay(): string {
           </dl>
         </div>
 
-      <section class="quick-card" aria-label="Quick graphics settings">
-        <div class="section-head">
-          <h2 class="section-title">Quick settings</h2>
+      <div id="play-profile-strip">${renderPlaySummaryStrip()}</div>
+
+      <section class="ui-card quick-card" aria-label="Quick graphics settings">
+        <div class="ui-card-head">
+          <div class="ui-card-copy">
+            <h2 class="ui-card-title">Quick Settings</h2>
+            <p class="ui-card-sub">Most-used launch controls · changes auto-save immediately.</p>
+          </div>
           <button type="button" class="link-btn" data-jump-settings="graphics">
             <span>All settings</span>${icons.arrowRight}
           </button>
@@ -1350,6 +1427,17 @@ function renderPlay(): string {
 /* ============================================================================
  * SETTINGS VIEW (Downhill Revived Style: Clean Tabs, Flat Rows, Auto-Save)
  * ============================================================================ */
+
+function renderSettingBadges(key: string, disabled: boolean): string {
+  const out: string[] = []
+  if (disabled) {
+    out.push('<span class="setting-badge is-locked">Locked</span>')
+  }
+  if (experimentalSettingKeys.has(key)) {
+    out.push('<span class="setting-badge is-exp">Experimental</span>')
+  }
+  return out.join('')
+}
 
 function renderTitleSettingRow(def: Definition): string {
   const isRes = def.launchOnly && def.key === 'resolution'
@@ -1416,6 +1504,7 @@ function renderTitleSettingRow(def: Definition): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(def.label)}</label>
+          ${renderSettingBadges(def.key, dim.disabled)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
         <p class="setting-desc">${esc(desc)}</p>
@@ -1547,6 +1636,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(field.label)}</label>
+          ${renderSettingBadges(field.key, dim.disabled)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
         <p class="setting-desc">${esc(desc)}</p>
@@ -2150,29 +2240,243 @@ function renderKeybindsTab(): string {
     ${groupsHtml}`
 }
 
+function isSectionAnyActive(keys: string[]): boolean {
+  return keys.some(key => {
+    if (key in config.launch) {
+      const k = key as keyof LaunchOptions
+      const v = config.launch[k]
+      if (typeof v === 'boolean') return v
+      if (typeof v === 'string') return v !== 'off' && v !== 'default'
+      return false
+    }
+    const tv = settingValue(key)
+    return tv !== 'default' && tv !== 'off'
+  })
+}
+
+function countModifiedInKeys(keys: string[]): number {
+  let n = 0
+  for (const key of keys) {
+    if (key === 'resolution' || key in config.launch) {
+      if (isLaunchModified(key as keyof LaunchOptions)) n++
+    } else if (definitions.has(key)) {
+      if (isTitleModified(key)) n++
+    }
+  }
+  return n
+}
+
+function countTabModifications(tabId: SettingsTab): number {
+  if (tabId === 'graphics') return countModifiedInKeys([...graphicsTabFields, ...postfxFields])
+  if (tabId === 'upscaling') return countModifiedInKeys(upscalingTabFields)
+  if (tabId === 'game') return countModifiedInKeys(gameTabLaunchFields)
+  if (tabId === 'advanced') {
+    const advKeys = [...advancedEngineFields, ...advancedOverrideFields, ...[...definitions.values()].filter(d => d.advanced).map(d => d.key)]
+    return countModifiedInKeys(advKeys)
+  }
+  return 0
+}
+
+function renderSettingSectionCard(section: SettingSectionGroup, rowsHtml: string, forceOpen = false): string {
+  if (!rowsHtml.trim()) return ''
+  const modCount = countModifiedInKeys(section.keys)
+  const badges = [
+    section.experimental ? '<span class="setting-badge is-exp">Experimental</span>' : '',
+    modCount > 0 ? `<span class="setting-badge is-mod">${modCount} modified</span>` : '',
+  ]
+    .filter(Boolean)
+    .join('')
+
+  if (section.collapsible) {
+    const open = forceOpen || isSectionAnyActive(section.keys)
+    return `
+      <details class="ui-card ui-card-collapsible" id="section-${esc(section.id)}"${open ? ' open' : ''}>
+        <summary class="ui-card-head">
+          <div class="ui-card-copy">
+            <div class="ui-card-title-row">
+              <h3 class="ui-card-title">${esc(section.title)}</h3>
+              ${badges}
+            </div>
+            <p class="ui-card-sub">${esc(section.subtitle)}</p>
+          </div>
+          <span class="chevron">${icons.chevron}</span>
+        </summary>
+        <div class="flat-rows">${rowsHtml}</div>
+      </details>`
+  }
+
+  return `
+    <section class="ui-card" id="section-${esc(section.id)}">
+      <div class="ui-card-head">
+        <div class="ui-card-copy">
+          <div class="ui-card-title-row">
+            <h3 class="ui-card-title">${esc(section.title)}</h3>
+            ${badges}
+          </div>
+          <p class="ui-card-sub">${esc(section.subtitle)}</p>
+        </div>
+      </div>
+      <div class="flat-rows">${rowsHtml}</div>
+    </section>`
+}
+
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
 
-  // Update underline tabs active state
+  // Update underline tabs active state & modified counts
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]')) {
-    const active = btn.dataset.settingsTab === settingsTab
+    const id = btn.dataset.settingsTab as SettingsTab
+    const active = id === settingsTab
     btn.setAttribute('aria-selected', String(active))
+    const badge = btn.querySelector<HTMLElement>('.tab-mod-count')
+    if (badge) {
+      const count = countTabModifications(id)
+      badge.textContent = count > 0 ? String(count) : ''
+      badge.hidden = count === 0
+    }
   }
+
+  const clearBtn = el<HTMLButtonElement>('search-clear')
+  if (clearBtn) clearBtn.hidden = !search.trim()
 
   // Update Reset Tab button label/visibility
   const resetBtn = el<HTMLButtonElement>('reset-tab-btn')
   if (resetBtn) {
-    resetBtn.hidden = settingsTab === 'game'
+    resetBtn.hidden = settingsTab === 'game' || search.trim().length > 0
+  }
+
+  const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const matches = (...parts: string[]): boolean => {
+    if (!words.length) return true
+    const hay = parts.join(' ').toLowerCase()
+    return words.every(w => hay.includes(w))
+  }
+
+  const filterKeys = (keys: string[], groupLabel: string): { html: string; count: number } => {
+    let count = 0
+    const html = keys
+      .map(key => {
+        const def = definitions.get(key)
+        if (def && matches(groupLabel, key, def.label, friendlyDescriptions[key] ?? def.description, ...def.choices)) {
+          const rendered = renderTitleSettingRow(def)
+          if (rendered) count++
+          return rendered
+        }
+        const lf = launchFields.find(f => f.key === key)
+        if (lf && matches(groupLabel, key, lf.label, lf.description, ...(lf.choices?.map(c => c[1]) ?? []))) {
+          const rendered = renderLaunchFieldRow(lf)
+          if (rendered) count++
+          return rendered
+        }
+        return ''
+      })
+      .join('')
+    return { html, count }
+  }
+
+  // Global live search across ALL settings tabs when query is active
+  if (words.length > 0) {
+    let totalMatches = 0
+    const cards: string[] = []
+    const allGroups: { section: SettingSectionGroup; tag: string }[] = [
+      ...graphicsSections.map(section => ({ section, tag: `graphics ${section.title}` })),
+      ...upscalingSections.map(section => ({ section, tag: `upscaling dlss fsr frame gen ${section.title}` })),
+      {
+        section: {
+          id: 'search-game',
+          title: 'Game & Launch',
+          subtitle: 'Startup and core launcher preferences.',
+          keys: gameTabLaunchFields,
+        },
+        tag: 'game launch intro',
+      },
+      {
+        section: {
+          id: 'search-engine',
+          title: 'Engine & Performance Tuning',
+          subtitle: 'Advanced thread, memory, and engine parameters.',
+          keys: advancedEngineFields,
+        },
+        tag: 'advanced engine performance tuning',
+      },
+      {
+        section: {
+          id: 'search-overrides',
+          title: 'Overrides & Entitlements',
+          subtitle: 'Custom DLL overrides and DLC entitlements.',
+          keys: advancedOverrideFields,
+        },
+        tag: 'advanced overrides entitlements mfg unlocker',
+      },
+    ]
+
+    for (const { section, tag } of allGroups) {
+      const res = filterKeys(section.keys, tag)
+      if (res.count > 0) {
+        totalMatches += res.count
+        cards.push(renderSettingSectionCard({ ...section, collapsible: false }, res.html, true))
+      }
+    }
+
+    const matchedPaths = [...gameTabPathKeys, 'shaderReplace' as keyof Paths].filter(pk => {
+      const pf = pathFields.find(f => f.key === pk)
+      return pf && matches('paths folders directory', pk, pf.label, pf.help)
+    })
+    if (matchedPaths.length > 0) {
+      totalMatches += matchedPaths.length
+      cards.push(
+        renderSettingSectionCard(
+          { id: 'search-paths', title: 'Paths & Folders', subtitle: 'Game, cache, data, and shader paths.', keys: [] },
+          matchedPaths.map(renderPathSettingRow).join(''),
+        ),
+      )
+    }
+
+    const advancedDefs = [...definitions.values()].filter(def => def.advanced)
+    let untestedCount = 0
+    const untestedHtml = advancedGroups
+      .map(group => {
+        const defs = advancedDefs.filter(
+          def =>
+            advancedGroup(def) === group &&
+            matches('untested engine graphics', group, def.key, def.label, def.description, ...def.choices),
+        )
+        if (!defs.length) return ''
+        untestedCount += defs.length
+        return `<div class="adv-group-title">${esc(group)} · ${defs.length}</div>
+          <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
+      })
+      .join('')
+    if (untestedCount > 0) {
+      totalMatches += untestedCount
+      cards.push(`
+        <section class="ui-card">
+          <div class="ui-card-head">
+            <div class="ui-card-copy">
+              <div class="ui-card-title-row">
+                <h3 class="ui-card-title">Untested Title Graphics</h3>
+                <span class="setting-badge is-exp">${untestedCount} matches</span>
+              </div>
+              <p class="ui-card-sub">Raw engine settings matching your query.</p>
+            </div>
+          </div>
+          ${untestedHtml}
+        </section>`)
+    }
+
+    host.innerHTML =
+      totalMatches > 0
+        ? `<div class="search-summary">Showing <strong>${totalMatches}</strong> matching setting${totalMatches === 1 ? '' : 's'} across all tabs</div>
+           <div class="cards-stack">${cards.join('')}</div>`
+        : `<div class="empty-state">No settings match “${esc(search.trim())}”.</div>`
+    return
   }
 
   if (settingsTab === 'graphics') {
-    host.innerHTML = `
-      <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
-      <div class="adv-section">
-        <h3 class="adv-section-title">Post-Processing &amp; Screen Effects</h3>
-        <div class="flat-rows">${postfxFields.map(renderFieldByKey).join('')}</div>
-      </div>`
+    host.innerHTML = `<div class="cards-stack">${graphicsSections
+      .map(sec => renderSettingSectionCard(sec, sec.keys.map(renderFieldByKey).join('')))
+      .join('')}</div>`
     return
   }
 
@@ -2180,7 +2484,9 @@ function drawSettingsTabContent(): void {
     host.innerHTML = `
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
-      <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`
+      <div class="cards-stack">${upscalingSections
+        .map(sec => renderSettingSectionCard(sec, sec.keys.map(renderFieldByKey).join('')))
+        .join('')}</div>`
     return
   }
 
@@ -2194,68 +2500,55 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'game') {
     host.innerHTML = `
-      <div class="flat-rows">
-        ${gameTabLaunchFields.map(renderFieldByKey).join('')}
-      </div>
-      ${renderInterfaceSection()}
-      <div class="adv-section">
-        <h3 class="adv-section-title">Paths &amp; Driver Profile</h3>
-        <div class="flat-rows">
-          ${gameTabPathKeys.map(renderPathSettingRow).join('')}
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-label-row">
-                <span class="setting-label">NVIDIA Driver Shader Profile</span>
-              </div>
-              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (may ask for admin rights).</p>
-            </div>
-            <div class="setting-control-cell">
-              <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>
+      <div class="cards-stack">
+        <section class="ui-card">
+          <div class="ui-card-head">
+            <div class="ui-card-copy">
+              <h3 class="ui-card-title">Startup &amp; Interface</h3>
+              <p class="ui-card-sub">Skip startup logos and adjust launcher text scale.</p>
             </div>
           </div>
-        </div>
+          <div class="flat-rows">
+            ${gameTabLaunchFields.map(renderFieldByKey).join('')}
+          </div>
+          ${renderInterfaceSection()}
+        </section>
+        <section class="ui-card">
+          <div class="ui-card-head">
+            <div class="ui-card-copy">
+              <h3 class="ui-card-title">Paths &amp; Driver Profile</h3>
+              <p class="ui-card-sub">Game install, shader cache, bindings, and NVIDIA shader heap profile.</p>
+            </div>
+          </div>
+          <div class="flat-rows">
+            ${gameTabPathKeys.map(renderPathSettingRow).join('')}
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label-row">
+                  <span class="setting-label">NVIDIA Driver Shader Profile</span>
+                </div>
+                <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (sets 2 GB shader heap; may ask for admin rights).</p>
+              </div>
+              <div class="setting-control-cell">
+                <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>`
     updateChrome()
     return
   }
 
-  // Advanced tab: search bar + Engine Tuning + Overrides + Untested 65 engine fields
-  const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
-  const matches = (...parts: string[]): boolean => {
-    if (!words.length) return true
-    const hay = parts.join(' ').toLowerCase()
-    return words.every(w => hay.includes(w))
-  }
-
-  const filterKeys = (keys: string[], groupLabel: string): string =>
-    keys
-      .map(key => {
-        const def = definitions.get(key)
-        if (def && matches(groupLabel, key, def.label, def.description, ...def.choices)) {
-          return renderTitleSettingRow(def)
-        }
-        const lf = launchFields.find(f => f.key === key)
-        if (lf && matches(groupLabel, key, lf.label, lf.description, ...(lf.choices?.map(c => c[1]) ?? []))) {
-          return renderLaunchFieldRow(lf)
-        }
-        return ''
-      })
-      .join('')
-
-  const engineHtml = filterKeys(advancedEngineFields, 'engine performance tuning')
-  const overridesHtml =
-    filterKeys(advancedOverrideFields, 'overrides entitlements mfg unlocker') +
-    (matches('shader replacements folder override', 'shaderReplace') ? renderPathSettingRow('shaderReplace') : '')
+  // Advanced tab: Engine Tuning + Overrides + Untested 65 engine fields
+  const engineHtml = advancedEngineFields.map(renderFieldByKey).join('')
+  const overridesHtml = advancedOverrideFields.map(renderFieldByKey).join('') + renderPathSettingRow('shaderReplace')
 
   const advancedDefs = [...definitions.values()].filter(def => def.advanced)
   let untestedCount = 0
   const untestedGroupsHtml = advancedGroups
     .map(group => {
-      const defs = advancedDefs.filter(
-        def =>
-          advancedGroup(def) === group &&
-          matches('untested engine graphics', group, def.key, def.label, def.description, ...def.choices),
-      )
+      const defs = advancedDefs.filter(def => advancedGroup(def) === group)
       if (!defs.length) return ''
       untestedCount += defs.length
       return `<div class="adv-group-title">${esc(group)} · ${defs.length}</div>
@@ -2263,49 +2556,44 @@ function drawSettingsTabContent(): void {
     })
     .join('')
 
-  let sections = ''
-  if (engineHtml) {
-    sections += `
-      <div class="adv-section">
-        <h3 class="adv-section-title">Engine &amp; Performance Tuning</h3>
-        <div class="flat-rows">${engineHtml}</div>
-      </div>`
-  }
-  if (overridesHtml) {
-    sections += `
-      <div class="adv-section">
-        <h3 class="adv-section-title">Overrides &amp; Entitlements</h3>
-        <div class="flat-rows">${overridesHtml}</div>
-      </div>`
-  }
-  if (untestedGroupsHtml) {
-    const isOpen = words.length > 0 || untestedOpen
-    sections += `
-      <details class="card adv-disclosure" id="advanced-disclosure"${isOpen ? ' open' : ''}>
-        <summary>
-          <span class="card-head-left">
-            <span class="card-title">Untested Title Graphics</span>
-            <span class="card-subtitle">${untestedCount} raw engine settings · host effect untested</span>
-          </span>
-          <span class="chevron">${icons.chevron}</span>
-        </summary>
-        ${untestedGroupsHtml}
-      </details>`
-  }
-
   host.innerHTML = `
-    <div class="adv-search-row">
-      <div class="search-wrap">
-        <span class="search-icon">${icons.search}</span>
-        <input type="text" class="input" id="setting-search" value="${esc(search)}"
-          placeholder="Filter advanced &amp; engine settings…" autocomplete="off" spellcheck="false" aria-label="Filter advanced settings">
-        <button type="button" class="search-clear" id="search-clear" data-action="clear-search" aria-label="Clear search"${search ? '' : ' hidden'}>${icons.close}</button>
-      </div>
-      <button type="button" class="btn sm ghost" data-action="reload-settings" title="Reload settings.ini from disk">
-        ${icons.refresh}<span>Reload INI</span>
-      </button>
-    </div>
-    ${sections || `<div class="empty-state">No advanced settings match “${esc(search.trim())}”.</div>`}`
+    <div class="cards-stack">
+      ${renderSettingSectionCard(
+        {
+          id: 'adv-engine',
+          title: 'Engine & Performance Tuning',
+          subtitle: 'Subrender worker threads, streaming & VRAM budgets, and DirectStorage cache.',
+          keys: advancedEngineFields,
+        },
+        engineHtml,
+      )}
+      ${renderSettingSectionCard(
+        {
+          id: 'adv-overrides',
+          title: 'Overrides & Entitlements',
+          subtitle: 'Custom DLL paths, shader replacements folder, and DLC packs.',
+          keys: advancedOverrideFields,
+        },
+        overridesHtml,
+      )}
+      ${
+        untestedGroupsHtml
+          ? `<details class="ui-card ui-card-collapsible" id="advanced-disclosure"${untestedOpen ? ' open' : ''}>
+              <summary class="ui-card-head">
+                <div class="ui-card-copy">
+                  <div class="ui-card-title-row">
+                    <h3 class="ui-card-title">Untested Title Graphics</h3>
+                    <span class="setting-badge is-exp">${untestedCount} raw engine keys</span>
+                  </div>
+                  <p class="ui-card-sub">Direct engine toggles exposed from settings.ini · host effect untested.</p>
+                </div>
+                <span class="chevron">${icons.chevron}</span>
+              </summary>
+              ${untestedGroupsHtml}
+            </details>`
+          : ''
+      }
+    </div>`
 }
 
 function renderSettings(): string {
@@ -2314,9 +2602,13 @@ function renderSettings(): string {
       <div class="tabs-row">
         <div class="underline-tabs" role="tablist" aria-label="Settings categories">
           ${settingsTabs
-            .map(
-              t => `<button type="button" class="underline-tab" role="tab" data-settings-tab="${t.id}" aria-selected="${settingsTab === t.id}">${esc(t.label)}</button>`,
-            )
+            .map(t => {
+              const count = countTabModifications(t.id)
+              return `<button type="button" class="underline-tab" role="tab" data-settings-tab="${t.id}" aria-selected="${settingsTab === t.id}">
+                <span>${esc(t.label)}</span>
+                <span class="tab-mod-count"${count > 0 ? '' : ' hidden'}>${count > 0 ? count : ''}</span>
+              </button>`
+            })
             .join('')}
         </div>
         <div class="settings-header-right">
@@ -2325,6 +2617,17 @@ function renderSettings(): string {
             ${icons.revert}<span>Reset tab</span>
           </button>
         </div>
+      </div>
+      <div class="settings-toolbar">
+        <div class="search-wrap">
+          <span class="search-icon">${icons.search}</span>
+          <input type="text" class="input" id="setting-search" value="${esc(search)}"
+            placeholder="Search all settings… (Ctrl+K)" autocomplete="off" spellcheck="false" aria-label="Search all settings">
+          <button type="button" class="search-clear" id="search-clear" data-action="clear-search" aria-label="Clear search"${search ? '' : ' hidden'}>${icons.close}</button>
+        </div>
+        <button type="button" class="btn sm ghost" data-action="reload-settings" title="Reload settings.ini from disk">
+          ${icons.refresh}<span>Reload INI</span>
+        </button>
       </div>
       <div class="settings-content" id="settings-content"></div>
     </div>`
@@ -2714,7 +3017,7 @@ function wireConsoleScroll(): void {
  * ============================================================================ */
 
 async function refreshReady(): Promise<void> {
-  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
+  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'loadingScreens', 'bindings', 'shaderReplace']
   const requiredKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir']
   const snapshot = allKeys.map(k => config.paths[k])
 
@@ -2731,7 +3034,7 @@ async function refreshReady(): Promise<void> {
     const res = results[i]
     if (res.status === 'fulfilled') {
       if (field.optional && !raw) {
-        pathStates[key] = { state: 'optional', detail: key === 'shaderReplace' ? 'Auto' : 'Optional' }
+        pathStates[key] = { state: 'optional', detail: key === 'shaderReplace' || key === 'loadingScreens' ? 'Auto' : 'Optional' }
       } else {
         pathStates[key] = { state: 'ok', detail: field.optional ? 'Active' : 'Ready' }
       }
@@ -3742,6 +4045,7 @@ function wireEvents(): void {
         return
       } else if (button.dataset.jumpSettings) {
         capturingBind = null
+        search = ''
         settingsTab = button.dataset.jumpSettings as SettingsTab
         selectTab('Settings')
       } else if (button.dataset.tab) {
@@ -3749,6 +4053,11 @@ function wireEvents(): void {
         selectTab(button.dataset.tab as Tab)
       } else if (button.dataset.settingsTab) {
         capturingBind = null
+        if (search) {
+          search = ''
+          const inp = el<HTMLInputElement>('setting-search')
+          if (inp) inp.value = ''
+        }
         settingsTab = button.dataset.settingsTab as SettingsTab
         drawSettingsTabContent()
         const canvas = el('canvas')
@@ -3942,10 +4251,10 @@ function wireEvents(): void {
 
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
-      settingsTab = 'advanced'
       if (tab !== 'Settings') selectTab('Settings')
-      else drawSettingsTabContent()
-      el<HTMLInputElement>('setting-search')?.focus()
+      const inp = el<HTMLInputElement>('setting-search')
+      inp?.focus()
+      inp?.select()
       return
     }
 

@@ -128,7 +128,10 @@ if (-not $version -or @($versions.Values | Select-Object -Unique).Count -ne 1) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
+$revMatch = [regex]::Match($version, '-allan\.(\d+)$')
+$launcherName = if ($revMatch.Success) { "Allan Launcher v$($revMatch.Groups[1].Value).exe" } else { 'Allan Launcher.exe' }
+
+$exe = Join-Path $TargetDir "$targetTriple\release\allan.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
 if ($SkipBuild) {
@@ -176,8 +179,8 @@ if ($SkipBuild) {
     } { cargo build --release --locked --offline }
 }
 
-Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'allan.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+Assert-BuildId $launcherName ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
@@ -225,7 +228,7 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'MANU.md', 'CHANGELOG.md')
+$rootFiles = @('allan.exe', $launcherName, 'vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'MANU.md', 'CHANGELOG.md')
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
@@ -260,7 +263,7 @@ if (Test-Path -LiteralPath $release) {
                     throw "Move '$($file.FullName)' out of the release folder before rebuilding."
                 }
             }
-        } elseif ($item.PSIsContainer -or $item.Name -notin $rootFiles) {
+        } elseif ($item.PSIsContainer -or ($item.Name -notin $rootFiles -and $item.Name -notmatch '^Allan Launcher.*\.exe$')) {
             throw "Move '$($item.FullName)' out of the release folder before rebuilding."
         }
     }
@@ -271,8 +274,8 @@ try {
     foreach ($folder in $subfolders.Keys) {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'allan.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload $launcherName)
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -289,11 +292,11 @@ try {
     try {
         $entries = @{}
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName.Replace('\', '/')] = $entry }
-        $expected = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys | ForEach-Object { $_.Replace('\', '/') }) +
+        $expected = @('allan.exe', $launcherName) + @($copies.Keys | ForEach-Object { $_.Replace('\', '/') }) +
             @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
         $missing = @($expected | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @('vodka.exe', 'vodka-launcher.exe')) {
+        foreach ($name in @('allan.exe', $launcherName)) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }

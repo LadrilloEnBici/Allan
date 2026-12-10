@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'Allan Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'Allan Core (allan.exe)',
+    shortLabel: 'allan.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to allan.exe (automatically migrates legacy vodka.exe)',
   },
   {
     key: 'dataDir',
@@ -43,6 +43,13 @@ export const pathFields: PathFieldMeta[] = [
     optional: true,
     ext: 'ini',
     help: 'Optional custom bindings.ini file',
+  },
+  {
+    key: 'loadingScreens',
+    label: 'Custom Loading Screens Folder',
+    shortLabel: 'Loading',
+    optional: true,
+    help: 'Folder with .png / .jpg / .bmp images to loop during startup loading (defaults to loading/ next to allan.exe).',
   },
   {
     key: 'shaderReplace',
@@ -521,31 +528,61 @@ export const keybindGroups: KeybindGroupMeta[] = [
   },
 ]
 
-/** Player-facing primary Graphics tab fields (in clean player priority order). */
-export const graphicsTabFields: string[] = [
-  'console',
-  'display_mode',
-  'hdr',
-  'resolution',
-  'ultrawide',
-  'frame_rate',
-  'framePacing',
-  'framePacingOffsetMs',
-  'texture_detail',
-  'vramGuard',
-  'offloadColdL0',
-  'downgradeFp16Rt',
-  'asyncCompute',
-  'rtHalfRate',
-  'vrsMode',
-  'rtBypass',
-  'rtBypassGiIntensity',
-  'rtBypassHdrClamp',
-  'skipRtBuild',
-  'neuralDenoiser',
-  'gamma',
-  'perfOverlay',
+export interface SettingSectionGroup {
+  id: string
+  title: string
+  subtitle: string
+  keys: string[]
+  experimental?: boolean
+  collapsible?: boolean
+}
+
+/** Structured Graphics tab groups (chunked for fast visual scanning). */
+export const graphicsSections: SettingSectionGroup[] = [
+  {
+    id: 'gfx-display',
+    title: 'Display & Output',
+    subtitle: 'Console target, screen mode, resolution, frame cap, and HUD.',
+    keys: ['console', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'frame_rate', 'gamma', 'perfOverlay'],
+  },
+  {
+    id: 'gfx-vram',
+    title: 'VRAM & Memory',
+    subtitle: 'Recommended for 8 GB GPUs to prevent texture stutters and out-of-memory resets.',
+    keys: ['texture_detail', 'vramGuard', 'offloadColdL0'],
+  },
+  {
+    id: 'gfx-postfx',
+    title: 'Post-Processing & Camera',
+    subtitle: 'Screen-space lens and motion effects.',
+    keys: ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze'],
+  },
+  {
+    id: 'gfx-experimental',
+    title: 'Experimental GPU & Ray Tracing',
+    subtitle: 'Optional driver/shader overrides — leave Off for maximum stability and clean water/HDR.',
+    keys: [
+      'rtBypass',
+      'rtBypassGiIntensity',
+      'rtBypassHdrClamp',
+      'skipRtBuild',
+      'rtHalfRate',
+      'vrsMode',
+      'downgradeFp16Rt',
+      'asyncCompute',
+      'neuralDenoiser',
+      'framePacing',
+      'framePacingOffsetMs',
+    ],
+    experimental: true,
+    collapsible: true,
+  },
 ]
+
+/** Flat Graphics tab key list (kept for reset-tab & search indexing). */
+export const graphicsTabFields: string[] = graphicsSections
+  .filter(s => s.id !== 'gfx-postfx')
+  .flatMap(s => s.keys)
 
 /** DualSense options shown on the Controls page. */
 export const dualsenseFields: string[] = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
@@ -560,27 +597,56 @@ export const postfxFields: string[] = [
   'heat_haze',
 ]
 
-/** Dedicated Upscaling & Frame Gen tab fields. */
-export const upscalingTabFields: string[] = [
-  'anrFrameGeneration',
-  'xessFrameGeneration',
-  'mfgMenuKey',
-  'upscaler',
-  'upscaler_mode',
-  'dlssPreset',
-  'ray_reconstruction',
-  'dlssInt8',
-  'upscaler_sharpening',
-  'upscaler_sharpener',
-  'frame_generation',
-  'frame_generator',
-  'useMfgUnlocker',
-  'reflex',
+/** Structured Upscaling & Frame Gen groups in logical pipeline order. */
+export const upscalingSections: SettingSectionGroup[] = [
+  {
+    id: 'up-sr',
+    title: 'Super Resolution (DLSS / FSR)',
+    subtitle: 'Internal render scaling, DLSS model preset, and post-upscale sharpening.',
+    keys: ['upscaler', 'upscaler_mode', 'dlssPreset', 'ray_reconstruction', 'upscaler_sharpening', 'upscaler_sharpener'],
+  },
+  {
+    id: 'up-fg',
+    title: 'Frame Generation & Latency',
+    subtitle: 'Native Streamline / FSR frame generation and NVIDIA Reflex pacing.',
+    keys: ['frame_generation', 'frame_generator', 'useMfgUnlocker', 'reflex', 'mfgMenuKey'],
+  },
+  {
+    id: 'up-bridges',
+    title: 'Alternative Frame-Gen Bridges',
+    subtitle: 'Optional third-party FG bridges and INT8 experiments for RTX 20/30.',
+    keys: ['xessFrameGeneration', 'anrFrameGeneration', 'dlssInt8'],
+    experimental: true,
+    collapsible: true,
+  },
 ]
+
+/** Flat Upscaling & Frame Gen tab fields (kept for reset-tab & search indexing). */
+export const upscalingTabFields: string[] = upscalingSections.flatMap(s => s.keys)
+
+/** Keys tagged with an inline Experimental badge in the UI. */
+export const experimentalSettingKeys = new Set<string>([
+  'asyncCompute',
+  'downgradeFp16Rt',
+  'rtBypass',
+  'rtHalfRate',
+  'vrsMode',
+  'neuralDenoiser',
+  'framePacing',
+  'xessFrameGeneration',
+  'anrFrameGeneration',
+  'dlssInt8',
+  'ray_reconstruction',
+  'depth_of_field',
+  'vignette',
+  'aim_vignette',
+  'dark_edges',
+  'heat_haze',
+])
 
 /** Game & everyday paths tab (launch preference + core user directories). */
 export const gameTabLaunchFields: string[] = ['skipIntro']
-export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
+export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'loadingScreens', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [

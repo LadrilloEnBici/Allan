@@ -14,6 +14,7 @@ export interface Paths {
   cacheDir: string
   bindings: string
   shaderReplace: string
+  loadingScreens: string
 }
 
 export interface CacheResolution {

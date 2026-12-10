@@ -14284,6 +14284,16 @@ impl Host {
                     }
                 })
                 .flatten();
+            // Optional custom loading screen slideshow (`loading-screens/` folder)
+            // drawn before the F9/F10/F11 overlay while the title is still loading.
+            let loading_slide = if crate::loading_screens::active() {
+                if state != D3D12_RESOURCE_STATE_COPY_DEST {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+                crate::loading_screens::record(self, list, &back, format, width, height)
+            } else {
+                None
+            };
             // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
             // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
             // transition directly `state -> PRESENT` below.
@@ -14319,6 +14329,9 @@ impl Host {
             };
             #[cfg(feature = "diagnostics")]
             crate::passrec::rows_sent(rows, flown);
+            if let Some(slide) = loading_slide {
+                retire(slide);
+            }
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
