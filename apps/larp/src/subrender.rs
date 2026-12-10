@@ -741,10 +741,16 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
+/// `LARP_SUBRENDER_WORKERS` asks for, else topology-sized when
+/// `LARP_THREADS_AUTO=1` (bandaid), else `most`.
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
-        return (most > BUILT).then_some(most);
+        let target = if larp_gpu::cpus::auto() {
+            larp_gpu::cpus::threads(larp_gpu::cpus::Pool::Recording).min(most)
+        } else {
+            most
+        };
+        return (target > BUILT).then_some(target);
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,

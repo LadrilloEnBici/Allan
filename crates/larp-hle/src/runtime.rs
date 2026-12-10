@@ -233,4 +233,19 @@ pub fn use_console_timers() {
     unsafe {
         timeBeginPeriod(1);
     }
+    // bandaid (`LARP_NO_BOOST=1`): turn off Windows dynamic priority boosts on
+    // woken threads so background/storage/pipeline wakeups never preempt the
+    // frame-critical render and submit threads (ported from dasidk/bandaid, GPL-3.0-or-later).
+    if std::env::var("LARP_NO_BOOST").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetProcessPriorityBoost(process: isize, disable: i32) -> i32;
+        }
+        // SAFETY: pseudo handle for current process; disables dynamic boosts only.
+        let ok = unsafe { SetProcessPriorityBoost(GetCurrentProcess() as isize, 1) } != 0;
+        tracing::info!(ok, "bandaid: process dynamic priority boosts disabled (LARP_NO_BOOST=1)");
+    }
+    if std::env::var("LARP_QOS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high")) {
+        tracing::info!("bandaid: process High QoS active (LARP_QOS=high; EcoQoS disabled)");
+    }
 }

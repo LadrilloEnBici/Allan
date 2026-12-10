@@ -533,7 +533,14 @@ fn scheduler() -> Option<&'static Scheduler> {
             .ok()
             .and_then(|n| n.trim().parse::<usize>().ok())
             .map_or_else(
-                || dstorage_workers_for(total_ram_gib(), parallelism),
+                || {
+                    if larp_gpu::cpus::auto() {
+                        larp_gpu::cpus::threads(larp_gpu::cpus::Pool::Storage)
+                            .min(dstorage_workers_for(total_ram_gib(), parallelism))
+                    } else {
+                        dstorage_workers_for(total_ram_gib(), parallelism)
+                    }
+                },
                 |n| n.clamp(1, 64),
             );
         let started = (0..workers)

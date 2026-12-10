@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.15-allan.4 — Bandaid CPU Console Profile (`Series S · Bandaid CPU`) & 100% English Launcher UI
+
+- **New Console Profile: `Bandaid CPU (S)` (`series-s-bandaid`):**
+  - Launches as Xbox Series S (`--console series-s`, 8 GB VRAM friendly) with CPU & startup optimizations ported from [dasidk/bandaid](https://github.com/dasidk/bandaid) (GPL-3.0-or-later) behind opt-in flags (keeping stock `Series S` and `Series X` untouched):
+    - **Host Topology & Auto Thread Budgets (`crates/larp-gpu/src/cpus.rs`, `LARP_THREADS_AUTO=1`):** detects physical/SMT/P+E cores via `GetLogicalProcessorInformationEx` and sizes DirectStorage workers (`logical/2`, e.g. 6 on 6C/12T CPUs) and subrender recording threads (`6` on 12-thread CPUs) to prevent physical-core oversubscription.
+    - **SMT Primary-Core Placement (`LARP_CORES=smt` in `placement.rs`):** uses Windows `GetSystemCpuSetInformation`, `SetThreadSelectedCpuSets`, and `SetThreadIdealProcessor` so frame-critical title and GPU submit threads prefer the primary hardware threads of fast physical cores while background work runs on SMT siblings / slower cores.
+    - **No Dynamic Priority-Boost Preemption (`LARP_NO_BOOST=1` + `LARP_QOS=high`):** disables Windows wake-boost preemption (`SetProcessPriorityBoost`) while keeping High QoS active.
+    - **Used-Only Pipeline Warm-Up + Gameplay Preload (`LARP_WARM=used` + `LARP_PIPE_PRELOAD=1`):** records actually drawn pipeline keys in `used-pipelines.txt` and on subsequent launches warms all compute pipelines + only previously used graphics pipelines (preloaded resident to prevent mid-game first-draw stalls), cutting warm-up time dramatically.
+    - **Async Wide Graphics Pipeline Skip (`LARP_PIPE_SKIP=wide`):** avoids 100–470 ms frame stalls on unseen non-lasting graphics PSOs by compiling them asynchronously on worker threads.
+    - **Arena Page Keep (`LARP_ARENA_KEEP=256`) & Audio Lead (`LARP_AUDIO_BUFFER_MS=80`)** enabled automatically for smoother streaming during driving.
+- **100% English Launcher UI Audit:**
+  - Translated all remaining Spanish labels, option choices, tooltips, and dimming hints across `launcher/src/controls.ts`, `launcher/src/main.ts`, and `README.md` into clean, consistent English.
+
 ## 0.4.15-allan.3 — Native FPS Pack: Temporal Half/Third-Rate RT, 32-bit R11G11B10F HDR RTs & True D3D12 Async Compute
 
 - **Temporal RT Trace Rate (`LARP_RT_HALF_RATE=off|half|third`, live in `F10`/`F11` → `Allan` & Launcher):**

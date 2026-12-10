@@ -76,7 +76,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'anrFrameGeneration',
     label: 'Apex ANR Frame Generation (Beta V.B20)',
     description:
-      'Generación de frames neuronal (apex-compute/ANR) vía Apex OptiScaler. Usa ~50% menos VRAM que DLSS FG (~214 MB en 4K) y funciona en RTX 20/30/40/50, GTX 16, AMD e Intel. Al activarlo desactiva automáticamente MFG-Unlocker y DLSS INT8 para evitar conflictos.',
+      'Neural frame generation (apex-compute/ANR) via Apex OptiScaler. Uses ~50% less VRAM than DLSS FG (~214 MB at 4K) and works on RTX 20/30/40/50, GTX 16, AMD, and Intel GPUs. Automatically disables MFG-Unlocker and DLSS INT8 when active to prevent conflicts.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
@@ -115,19 +115,19 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtBypass',
     label: 'RT Bypass',
     description:
-      'Hemisférico reemplaza los hashes de rt_bypass_hashes.json por luz ambiental liviana. Radiance Cascades (2.5D) corre 4 cascadas GI nativas en D3D12 sobre el G-Buffer (albedo + normales oct24 + depth + HDR lineal) con rebote de color real y cero ruido, sin requerir hashes manuales de PIX.',
+      'Hemispheric replaces hashes listed in rt_bypass_hashes.json with lightweight ambient lighting. Radiance Cascades (2.5D) runs 4 native D3D12 GI cascades over the G-Buffer (albedo + oct24 normals + depth + linear HDR) with real color bounce and zero noise, without manual PIX hashes.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['hemispheric', 'Hemisférico'],
+      ['hemispheric', 'Hemispheric'],
       ['radiance_cascades', 'Radiance Cascades 2.5D'],
     ],
   },
   {
     key: 'rtBypassGiIntensity',
-    label: 'Intensidad GI (Lineal)',
+    label: 'GI Intensity (Linear)',
     description:
-      'Escala lineal de la iluminación ambiental hemisférica (cielo + rebote de suelo + piso mínimo de interiores). Rango: 0.01 a 0.25.',
+      'Linear scale for hemispheric / Radiance Cascades ambient lighting (sky + ground bounce + indoor floor). Range: 0.01 to 0.25.',
     control: 'slider',
     min: 0.01,
     max: 0.25,
@@ -135,9 +135,9 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'rtBypassHdrClamp',
-    label: 'Tope HDR / Soft-Clamp',
+    label: 'HDR Cap / Soft-Clamp',
     description:
-      'Compresión suave (MAX_GI) en el buffer HDR lineal para impedir que se dispare el auto-exposure o se queme el bloom. Rango: 0.05 a 0.50.',
+      'Soft compression ceiling (MAX_GI) in the linear HDR buffer to prevent auto-exposure spikes or blown-out bloom. Range: 0.05 to 0.50.',
     control: 'slider',
     min: 0.05,
     max: 0.5,
@@ -147,21 +147,21 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'skipRtBuild',
     label: 'Skip RT BVH Build',
     description:
-      'Saltea las actualizaciones por frame de BuildRaytracingAccelerationStructure (LARP_SKIP_RT_BUILD=1) y reduce el pool RT a 1 MiB usando un TLAS vacío. Ahorra GPU/CPU y ~300–600 MB de VRAM al usar RT Bypass completo.',
+      'Skips per-frame BuildRaytracingAccelerationStructure updates (LARP_SKIP_RT_BUILD=1) and shrinks the RT pool to 1 MiB using a dummy TLAS. Saves GPU/CPU time and ~300–600 MB VRAM when running full RT Bypass.',
     control: 'toggle',
   },
   {
     key: 'neuralDenoiser',
     label: 'Neural Denoiser (SM 6.10 LinAlg INT8)',
     description:
-      'Descarga el denoiser de RT a los Tensor Cores usando Shader Model 6.10 y dx::linalg INT8 (shaders/replace/neural_denoiser.toml). Si el hardware o driver no soporta SM 6.10 / Cooperative Vectors INT8, vuelve automáticamente a SM 6.6.',
+      'Offloads RT denoising to Tensor Cores using Shader Model 6.10 and dx::linalg INT8 (shaders/replace/neural_denoiser.toml). Automatically falls back to stock SM 6.6 if the GPU or driver lacks SM 6.10 / Cooperative Vectors INT8.',
     control: 'toggle',
   },
   {
     key: 'rtHalfRate',
     label: 'Temporal RT Trace Rate',
     description:
-      'Ejecuta los dispatches pesados de trazado de rayos (RTGI / reflejos) cada 2 frames (Half, -50% carga RT Cores) o cada 3 frames (Third, -66%), reutilizando la historia temporal del denoiser del juego (LARP_RT_HALF_RATE). Cambiable en vivo en F10/F11 → Allan.',
+      'Runs heavy screen-space ray tracing dispatches (RTGI / reflections) every 2nd frame (Half, -50% RT core load) or every 3rd frame (Third, -66%), letting the game\'s temporal denoiser carry lighting across skipped frames (LARP_RT_HALF_RATE). Live-switchable in F10/F11 → Allan.',
     control: 'segmented',
     choices: [
       ['off', 'Full (1×)'],
@@ -171,23 +171,23 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'downgradeFp16Rt',
-    label: 'HDR Render Targets 32-bit (R11G11B10F)',
+    label: '32-bit HDR Render Targets (R11G11B10F)',
     description:
-      'Promueve targets HDR sin Alpha (R9G9B9E5) a 32-bit R11G11B10_FLOAT en lugar de 64-bit RGBA16F (LARP_DOWNGRADE_FP16_RT=1). Reduce a la mitad la VRAM y el ancho de banda en el pipeline HDR/upscaler/sharpening sin pérdida de Alpha.',
+      'Promotes alpha-free console HDR targets (R9G9B9E5) to 32-bit R11G11B10_FLOAT instead of 64-bit RGBA16F (LARP_DOWNGRADE_FP16_RT=1). Cuts HDR render-target VRAM and memory bandwidth in half across the HDR/upscaler/sharpening pipeline with no alpha loss.',
     control: 'toggle',
   },
   {
     key: 'asyncCompute',
     label: 'True D3D12 Async Compute',
     description:
-      'Ejecuta las colas Compute del juego en una cola D3D12 Compute dedicada (LARP_ASYNC_COMPUTE=1) para solapar trabajo de compute/RT con gráficos en GPUs RTX.',
+      'Routes the title\'s compute queues onto a dedicated D3D12 Compute command queue (LARP_ASYNC_COMPUTE=1) to overlap compute/RT work with graphics passes on RTX GPUs.',
     control: 'toggle',
   },
   {
     key: 'vrsMode',
     label: 'Variable Rate Shading (VRS)',
     description:
-      'Aplica shading rate hardware (LARP_VRS_MODE) en pases 3D pesados con depth activo (volumétricos, partículas, humo, agua, transparencias), restaurando 1×1 en UI, post-procesado, sombras y G-Buffer. Editable por hash en shader-replace/vrs_hashes.toml.',
+      'Applies hardware shading rate (LARP_VRS_MODE) to heavy depth-tested 3D passes (volumetrics, particles, smoke, water, transparencies), restoring 1×1 for UI, post-FX, shadows, and G-Buffer. Editable per hash in shader-replace/vrs_hashes.toml.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
@@ -197,27 +197,27 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'offloadColdL0',
-    label: 'Offload Cold Assets a RAM (L0)',
+    label: 'Offload Cold Assets to RAM (L0)',
     description:
-      'Extiende VRAM Guard (LARP_OFFLOAD_COLD_L0=1): demota buffers estáticos fríos a RAM (L0) a partir del 85% de VRAM y marca texturas de streaming frías (no-RT, no-G-Buffer) con prioridad mínima de residencia para que Windows las pagine antes que los Render Targets.',
+      'Extends VRAM Guard (LARP_OFFLOAD_COLD_L0=1): demotes cold static buffers to system RAM (L0) above 85% VRAM and hints cold streamed textures (non-RT, non-G-Buffer) with minimum residency priority so Windows pages them before active Render Targets.',
     control: 'toggle',
   },
   {
     key: 'framePacing',
     label: 'Step Frame Pacing',
     description:
-      'Suaviza el frame time escalonando dinámicamente entre 60 / 50 / 45 / 40 / 36 / 30 FPS con histéresis (p85 + offset) para eliminar micro-tirones en zonas pesadas (LARP_FRAME_PACING=stepped).',
+      'Smooths frame times by stepping dynamically between 60 / 50 / 45 / 40 / 36 / 30 FPS with hysteresis (p85 + offset) to reduce micro-stutter in heavy areas (LARP_FRAME_PACING=stepped).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['stepped', 'Stepped (Suavizado)'],
+      ['stepped', 'Stepped (Smoothed)'],
     ],
   },
   {
     key: 'framePacingOffsetMs',
-    label: 'Offset de Latencia Pacing (ms)',
+    label: 'Frame Pacing Latency Offset (ms)',
     description:
-      'Margen extra en milisegundos sumado al frame time p85 antes de elegir escalón (LARP_FRAME_PACING_OFFSET_MS). Valores de 1.0–2.0 ms eliminan oscilaciones a cambio de mínima latencia.',
+      'Extra millisecond margin added to the p85 frame time before choosing a target step (LARP_FRAME_PACING_OFFSET_MS). Values around 1.0–2.0 ms reduce oscillation with minimal added latency.',
     control: 'slider',
     min: 0.0,
     max: 4.0,
@@ -228,16 +228,18 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'scanRtgi',
     label: 'Scan RTGI & Denoiser Shaders',
     description:
-      'Modo diagnóstico (LARP_SCAN_RTGI=1): captura los dispatches compute de los primeros 120 frames, identifica los shaders RTGI/Denoiser y sus bindings (tablas, SRV/UAV, RTAS) y guarda rtgi_scan_report.json junto a vodka.exe.',
+      'Diagnostic mode (LARP_SCAN_RTGI=1): captures compute dispatches across the first 120 frames, identifies RTGI/Denoiser shaders and their bindings (tables, SRV/UAV, RTAS), and writes rtgi_scan_report.json beside vodka.exe.',
     control: 'toggle',
   },
   {
     key: 'console',
     label: 'Console Profile',
-    description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
+    description:
+      'Series S uses less VRAM and hits higher FPS more easily. Series S · Bandaid CPU runs Series S with dasidk/bandaid CPU optimizations (SMT primary-core placement, topology thread sizing, no wake-boost preemption, used-only pipeline warm-up & async wide skip, 256 MB arena page keep). Series X uses higher console presets.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
+      ['series-s-bandaid', 'Bandaid CPU (S)'],
       ['series-x', 'Series X'],
     ],
   },

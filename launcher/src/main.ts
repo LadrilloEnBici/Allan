@@ -290,7 +290,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   ) {
     return {
       disabled: true,
-      offHint: 'Controlado por Apex ANR Frame Generation (Beta) al iniciar. Apagá ANR FG para usar este ajuste.',
+      offHint: 'Controlled by Apex ANR Frame Generation (Beta) at launch. Turn ANR FG off to use this setting.',
     }
   }
   if (config.launch.xessFrameGeneration !== 'off' && ['anrFrameGeneration', 'upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker'].includes(key)) {
@@ -844,7 +844,7 @@ function renderResolutionSelectHtml(id: string): string {
 
 /** The game asserts at a native render size on Series S, so Native / DLAA is Series X only. */
 function isSeriesS(): boolean {
-  return config.launch.console === 'series-s'
+  return config.launch.console === 'series-s' || config.launch.console === 'series-s-bandaid'
 }
 
 /** A setting's choices as this console can take them. */
@@ -1083,9 +1083,10 @@ function renderQuickGraphicsInner(): string {
     <div class="quick-grid">
       ${row(
         'Console profile',
-        'Which Xbox the game runs as. Series S asks less of the GPU.',
+        'Which Xbox the game runs as. Bandaid CPU (S) runs Series S with CPU topology, SMT placement, and used-only shader warm-up.',
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
+          { value: 'series-s-bandaid', label: 'Bandaid CPU (S)' },
           { value: 'series-x', label: 'Series X' },
         ]),
       )}

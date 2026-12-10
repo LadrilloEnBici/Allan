@@ -273,7 +273,10 @@ impl Config {
             "RT Bypass HDR soft-clamp must be between 0.05 and 0.50"
         );
         ensure!(
-            matches!(options.console.as_str(), "series-x" | "series-s"),
+            matches!(
+                options.console.as_str(),
+                "series-x" | "series-s" | "series-s-bandaid"
+            ),
             "Choose a console"
         );
         ensure!(

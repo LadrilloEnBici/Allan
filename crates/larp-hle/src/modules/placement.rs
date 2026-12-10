@@ -235,6 +235,11 @@ enum Mode {
     Fast,
     Title,
     Free,
+    /// bandaid (`LARP_CORES=smt`, ported from dasidk/bandaid, GPL-3.0-or-later):
+    /// prefers primary hardware threads of fast physical cores for frame-critical
+    /// title/GPU threads via Windows CPU Sets, leaving SMT siblings & slower
+    /// cores for background/throughput threads.
+    Smt,
 }
 
 /// The mode, read when first asked ([`start`]).
@@ -244,24 +249,140 @@ fn mode() -> Mode {
         let mode = match std::env::var("LARP_CORES").as_deref().map(str::trim) {
             Ok("title") => Mode::Title,
             Ok("free") => Mode::Free,
+            Ok("smt") => Mode::Smt,
             Ok("fast") | Err(_) => Mode::Fast,
             Ok(other) => {
-                tracing::warn!("thread placement: LARP_CORES={other} is none of fast, title and free; fast is used");
+                tracing::warn!("thread placement: LARP_CORES={other} is none of fast, smt, title and free; fast is used");
                 Mode::Fast
             }
         };
         if mode == Mode::Free {
             tracing::info!("thread placement: LARP_CORES=free; nothing is bound");
+        } else if mode == Mode::Smt {
+            let host = smt_sets()
+                .as_ref()
+                .map_or("no SMT siblings detected on fast cores (falling back to fast)", |s| s.said.as_str());
+            tracing::info!(
+                active = smt_sets().is_some(),
+                host,
+                "bandaid: LARP_CORES=smt active (frame-critical threads prefer primary physical cores; background threads prefer SMT siblings / slower cores)"
+            );
         }
         mode
     })
 }
 
-/// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Windows CPU sets split for `LARP_CORES=smt` (ported from dasidk/bandaid, GPL-3.0-or-later).
+struct SmtSets {
+    whole: Vec<u32>,
+    shared: Vec<u32>,
+    primaries: Vec<u8>,
+    said: String,
+}
+
+fn smt_sets() -> &'static Option<SmtSets> {
+    static SETS: OnceLock<Option<SmtSets>> = OnceLock::new();
+    SETS.get_or_init(|| {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemCpuSetInformation(
+                information: *mut u8,
+                buffer_length: u32,
+                returned_length: *mut u32,
+                process: isize,
+                flags: u32,
+            ) -> i32;
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessAffinityMask(process: isize, process_mask: *mut usize, system_mask: *mut usize) -> i32;
+        }
+        let mut len = 0u32;
+        // SAFETY: size query followed by properly aligned buffer read.
+        unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut len, 0, 0) };
+        let mut words = vec![0u64; (len as usize).div_ceil(8)];
+        if len == 0
+            || unsafe { GetSystemCpuSetInformation(words.as_mut_ptr().cast(), len, &mut len, 0, 0) } == 0
+        {
+            return None;
+        }
+        let (mut allowed, mut system) = (0usize, 0usize);
+        let masked = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut allowed, &mut system) } != 0;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).take(len as usize).collect();
+        // (cpu_set_id, logical_processor, core_index, efficiency_class)
+        let mut sets: Vec<(u32, u8, u8, u8)> = Vec::new();
+        let mut at = 0usize;
+        while at + 20 <= bytes.len() {
+            let size = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default()) as usize;
+            if size < 20 || at + size > bytes.len() {
+                break;
+            }
+            let kind = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap_or_default());
+            let group = u16::from_le_bytes(bytes[at + 12..at + 14].try_into().unwrap_or_default());
+            let p = bytes[at + 14];
+            if kind == 0 && group == 0 && p < 64 && (!masked || (allowed >> p) & 1 == 1) {
+                let id = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap_or_default());
+                sets.push((id, p, bytes[at + 15], bytes[at + 18]));
+            }
+            at += size;
+        }
+        let high = sets.iter().map(|s| s.3).max()?;
+        let mut cores: Vec<u8> = sets.iter().filter(|s| s.3 == high).map(|s| s.2).collect();
+        cores.sort_unstable();
+        cores.dedup();
+        let (mut whole, mut shared, mut primaries) = (Vec::new(), Vec::new(), Vec::new());
+        let mut siblings = 0usize;
+        for core in &cores {
+            let mut lps: Vec<&(u32, u8, u8, u8)> =
+                sets.iter().filter(|s| s.3 == high && s.2 == *core).collect();
+            lps.sort_unstable_by_key(|s| s.1);
+            for (k, s) in lps.iter().enumerate() {
+                whole.push(s.0);
+                if k == 0 {
+                    primaries.push(s.1);
+                } else {
+                    shared.push(s.0);
+                    siblings += 1;
+                }
+            }
+        }
+        if siblings == 0 || primaries.is_empty() {
+            return None;
+        }
+        let slower: Vec<u32> = sets.iter().filter(|s| s.3 < high).map(|s| s.0).collect();
+        let said = format!(
+            "{} fast cores ({} primaries, {siblings} siblings), {} slower logical CPUs",
+            cores.len(),
+            primaries.len(),
+            slower.len()
+        );
+        shared.extend(slower);
+        Some(SmtSets { whole, shared, primaries, said })
+    })
+}
+
+fn smt_place(thread: *mut c_void, critical: bool) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadSelectedCpuSets(thread: isize, cpu_set_ids: *const u32, cpu_set_id_count: u32) -> i32;
+        fn SetThreadIdealProcessor(thread: isize, ideal: u32) -> u32;
+    }
+    let Some(sets) = smt_sets() else { return };
+    let ids = if critical { &sets.whole } else { &sets.shared };
+    // SAFETY: valid thread handle and CPU set IDs returned by GetSystemCpuSetInformation.
+    let ok = unsafe { SetThreadSelectedCpuSets(thread as isize, ids.as_ptr(), ids.len() as u32) } != 0;
+    if ok && critical {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let k = NEXT.fetch_add(1, Relaxed) as usize % sets.primaries.len();
+        // SAFETY: valid logical processor within the process affinity mask.
+        unsafe { SetThreadIdealProcessor(thread as isize, u32::from(sets.primaries[k])) };
+    }
+}
+
+/// Reads the mode and, in [`Mode::Fast`] / [`Mode::Smt`], configures how
+/// threads are placed, and registers the layer's frame threads as they start.
+/// Called once, before any title code runs.
 pub fn start() {
-    if bound_to().is_some() {
+    let smt_active = mode() == Mode::Smt && smt_sets().is_some();
+    if bound_to().is_some() || smt_active {
         larp_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
@@ -269,12 +390,16 @@ pub fn start() {
 }
 
 /// The processors the title's threads and the layer's frame threads are
-/// bound to (the module's text): in [`Mode::Fast`] the host's better cores
-/// within the process's processors, where they are fewer than those;
-/// otherwise none, and nothing is bound.
+/// bound to (the module's text): in [`Mode::Fast`] (or [`Mode::Smt`] fallback
+/// when no SMT siblings exist) the host's better cores within the process's
+/// processors, where they are fewer than those; otherwise none, and nothing is bound.
 fn bound_to() -> Option<usize> {
     static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+    *BOUND.get_or_init(|| match mode() {
+        Mode::Fast => chosen(),
+        Mode::Smt if smt_sets().is_none() => chosen(),
+        _ => None,
+    })
 }
 
 fn chosen() -> Option<usize> {
@@ -400,7 +525,11 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
 
 /// Binds a thread of the layer's that does a frame's work (`larp_gpu::on_frame_thread`).
 fn frame_thread() {
-    bind(current_thread(), Side::Layer);
+    if mode() == Mode::Smt && smt_sets().is_some() {
+        smt_place(current_thread(), true);
+    } else {
+        bind(current_thread(), Side::Layer);
+    }
 }
 
 /// The report's line, when threads were bound since the last one.
@@ -583,6 +712,14 @@ pub extern "system" fn SetThreadGroupAffinity(
             done
         }
         Placed::Dropped => {
+            if mode() == Mode::Smt && smt_sets().is_some() {
+                // Console masks 0..8 (0xFF), recording threads 8..12 (0x1F00),
+                // or all 14 console processors (0x3FFF) are frame-critical;
+                // narrower background pools prefer SMT siblings / slower cores.
+                let m = asked.mask as u64;
+                let critical = m == 0xFF || m == 0x3FFF || (m & 0x1F00) != 0 || m.count_ones() >= 8;
+                smt_place(thread, critical);
+            }
             said(asked.mask as u64, None, true);
             if previous.is_null() {
                 return 1;
@@ -594,12 +731,16 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
-/// Keeps Windows wake boosts active when the title tries to disable them.
+/// Keeps Windows wake boosts active when the title tries to disable them,
+/// unless `LARP_PRIORITY_BOOST=0|allow` or bandaid's `LARP_NO_BOOST=1`.
 pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
     static KEEP: OnceLock<bool> = OnceLock::new();
     let keep = *KEEP.get_or_init(|| {
-        !std::env::var("LARP_PRIORITY_BOOST")
-            .is_ok_and(|value| value.trim() == "0" || value.trim().eq_ignore_ascii_case("allow"))
+        let no_boost = std::env::var("LARP_NO_BOOST")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        !no_boost
+            && !std::env::var("LARP_PRIORITY_BOOST")
+                .is_ok_and(|value| value.trim() == "0" || value.trim().eq_ignore_ascii_case("allow"))
     });
     if keep && disable != 0 {
         tracing::debug!("priority boost: kept Windows wake boosts enabled");

@@ -340,11 +340,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if let Some(made) = p.made.get() {
         if p.asked.load(Ordering::Relaxed) == u64::MAX {
             let frame = crate::frame::current();
-            if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-                && let Some(base) = &p.base
-            {
-                // The next start makes the variant with its pipeline ([`listed`]).
-                super::created::note_quad(&base.key);
+            if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                super::created::note_used(&p.key);
+                if let Some(base) = &p.base {
+                    // The next start makes the variant with its pipeline ([`listed`]).
+                    super::created::note_quad(&base.key);
+                }
             }
         }
         return made.as_ref();
@@ -352,10 +353,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        && let Some(base) = &p.base
     {
-        // The next start makes the variant with its pipeline ([`listed`]).
-        super::created::note_quad(&base.key);
+        super::created::note_used(&p.key);
+        if let Some(base) = &p.base {
+            // The next start makes the variant with its pipeline ([`listed`]).
+            super::created::note_quad(&base.key);
+        }
     }
     start(p, REQUESTED);
     if p.shaders.iter().any(|shader| shader.cull) {
@@ -364,8 +367,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // Non-lasting quad mask variants seamlessly fall back to their base
         // pipeline (`draw::State::quad_pipeline`) while workers finish building
         // them (#1640), eliminating multi-second title-thread stalls.
+        // bandaid (`LARP_PIPE_SKIP=wide`): also skip synchronous waits on
+        // non-lasting graphics draws while background workers compile them,
+        // preventing 100-470 ms mid-game stutters on unseen graphics shaders.
         let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-        if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
+        let skip_wide = pipe_skip_wide() && !p.computes() && !p.lasting() && !wait_all_graphics();
+        if !skip_quad && !skip_wide && (!p.is_async_geometry() || wait_all_graphics()) {
             wait_for(p, frame);
         }
     } else {
@@ -375,6 +382,44 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// bandaid (`LARP_PIPE_SKIP=wide`): skip synchronous frame stalls on non-lasting,
+/// non-compute, non-cull graphics pipelines while workers compile them asynchronously.
+fn pipe_skip_wide() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_PIPE_SKIP")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "wide" | "1" | "on"));
+        if on {
+            tracing::info!("bandaid: non-lasting graphics draws compile asynchronously without stalling frames (LARP_PIPE_SKIP=wide)");
+        }
+        on
+    })
+}
+
+/// bandaid (`LARP_WARM=used`): warm up all compute pipelines and only the graphics
+/// pipelines actually drawn in previous runs (recorded via `LARP_PIPE_PRELOAD`).
+fn warm_used() -> Option<&'static HashSet<String>> {
+    static USED: OnceLock<Option<HashSet<String>>> = OnceLock::new();
+    USED.get_or_init(|| {
+        if !std::env::var("LARP_WARM").is_ok_and(|v| v.trim().eq_ignore_ascii_case("used")) {
+            return None;
+        }
+        let keys = super::created::used_keys();
+        if keys.is_empty() {
+            tracing::info!("bandaid: LARP_WARM=used has no recorded used-pipelines.txt yet; warming all pipelines on this first pass while recording used keys");
+            None
+        } else {
+            tracing::info!(
+                used_keys = keys.len(),
+                "bandaid: LARP_WARM=used active — warming all compute pipelines + {} previously used graphics pipelines (preloaded resident)",
+                keys.len()
+            );
+            Some(keys)
+        }
+    })
+    .as_ref()
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -884,11 +929,23 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
-/// shaders is skipped (`LARP_SKIP_PIPELINES`).
+/// shaders is skipped (`LARP_SKIP_PIPELINES`), or skipped by `LARP_WARM=used`.
 fn queue(p: &Arc<Pending>) {
     // One made and released already has its blob: its first draw makes it.
     if p.warmed.load(Ordering::Relaxed) {
         return;
+    }
+    // bandaid (`LARP_WARM=used`): skip eager warm-up for graphics pipelines
+    // never drawn in previous runs; keep previously used ones resident.
+    if !p.computes() {
+        if let Some(used) = warm_used() {
+            if !used.contains(&p.key) {
+                return;
+            }
+            // Mark as preloaded (`asked = 0`) so `Pending::make` materializes
+            // the PSO from its blob and keeps it resident for zero first-draw stall.
+            let _ = p.asked.compare_exchange(u64::MAX, 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
         start(p, QUEUED);

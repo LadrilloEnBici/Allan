@@ -399,12 +399,35 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_OWNED", owned.join(","));
     }
 
-    child
-        .env("LARP_RT", &launch.rt)
-        .env(
+    let bandaid_cpu = launch.console == "series-s-bandaid";
+    let effective_console = if bandaid_cpu {
+        "series-s"
+    } else {
+        launch.console.as_str()
+    };
+
+    child.env("LARP_RT", &launch.rt);
+    // In Bandaid CPU mode, let LARP_THREADS_AUTO size subrender workers to the
+    // host CPU topology unless the user explicitly overrode away from default (8).
+    if !(bandaid_cpu && launch.subrender_workers == 8) {
+        child.env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
-        )
+        );
+    }
+    if bandaid_cpu {
+        child
+            .env("LARP_THREADS_AUTO", "1")
+            .env("LARP_CORES", "smt")
+            .env("LARP_QOS", "high")
+            .env("LARP_NO_BOOST", "1")
+            .env("LARP_WARM", "used")
+            .env("LARP_PIPE_PRELOAD", "1")
+            .env("LARP_PIPE_SKIP", "wide")
+            .env("LARP_ARENA_KEEP", "256")
+            .env("LARP_AUDIO_BUFFER_MS", "80");
+    }
+    child
         .env(
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
@@ -492,7 +515,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .arg("run")
         .arg(paths.game_dir.join(GAME_EXE))
         .arg("--execute")
-        .args(["--console", &launch.console]);
+        .args(["--console", effective_console]);
     for (flag, value) in [
         ("--stream-budget", launch.stream_budget),
         ("--card-budget", effective_card_budget),
