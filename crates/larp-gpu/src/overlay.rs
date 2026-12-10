@@ -117,11 +117,12 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
-fn put(place: Place, panel: Panel) {
+fn put(place: Place, panel: Panel) -> u64 {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
     mark_shown(place);
+    number
 }
 
 fn mark_shown(place: Place) {
@@ -140,7 +141,7 @@ fn take_away(place: Place) {
 /// Shows `panel` in the middle from the next present on, in place of the
 /// one shown there.
 pub fn show(panel: Panel) {
-    put(Place::Middle, panel);
+    let _ = put(Place::Middle, panel);
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -151,7 +152,7 @@ pub fn hide() {
 /// Shows `panel` in the top left corner from the next present on, in place
 /// of the one shown there.
 pub(crate) fn show_in_corner(panel: Panel) {
-    put(Place::Corner, panel);
+    let _ = put(Place::Corner, panel);
 }
 
 /// Shows no panel in the corner from the next present on.
@@ -162,12 +163,190 @@ pub(crate) fn hide_corner() {
 /// Shows `panel` in the middle of the top from the next present on, in
 /// place of the one shown there.
 pub(crate) fn show_at_top(panel: Panel) {
-    put(Place::Top, panel);
+    let _ = put(Place::Top, panel);
 }
 
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+/// Checks Windows system commit headroom every 5 seconds and shows a one-time
+/// 30-second top warning banner when free commit drops below `LARP_LOW_COMMIT_MB`
+/// (default 2048 MB; `0` disables it). Ported from Darner (`625e10f`, GPL-3.0-or-later).
+pub(crate) fn tick_low_commit() {
+    low_commit::tick();
+}
+
+mod low_commit {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use super::{Band, Panel, Place, Row, SLOTS, Span, Tone, put, take_away};
+
+    const EVERY: Duration = Duration::from_secs(5);
+    const SHOW_FOR: Duration = Duration::from_secs(30);
+    pub(super) const FLOOR_MB: u64 = 2048;
+    const COLUMNS: u16 = 50;
+
+    struct State {
+        last_read: Option<Instant>,
+        shown_at: Option<(Instant, u64)>,
+        done: bool,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        last_read: None,
+        shown_at: None,
+        done: false,
+    });
+
+    fn floor() -> u64 {
+        static FLOOR: OnceLock<u64> = OnceLock::new();
+        *FLOOR.get_or_init(|| floor_of(std::env::var("LARP_LOW_COMMIT_MB").ok().as_deref()))
+    }
+
+    pub(super) fn floor_of(mb: Option<&str>) -> u64 {
+        mb.and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(FLOOR_MB)
+            .saturating_mul(1 << 20)
+    }
+
+    pub(super) fn is_low(free_commit: u64, floor: u64) -> bool {
+        floor > 0 && free_commit < floor
+    }
+
+    fn avail_commit_and_phys() -> Option<(u64, u64)> {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut mem = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `dwLength` initialized to struct size for `GlobalMemoryStatusEx`.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
+        (ok != 0).then_some((mem.ullAvailPageFile, mem.ullAvailPhys))
+    }
+
+    pub(super) fn warning_panel(free_commit_mb: u64) -> Panel {
+        let line1 = format!("Free commit: {free_commit_mb} MB - game or menus may crash");
+        Panel {
+            columns: COLUMNS,
+            rows: vec![
+                Row {
+                    band: Band::Title,
+                    spans: vec![Span {
+                        column: 0,
+                        text: "LOW WINDOWS MEMORY (COMMIT)".into(),
+                        tone: Tone::Heading,
+                    }],
+                },
+                Row {
+                    band: Band::Plain,
+                    spans: vec![Span { column: 0, text: line1, tone: Tone::Later }],
+                },
+                Row {
+                    band: Band::Plain,
+                    spans: vec![Span {
+                        column: 0,
+                        text: "Increase Windows page file (48-64 GB) or lower".into(),
+                        tone: Tone::Text,
+                    }],
+                },
+                Row {
+                    band: Band::Plain,
+                    spans: vec![Span {
+                        column: 0,
+                        text: "Texture Quality in F10 (LARP_LOW_COMMIT_MB=0 off)".into(),
+                        tone: Tone::Dim,
+                    }],
+                },
+            ],
+        }
+    }
+
+    pub(super) fn tick() {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if st.done {
+            return;
+        }
+        let now = Instant::now();
+        if let Some((since, panel_num)) = st.shown_at {
+            if now.duration_since(since) >= SHOW_FOR {
+                let still_ours = SLOTS[Place::Top as usize]
+                    .panel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|(n, _)| *n == panel_num);
+                if still_ours {
+                    take_away(Place::Top);
+                }
+                st.done = true;
+            }
+            return;
+        }
+        if st.last_read.is_some_and(|t| now.duration_since(t) < EVERY) {
+            return;
+        }
+        st.last_read = Some(now);
+        let floor = floor();
+        if floor == 0 {
+            st.done = true;
+            return;
+        }
+        if SLOTS[Place::Top as usize].shown.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some((free_commit, free_phys)) = avail_commit_and_phys()
+            && is_low(free_commit, floor)
+        {
+            let free_mb = free_commit >> 20;
+            tracing::warn!(
+                free_commit_mb = free_mb,
+                free_physical_mb = free_phys >> 20,
+                floor_mb = floor >> 20,
+                "Windows is almost out of commit: allocations may fail; expand page file or lower Texture Quality (LARP_LOW_COMMIT_MB=0 off)"
+            );
+            let num = put(Place::Top, warning_panel(free_mb));
+            st.shown_at = Some((now, num));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{COLUMNS, FLOOR_MB, floor_of, is_low, warning_panel};
+
+        #[test]
+        fn floor_parses_env_or_defaults() {
+            assert_eq!(floor_of(None), FLOOR_MB << 20);
+            assert_eq!(floor_of(Some(" 4096 ")), 4096 << 20);
+            assert_eq!(floor_of(Some("invalid")), FLOOR_MB << 20);
+            assert_eq!(floor_of(Some("0")), 0);
+        }
+
+        #[test]
+        fn low_commit_threshold_and_disable() {
+            assert!(is_low(1 << 30, 2 << 30));
+            assert!(!is_low(3 << 30, 2 << 30));
+            assert!(!is_low(0, 0));
+        }
+
+        #[test]
+        fn warning_panel_lines_fit_columns() {
+            let panel = warning_panel(1536);
+            assert_eq!(panel.columns, COLUMNS);
+            for row in &panel.rows {
+                for span in &row.spans {
+                    assert!(
+                        usize::from(span.column) + span.text.chars().count() <= usize::from(COLUMNS),
+                        "line exceeds {COLUMNS} columns: {}",
+                        span.text
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Whether a panel is to be drawn.

@@ -61,6 +61,7 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+mod upscale_fallback;
 mod fsrfg;
 pub mod capture;
 pub mod console;

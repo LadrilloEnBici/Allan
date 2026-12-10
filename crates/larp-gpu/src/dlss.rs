@@ -1581,7 +1581,17 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 reset,
             };
             if crate::xess::dispatch(xess, list, state, &asked).is_err() {
-                return;
+                let fell_back = match (input_resource(list, color), output_resource(list, out)) {
+                    (Some(c), Some(o)) => {
+                        crate::upscale_fallback::instead_of_upscaler("XeSS", &list.list, c, render, o, upscale)
+                    }
+                    _ => false,
+                };
+                if !fell_back {
+                    return;
+                }
+                state.after_foreign(list);
+                crate::cardzones::own(list, "layer: fallback upscaling (bilinear)");
             }
             code = FFX_OK;
             crate::dlssfg::dispatched(
@@ -1732,35 +1742,52 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 crate::rr::release_guides();
             }
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.feature, raw, render, request);
-            let Some(feature) = feature else {
-                if made {
-                    state.after_foreign(list);
+            if let Some(feature) = feature {
+                color = run_rc(list, state, color);
+                let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+                crate::cardzones::own(list, "layer: DLSS upscale");
+                let sr_reset = reset || crate::rr::switching(false);
+                let (result, sr_reset) = {
+                    let _held = lock();
+                    let sr_reset = feature.needs_reset(dispatch, sr_reset);
+                    set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, sr_reset);
+                    map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
+                    // SAFETY: an open host list, a live feature and its map.
+                    let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
+                    feature.evaluated(dispatch, result);
+                    (result, sr_reset)
+                };
+                state.after_foreign(list);
+                list.hold(Box::new(feature));
+                if succeeded(result) {
+                    crate::rr::took(false);
+                    EVALUATED.fetch_add(1, Relaxed);
+                    RESETS.fetch_add(u64::from(sr_reset), Relaxed);
+                    code = FFX_OK;
+                } else {
+                    once_failed("evaluating", result);
                 }
-                return;
-            };
-            color = run_rc(list, state, color);
-            let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, "layer: DLSS upscale");
-            let sr_reset = reset || crate::rr::switching(false);
-            let (result, sr_reset) = {
-                let _held = lock();
-                let sr_reset = feature.needs_reset(dispatch, sr_reset);
-                set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, sr_reset);
-                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
-                // SAFETY: an open host list, a live feature and its map.
-                let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
-                feature.evaluated(dispatch, result);
-                (result, sr_reset)
-            };
-            state.after_foreign(list);
-            list.hold(Box::new(feature));
-            if succeeded(result) {
-                crate::rr::took(false);
-                EVALUATED.fetch_add(1, Relaxed);
-                RESETS.fetch_add(u64::from(sr_reset), Relaxed);
-                code = FFX_OK;
-            } else {
-                once_failed("evaluating", result);
+            } else if made {
+                state.after_foreign(list);
+            }
+            if code != FFX_OK {
+                // NGX refused or failed at these sizes: a bilinear stretch keeps
+                // the picture moving instead of freezing on the previous frame.
+                color = run_rc(list, state, color);
+                // SAFETY: host copies alive through the command list recording.
+                let fell_back = unsafe {
+                    match (ID3D12Resource::from_raw_borrowed(&color), ID3D12Resource::from_raw_borrowed(&dlss_out)) {
+                        (Some(c), Some(o)) => {
+                            crate::upscale_fallback::instead_of_upscaler("DLSS", &list.list, c, render, o, upscale)
+                        }
+                        _ => false,
+                    }
+                };
+                if fell_back {
+                    state.after_foreign(list);
+                    crate::cardzones::own(list, "layer: fallback upscaling (bilinear)");
+                    code = FFX_OK;
+                }
             }
         }
 

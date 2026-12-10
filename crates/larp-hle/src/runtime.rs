@@ -200,6 +200,36 @@ pub fn title() -> Title {
 /// unfocused or occluded (e.g. Alt-Tabbed behind a browser during pipeline
 /// compilation) unless the process explicitly opts out. Process-wide, for the
 /// whole run.
+/// Whether the process opts out of execution-speed throttling (EcoQoS): it
+/// does by default unless `LARP_EFFICIENCY_MODE=1` is set.
+fn execution_speed_opt_out(efficiency: bool) -> bool {
+    !efficiency
+}
+
+/// Whether the process priority class is raised to Above Normal: it is by
+/// default unless `LARP_PROCESS_PRIORITY` is `normal` or `0`.
+fn runs_above_normal(value: Option<&std::ffi::OsStr>) -> bool {
+    !value.is_some_and(|v| v == "normal" || v == "0")
+}
+
+/// Raises the process priority class to Above Normal so the title's
+/// below-normal streaming thread is not starved by background Windows tasks,
+/// scans, or builds (ported from Darner `9fdf432`, GPL-3.0-or-later).
+fn ahead_of_other_programs(value: Option<&std::ffi::OsStr>) {
+    use windows_sys::Win32::System::Threading::{
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+    };
+    if !runs_above_normal(value) {
+        return;
+    }
+    // SAFETY: plain process-wide priority class setting.
+    let set = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
+    tracing::info!(
+        set,
+        "process priority raised to ABOVE_NORMAL (LARP_PROCESS_PRIORITY=normal to keep default)"
+    );
+}
+
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
     use windows_sys::Win32::System::Threading::{
@@ -208,12 +238,15 @@ pub fn use_console_timers() {
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
+    let efficiency = std::env::var_os("LARP_EFFICIENCY_MODE").is_some_and(|v| v == "1");
     // Call separately so Windows 10 (which does not know IGNORE_TIMER_RESOLUTION)
     // still applies the EXECUTION_SPEED opt-out cleanly.
-    for flag in [
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    ] {
+    let mut flags = Vec::with_capacity(2);
+    if execution_speed_opt_out(efficiency) {
+        flags.push(PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
+    }
+    flags.push(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);
+    for flag in flags {
         let keep = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ControlMask: flag,
@@ -233,6 +266,7 @@ pub fn use_console_timers() {
     unsafe {
         timeBeginPeriod(1);
     }
+    ahead_of_other_programs(std::env::var_os("LARP_PROCESS_PRIORITY").as_deref());
     // bandaid (`LARP_NO_BOOST=1`): turn off Windows dynamic priority boosts on
     // woken threads so background/storage/pipeline wakeups never preempt the
     // frame-critical render and submit threads (ported from dasidk/bandaid, GPL-3.0-or-later).
@@ -431,5 +465,16 @@ mod ram_priority_tests {
     #[test]
     fn prioritize_ram_runs_cleanly_on_windows() {
         prioritize_ram();
+    }
+
+    #[test]
+    fn process_priority_and_ecoqos_opt_out_defaults() {
+        use std::ffi::OsStr;
+        assert!(runs_above_normal(None));
+        assert!(runs_above_normal(Some(OsStr::new("1"))));
+        assert!(!runs_above_normal(Some(OsStr::new("normal"))));
+        assert!(!runs_above_normal(Some(OsStr::new("0"))));
+        assert!(execution_speed_opt_out(false));
+        assert!(!execution_speed_opt_out(true));
     }
 }

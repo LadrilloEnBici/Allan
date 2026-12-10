@@ -894,6 +894,19 @@ pub fn prepare_shaders(
 
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // Translation-keyed pipeline marks (inspired by Darner `9b30eee`): a shader
+    // whose translated DXIL + root signature has not changed skips driver stub
+    // PSO compilation across updates, turning repeat Prepare Shaders runs from
+    // minutes into seconds.
+    let pipe_marks_path = pipelines.then(|| cache_dir.join("prepared-pipelines.txt"));
+    let pipe_marks_text = pipe_marks_path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let existing_pipe_marks: HashSet<String> = parse_prepared_marks(&pipe_marks_text);
+    let new_pipe_marks: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let pipe_reused = AtomicUsize::new(0);
+
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let ok_count = AtomicUsize::new(0);
@@ -909,18 +922,24 @@ pub fn prepare_shaders(
                     .flatten();
                 while let Some(bytes) = containers.get(next.fetch_add(1, Ordering::Relaxed)) {
                     match larp_hle::modules::d3d12x::warm_container(bytes) {
-                        Ok(shader) => {
+                        Ok(mut shader) => {
                             ok_count.fetch_add(1, Ordering::Relaxed);
                             if let Some((h, stub_ps)) = &host {
-                                let made = match shader.stage {
-                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-                                    _ => host::stub_vs(&shader)
-                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
-                                };
-                                if made.is_ok() {
-                                    pipe_count.fetch_add(1, Ordering::Relaxed);
+                                let mark = shader_translation_mark(&mut shader);
+                                if existing_pipe_marks.contains(&mark) {
+                                    pipe_reused.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    let made = match shader.stage {
+                                        HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+                                        HwStage::Cs => h.compute_pipeline(&shader).map(drop),
+                                        HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
+                                        _ => host::stub_vs(&shader)
+                                            .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                                    };
+                                    if made.is_ok() {
+                                        pipe_count.fetch_add(1, Ordering::Relaxed);
+                                        lock(&new_pipe_marks).push(mark);
+                                    }
                                 }
                             }
                         }
@@ -939,12 +958,59 @@ pub fn prepare_shaders(
         }
     });
 
+    if let Some(path) = pipe_marks_path {
+        let added = lock(&new_pipe_marks);
+        if !added.is_empty() {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                for mark in added.iter() {
+                    let _ = writeln!(f, "{mark}");
+                }
+            }
+        }
+    }
+
     let (hits, misses) = larp_hle::modules::d3d12x::shader_cache_stats();
     println!(
-        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
+        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines built, {} pipelines reused, {} skipped)",
         ok_count.load(Ordering::Relaxed),
         pipe_count.load(Ordering::Relaxed),
+        pipe_reused.load(Ordering::Relaxed),
         skip_count.load(Ordering::Relaxed),
     );
     Ok(())
+}
+
+/// Stable 32-hex-digit hash of a translated shader's host output (DXIL bytecode
+/// + host metadata/root interface), keyed so updates that translate a shader
+/// identically reuse its prepared pipeline mark.
+fn shader_translation_mark(shader: &mut emit::HostShader) -> String {
+    let mut h = blake3::Hasher::new();
+    let dxil = std::mem::take(&mut shader.dxil);
+    h.update(&(dxil.len() as u64).to_le_bytes());
+    h.update(&dxil);
+    h.update(format!("{shader:?}").as_bytes());
+    shader.dxil = dxil;
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+fn parse_prepared_marks(text: &str) -> HashSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.len() == 32 && l.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod prepared_mark_tests {
+    use super::parse_prepared_marks;
+
+    #[test]
+    fn parses_valid_32_hex_marks_and_ignores_noise() {
+        let text = "0123456789abcdef0123456789abcdef\nshort\n  fedcba9876543210fedcba9876543210 \nnot-hex-0123456789abcdef01234567\n";
+        let marks = parse_prepared_marks(text);
+        assert_eq!(marks.len(), 2);
+        assert!(marks.contains("0123456789abcdef0123456789abcdef"));
+        assert!(marks.contains("fedcba9876543210fedcba9876543210"));
+    }
 }
