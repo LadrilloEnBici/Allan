@@ -216,6 +216,7 @@ pub fn open() -> Result<(), String> {
             folder().and_then(|dir| {
                 crate::neural_denoiser::init(&dir);
                 crate::vrs::init_config(&dir);
+                crate::rt_throttle::init_config(&dir);
                 read(&dir)
             })
         })

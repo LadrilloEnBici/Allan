@@ -52,6 +52,9 @@ export interface LaunchOptions {
   offloadColdL0: boolean
   framePacing: string
   framePacingOffsetMs: number
+  rtHalfRate: string
+  downgradeFp16Rt: boolean
+  asyncCompute: boolean
   scanRtgi: boolean
 }
 

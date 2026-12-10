@@ -4483,19 +4483,29 @@ impl State {
         self.observe_rr_dispatch(p);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
-        if crate::rtgi_scan::enabled()
-            && let Some(stage) = p.stages.first()
-        {
+        if let Some(stage) = p.stages.first() {
             let translated = stage.translated();
-            crate::rtgi_scan::observe(
+            let has_rtas = stage.walks_listed || stage.heap_structures;
+            if crate::rt_throttle::should_skip_dispatch(
                 stage.shader.hash.as_str(),
                 [x, y, z],
-                stage.plan.tables.len(),
-                stage.root_srvs.len(),
-                stage.root_uavs.len(),
-                stage.walks_listed || stage.heap_structures,
+                has_rtas,
                 translated.stores_images,
-            );
+            ) {
+                crate::barriers::wait(list, crate::barriers::Wait::NeuralDenoiserSkip);
+                return;
+            }
+            if crate::rtgi_scan::enabled() {
+                crate::rtgi_scan::observe(
+                    stage.shader.hash.as_str(),
+                    [x, y, z],
+                    stage.plan.tables.len(),
+                    stage.root_srvs.len(),
+                    stage.root_uavs.len(),
+                    has_rtas,
+                    translated.stores_images,
+                );
+            }
         }
         if let Some(hash) = compute_hash
             && let Some(role) = crate::neural_denoiser::dump_role_for(hash)

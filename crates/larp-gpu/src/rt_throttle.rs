@@ -1,0 +1,239 @@
+//! Temporal Half-Rate / Third-Rate Ray Tracing (`LARP_RT_HALF_RATE=off|half|third`).
+//!
+//! On 8 GB Turing GPUs (RTX 2060 SUPER, 34 Gen-1 RT Cores), screen-space
+//! ray-traced global illumination and reflections dominate GPU frame time.
+//! Because the title already runs a temporal accumulator and denoiser over its
+//! RT buffers, skipping heavy RTAS-bound screen-space image-writing compute
+//! dispatches on alternate frames (`half` = 50% RT work, `third` = 33% RT work)
+//! lets the title's temporal filter reuse the previous frame's radiance while
+//! reconciling UAV/SRV barriers cleanly (`Wait::NeuralDenoiserSkip`).
+//!
+//! Safety gates:
+//! - Never skips during startup warmup (first 120 frames) or for 8 frames after
+//!   any live resolution/upscaler reset (`on_frame_reset`).
+//! - Only targets compute shaders that bind a Raytracing Acceleration Structure
+//!   (`has_rtas`), write images (`stores_images`), and dispatch a screen-space
+//!   grid (`x * y >= 256`), leaving small setup/probe dispatches at full rate.
+//! - Optional `shader-replace/rt_half_rate.toml` allows surgical `include_hashes`
+//!   and `exclude_hashes`.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Stock full-rate ray tracing every frame.
+    Off,
+    /// Trace heavy screen-space RT dispatches every 2nd frame (50% RT load).
+    Half,
+    /// Trace heavy screen-space RT dispatches every 3rd frame (33% RT load).
+    Third,
+}
+
+impl Mode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "half" | "2" | "1/2" | "2x" => Mode::Half,
+            "third" | "3" | "1/3" | "3x" => Mode::Third,
+            _ => Mode::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Half => "half",
+            Mode::Third => "third",
+        }
+    }
+
+    fn period(self) -> u64 {
+        match self {
+            Mode::Off => 1,
+            Mode::Half => 2,
+            Mode::Third => 3,
+        }
+    }
+}
+
+#[derive(Default)]
+struct HashConfig {
+    include: HashSet<String>,
+    exclude: HashSet<String>,
+}
+
+const WARMUP_FRAMES: u64 = 120;
+const RESET_GRACE_FRAMES: u64 = 8;
+const MIN_SCREEN_GROUPS: u64 = 256;
+
+static LIVE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+static HASH_CONFIG: OnceLock<HashConfig> = OnceLock::new();
+static SAFE_AFTER_FRAME: AtomicU64 = AtomicU64::new(WARMUP_FRAMES);
+static ELIGIBLE_SEEN: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn encode(mode: Mode) -> u8 {
+    match mode {
+        Mode::Off => 0,
+        Mode::Half => 1,
+        Mode::Third => 2,
+    }
+}
+
+fn decode(raw: u8) -> Mode {
+    match raw {
+        1 => Mode::Half,
+        2 => Mode::Third,
+        _ => Mode::Off,
+    }
+}
+
+/// Active temporal RT throttling mode (initialized from `LARP_RT_HALF_RATE`,
+/// live-updatable via [`ask_mode`]).
+pub fn mode() -> Mode {
+    let raw = LIVE_MODE.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return decode(raw);
+    }
+    let initial = Mode::parse(&std::env::var("LARP_RT_HALF_RATE").unwrap_or_default());
+    let _ = LIVE_MODE.compare_exchange(u8::MAX, encode(initial), Ordering::AcqRel, Ordering::Acquire);
+    let active = decode(LIVE_MODE.load(Ordering::Relaxed));
+    if active != Mode::Off {
+        tracing::info!(
+            mode = active.label(),
+            "temporal RT throttling active (LARP_RT_HALF_RATE)"
+        );
+    }
+    active
+}
+
+/// Updates temporal RT throttling live from the in-game `F10`/`F11` Allan menu.
+pub fn ask_mode(next: Mode) {
+    LIVE_MODE.store(encode(next), Ordering::Relaxed);
+}
+
+/// Called on resolution/upscaler frame resets so freshly reallocated RT buffers
+/// run at full rate for [`RESET_GRACE_FRAMES`] frames before throttling resumes.
+pub(crate) fn on_frame_reset() {
+    let resume_at = crate::frame::current().saturating_add(RESET_GRACE_FRAMES);
+    SAFE_AFTER_FRAME.fetch_max(resume_at, Ordering::Relaxed);
+}
+
+/// Loads optional `shader-replace/rt_half_rate.toml` (`include_hashes` / `exclude_hashes`).
+pub fn init_config(replace_dir: &Path) {
+    let _ = HASH_CONFIG.get_or_init(|| {
+        let path = replace_dir.join("rt_half_rate.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => parse_toml(&text),
+            Err(_) => HashConfig::default(),
+        }
+    });
+}
+
+fn parse_toml(text: &str) -> HashConfig {
+    let mut cfg = HashConfig::default();
+    let mut target: Option<&mut HashSet<String>> = None;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("include_hashes") {
+            target = Some(&mut cfg.include);
+        } else if line.starts_with("exclude_hashes") {
+            target = Some(&mut cfg.exclude);
+        }
+        if let Some(set) = target.as_deref_mut() {
+            let mut rest = line;
+            while let Some(start) = rest.find('"') {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find('"') else { break };
+                let item = after[..end].trim().to_ascii_lowercase();
+                if !item.is_empty() {
+                    set.insert(item);
+                }
+                rest = &after[end + 1..];
+            }
+            if line.contains(']') {
+                target = None;
+            }
+        }
+    }
+    cfg
+}
+
+/// Decides whether a compute dispatch on the current frame should be skipped
+/// under Temporal Half-Rate / Third-Rate RT.
+pub(crate) fn should_skip_dispatch(
+    hash: &str,
+    grid: [u32; 3],
+    has_rtas: bool,
+    stores_images: bool,
+) -> bool {
+    let active = mode();
+    if active == Mode::Off {
+        return false;
+    }
+    let frame = crate::frame::current();
+    if frame < SAFE_AFTER_FRAME.load(Ordering::Relaxed) {
+        return false;
+    }
+    let cfg = HASH_CONFIG.get();
+    if cfg.is_some_and(|c| c.exclude.contains(hash)) {
+        return false;
+    }
+    let explicit_include = cfg.is_some_and(|c| !c.include.is_empty());
+    let eligible = if explicit_include {
+        cfg.is_some_and(|c| c.include.contains(hash))
+    } else {
+        has_rtas && stores_images && u64::from(grid[0]) * u64::from(grid[1]) >= MIN_SCREEN_GROUPS
+    };
+    if !eligible {
+        return false;
+    }
+    ELIGIBLE_SEEN.fetch_add(1, Ordering::Relaxed);
+    let skip = (frame % active.period()) != 0;
+    if skip {
+        SKIPPED_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    skip
+}
+
+/// One-line live status for the `F10`/`F11` Allan menu.
+pub fn status() -> String {
+    let m = mode();
+    let seen = ELIGIBLE_SEEN.load(Ordering::Relaxed);
+    let skipped = SKIPPED_COUNT.load(Ordering::Relaxed);
+    match m {
+        Mode::Off => "Full-rate ray tracing every frame.".into(),
+        _ if seen == 0 => format!("RT trace rate: {} (waiting for gameplay warmup).", m.label()),
+        _ => format!("RT trace rate: {} (skipped {skipped} / {seen} ray dispatches).", m.label()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_parsing_and_toml_lists() {
+        assert_eq!(Mode::parse("off"), Mode::Off);
+        assert_eq!(Mode::parse("half"), Mode::Half);
+        assert_eq!(Mode::parse("2x"), Mode::Half);
+        assert_eq!(Mode::parse("third"), Mode::Third);
+        assert_eq!(Mode::parse("3"), Mode::Third);
+
+        let cfg = parse_toml(
+            r#"
+            # test config
+            include_hashes = ["b58eb3ca6ee46427", "F607780AA8E502D0"]
+            exclude_hashes = ["3592426e3e9142d8"]
+            "#,
+        );
+        assert!(cfg.include.contains("b58eb3ca6ee46427"));
+        assert!(cfg.include.contains("f607780aa8e502d0"));
+        assert!(cfg.exclude.contains("3592426e3e9142d8"));
+    }
+}

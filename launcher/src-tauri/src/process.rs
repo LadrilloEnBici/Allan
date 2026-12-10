@@ -441,6 +441,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_FRAME_PACING_OFFSET_MS",
             format!("{:.2}", launch.frame_pacing_offset_ms),
         )
+        .env("LARP_RT_HALF_RATE", &launch.rt_half_rate)
+        .env(
+            "LARP_DOWNGRADE_FP16_RT",
+            if launch.downgrade_fp16_rt { "1" } else { "0" },
+        )
+        .env(
+            "LARP_ASYNC_COMPUTE",
+            if launch.async_compute { "1" } else { "0" },
+        )
         .env("LARP_SCAN_RTGI", if launch.scan_rtgi { "1" } else { "0" })
         .env("LARP_MFG_MENU_KEY", &launch.mfg_menu_key);
     // DualSense: left unset when on, so they turn on only while a PlayStation

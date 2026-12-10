@@ -158,6 +158,32 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'rtHalfRate',
+    label: 'Temporal RT Trace Rate',
+    description:
+      'Ejecuta los dispatches pesados de trazado de rayos (RTGI / reflejos) cada 2 frames (Half, -50% carga RT Cores) o cada 3 frames (Third, -66%), reutilizando la historia temporal del denoiser del juego (LARP_RT_HALF_RATE). Cambiable en vivo en F10/F11 → Allan.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Full (1×)'],
+      ['half', 'Half (1/2)'],
+      ['third', 'Third (1/3)'],
+    ],
+  },
+  {
+    key: 'downgradeFp16Rt',
+    label: 'HDR Render Targets 32-bit (R11G11B10F)',
+    description:
+      'Promueve targets HDR sin Alpha (R9G9B9E5) a 32-bit R11G11B10_FLOAT en lugar de 64-bit RGBA16F (LARP_DOWNGRADE_FP16_RT=1). Reduce a la mitad la VRAM y el ancho de banda en el pipeline HDR/upscaler/sharpening sin pérdida de Alpha.',
+    control: 'toggle',
+  },
+  {
+    key: 'asyncCompute',
+    label: 'True D3D12 Async Compute',
+    description:
+      'Ejecuta las colas Compute del juego en una cola D3D12 Compute dedicada (LARP_ASYNC_COMPUTE=1) para solapar trabajo de compute/RT con gráficos en GPUs RTX.',
+    control: 'toggle',
+  },
+  {
     key: 'vrsMode',
     label: 'Variable Rate Shading (VRS)',
     description:
@@ -506,6 +532,9 @@ export const graphicsTabFields: string[] = [
   'texture_detail',
   'vramGuard',
   'offloadColdL0',
+  'downgradeFp16Rt',
+  'asyncCompute',
+  'rtHalfRate',
   'vrsMode',
   'rtBypass',
   'rtBypassGiIntensity',

@@ -279,17 +279,34 @@ pub(crate) fn pc_format(format: u32) -> u32 {
 /// shortcut: copies between such a target and a texture the title fills
 /// itself in the 16-bit format are skipped ([`stands_in`]); convert them
 /// if a pass turns out to need one.
+/// Whether `LARP_DOWNGRADE_FP16_RT=1` is enabled: promotes console `R9G9B9E5` (67,
+/// 32-bit linear HDR RGB with no alpha channel) to 32-bit `R11G11B10_FLOAT` (26)
+/// instead of 64-bit `R16G16B16A16_FLOAT` (10), halving VRAM and bandwidth across
+/// HDR color, upscaler, and sharpening targets with zero alpha loss.
+pub fn downgrade_fp16_rt_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_DOWNGRADE_FP16_RT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
 pub(crate) fn target_format(format: u32) -> u32 {
-    const STAND_INS: [(u32, u32); 3] = [(86, 28), (115, 28), (67, 10)];
-    let Some(i) = STAND_INS.iter().position(|&(f, _)| f == format) else {
+    // Index 2 (format 67 = R9G9B9E5) stands in as R11G11B10_FLOAT (26) when
+    // LARP_DOWNGRADE_FP16_RT=1 and the GPU supports RT + typed UAV store on 26,
+    // else stock R16G16B16A16_FLOAT (10).
+    let hdr_stand_in = if downgrade_fp16_rt_enabled() { 26 } else { 10 };
+    let stand_ins: [(u32, u32); 3] = [(86, 28), (115, 28), (67, hdr_stand_in)];
+    let Some(i) = stand_ins.iter().position(|&(f, _)| f == format) else {
         return format;
     };
     use windows::Win32::Graphics::Direct3D12::*;
-    static REFUSED: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
-    let refused = REFUSED.get_or_init(|| {
-        STAND_INS.map(|(f, stand_in)| {
+    static RESOLVED: std::sync::OnceLock<[u32; 3]> = std::sync::OnceLock::new();
+    let resolved = RESOLVED.get_or_init(|| {
+        stand_ins.map(|(f, mut stand_in)| {
             let Some(host) = crate::host::host() else {
-                return false;
+                return f;
             };
             let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
                 Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32),
@@ -306,20 +323,45 @@ pub(crate) fn target_format(format: u32) -> u32 {
             let both = D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0
                 | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0;
             let refused = asked.is_err() || support.Support1.0 & both != both;
-            if refused {
-                tracing::debug!(
-                    format = f,
-                    stand_in,
-                    "formats: the host does not render to this one: another stands in (28: 8-bit RGBA, 10: 16-bit float RGBA)"
-                );
+            if !refused {
+                return f;
             }
-            refused
+            if stand_in == 26 {
+                let mut r11 = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                    Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(26),
+                    ..Default::default()
+                };
+                let ok26 = unsafe {
+                    host.device.CheckFeatureSupport(
+                        D3D12_FEATURE_FORMAT_SUPPORT,
+                        (&raw mut r11).cast(),
+                        size_of_val(&r11) as u32,
+                    )
+                };
+                let typed_store = D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0;
+                if ok26.is_err()
+                    || r11.Support1.0 & both != both
+                    || r11.Support2.0 & typed_store == 0
+                {
+                    tracing::warn!(
+                        "LARP_DOWNGRADE_FP16_RT: host GPU lacks RT/UAV typed-store on R11G11B10_FLOAT; falling back to R16G16B16A16_FLOAT"
+                    );
+                    stand_in = 10;
+                } else {
+                    tracing::info!(
+                        "LARP_DOWNGRADE_FP16_RT=1: promoting alpha-free HDR R9G9B9E5 targets to 32-bit R11G11B10_FLOAT (50% HDR RT VRAM/bandwidth saved)"
+                    );
+                }
+            }
+            tracing::debug!(
+                format = f,
+                stand_in,
+                "formats: the host does not render to this one: another stands in (28: 8-bit RGBA, 26: R11G11B10F, 10: RGBA16F)"
+            );
+            stand_in
         })
     });
-    if refused[i] {
-        return STAND_INS[i].1;
-    }
-    format
+    resolved[i]
 }
 
 /// Whether the host copy of the title texture `this` is in a stand-in

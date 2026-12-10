@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.15-allan.3 — Native FPS Pack: Temporal Half/Third-Rate RT, 32-bit R11G11B10F HDR RTs & True D3D12 Async Compute
+
+- **Temporal RT Trace Rate (`LARP_RT_HALF_RATE=off|half|third`, live in `F10`/`F11` → `Allan` & Launcher):**
+  - Runs heavy screen-space RTAS-bound ray-tracing compute dispatches (RTGI / reflections) every 2nd (`half`, −50% RT Core load) or 3rd (`third`, −66% RT Core load) frame, reconciling Enhanced Barriers (`Wait::NeuralDenoiserSkip`) so GTA VI's built-in temporal denoiser reuses the prior frame's radiance.
+  - Built-in safety gates: 120-frame startup warmup, 8-frame full-rate grace window after any live resolution/upscaler reset, screen-space grid filter (`>= 256` groups), and optional `shader-replace/rt_half_rate.toml` (`include_hashes` / `exclude_hashes`).
+- **32-bit HDR Render Targets (`LARP_DOWNGRADE_FP16_RT=1`, Launcher & `F10`/`F11` → `Allan`):**
+  - Promotes console alpha-free HDR `R9G9B9E5` targets to 32-bit `DXGI_FORMAT_R11G11B10_FLOAT` instead of 64-bit `R16G16B16A16_FLOAT` across `resource::target_format()`, RTV/SRV/UAV views, graphics PSOs, and DLSS/RCAS scratch targets — halving HDR RT VRAM & memory bandwidth with zero alpha loss and automatic GPU capability check.
+- **True D3D12 Async Compute toggle (`LARP_ASYNC_COMPUTE=1`, Launcher & `F10`/`F11` → `Allan`):**
+  - Exposed the engine's dedicated D3D12 Compute queue directly in the launcher and in-game Allan menu to overlap compute/RT work with graphics.
+
 ## 0.4.15-allan.2 — Live DLSS Quality Switch Crash Fix, Up-to-Date F10/F11 Allan Settings Menu & Modern Default Overlay UI
 
 - **Fixed `0x887A0001` GPU device-removed crash when changing DLSS Quality/Mode live (`F10`/`F11`):**

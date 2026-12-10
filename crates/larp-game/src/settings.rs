@@ -84,6 +84,12 @@ pub enum Target {
     SkipRtBuild,
     /// Allan SM 6.10 LinAlg Neural Denoiser (`LARP_NEURAL_DENOISER`): 0 off, 1 on.
     NeuralDenoiser,
+    /// Allan Temporal Half-Rate / Third-Rate RT (`LARP_RT_HALF_RATE`): 0 off, 1 half, 2 third.
+    RtHalfRate,
+    /// Allan HDR Render Target R11G11B10F downgrade (`LARP_DOWNGRADE_FP16_RT`): 0 off, 1 on.
+    DowngradeFp16Rt,
+    /// Allan True D3D12 Async Compute queue (`LARP_ASYNC_COMPUTE`): 0 off, 1 on.
+    AsyncCompute,
 }
 
 impl Target {
@@ -115,6 +121,9 @@ impl Target {
             Target::FramePacingOffsetMs => Some("1.5"),
             Target::SkipRtBuild => Some("off"),
             Target::NeuralDenoiser => Some("off"),
+            Target::RtHalfRate => Some("off"),
+            Target::DowngradeFp16Rt => Some("off"),
+            Target::AsyncCompute => Some("off"),
         }
     }
 
@@ -144,7 +153,10 @@ impl Target {
             | Target::FramePacing
             | Target::FramePacingOffsetMs
             | Target::SkipRtBuild
-            | Target::NeuralDenoiser => false,
+            | Target::NeuralDenoiser
+            | Target::RtHalfRate
+            | Target::DowngradeFp16Rt
+            | Target::AsyncCompute => false,
         }
     }
 }
@@ -614,6 +626,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
         env: None,
+    },
+    Setting {
+        key: "rt_half_rate",
+        page: Page::Allan,
+        label: "Temporal RT Trace Rate",
+        about: "Traces heavy screen-space RTGI/reflection dispatches every 2nd (half) or 3rd (third) frame using temporal history.",
+        target: Target::RtHalfRate,
+        choices: &[c("off", 0.0), c("half", 1.0), c("third", 2.0)],
+        when: When::Now,
+        env: Some("LARP_RT_HALF_RATE"),
+    },
+    Setting {
+        key: "downgrade_fp16_rt",
+        page: Page::Allan,
+        label: "HDR RT R11G11B10F (32-bit)",
+        about: "Promotes alpha-free HDR R9G9B9E5 targets to 32-bit R11G11B10F instead of 64-bit RGBA16F (50% less HDR RT VRAM/BW).",
+        target: Target::DowngradeFp16Rt,
+        choices: SWITCH,
+        when: When::Start("render target formats and graphics PSOs are created at startup"),
+        env: Some("LARP_DOWNGRADE_FP16_RT"),
+    },
+    Setting {
+        key: "async_compute",
+        page: Page::Allan,
+        label: "Async Compute Queue",
+        about: "Runs title compute queues on a true D3D12 Compute queue to overlap compute/RT work with graphics.",
+        target: Target::AsyncCompute,
+        choices: SWITCH,
+        when: When::Start("D3D12 command queues are created at startup"),
+        env: Some("LARP_ASYNC_COMPUTE"),
     },
     Setting {
         key: "vrs_mode",

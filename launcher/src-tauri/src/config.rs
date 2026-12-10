@@ -75,6 +75,9 @@ pub struct LaunchOptions {
     pub offload_cold_l0: bool,
     pub frame_pacing: String,
     pub frame_pacing_offset_ms: f32,
+    pub rt_half_rate: String,
+    pub downgrade_fp16_rt: bool,
+    pub async_compute: bool,
     pub scan_rtgi: bool,
 }
 
@@ -116,6 +119,9 @@ impl Default for LaunchOptions {
             offload_cold_l0: true,
             frame_pacing: "stepped".into(),
             frame_pacing_offset_ms: 2.0,
+            rt_half_rate: "off".into(),
+            downgrade_fp16_rt: false,
+            async_compute: false,
             scan_rtgi: false,
         }
     }
@@ -244,6 +250,10 @@ impl Config {
         ensure!(
             matches!(options.vram_guard.as_str(), "off" | "balanced" | "aggressive"),
             "Choose a supported VRAM guard profile"
+        );
+        ensure!(
+            matches!(options.rt_half_rate.as_str(), "off" | "half" | "third"),
+            "Choose a supported Temporal RT Trace Rate"
         );
         ensure!(
             matches!(
