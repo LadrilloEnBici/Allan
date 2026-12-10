@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0-allan.16 — Darner v2026.12.10 Priority, Upscaler Fallback, Low-Commit Warning & Preload Marks
+
+- **Above-Normal Process Priority & EcoQoS Opt-Out (`runtime.rs`, ported from Darner `9fdf432`):**
+  - Raises `allan.exe` to `ABOVE_NORMAL_PRIORITY_CLASS` by default (`LARP_PROCESS_PRIORITY=normal` or `0` opts out) so Windows background scans/tasks never starve the title's below-normal streaming thread during map loads.
+  - Keeps Windows EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) disabled by default (`LARP_EFFICIENCY_MODE=1` restores OS control), pairing with Allan's **Prioritize RAM Over Page File**.
+- **Bilinear Upscaler Fallback (`upscale_fallback.rs` + `dlss.rs`, ported from Darner `625e10f`):**
+  - Adds a lightweight D3D12 compute bilinear stretch pass whenever **DLSS** or **XeSS SR** refuses a dynamic render/output size or fails evaluation, keeping the image moving instead of freezing on the previous frame (`LARP_UPSCALE_FALLBACK=0` disables it).
+- **Low Commit-Memory HUD Warning (`overlay.rs` + `host.rs`, ported from Darner `625e10f`):**
+  - Polls Windows commit headroom every 5 seconds and shows a one-time 30-second top warning banner (`LOW WINDOWS MEMORY (COMMIT)`) when free commit drops below `LARP_LOW_COMMIT_MB` (default **2048 MB**; `0` disables it), yielding cleanly whenever the pipeline-compilation progress banner is active.
+- **Translation-Keyed Prepared Pipeline Marks (`apps/larp/src/translate.rs`, inspired by Darner `9b30eee`):**
+  - `prepare-shaders --pipelines` now stores a per-shader translation hash (`prepared-pipelines.txt`) of the emitted DXIL + host interface metadata so re-running **Prepare Shaders** after an update skips already-prepared shaders/pipelines in seconds instead of rebuilding all stub PSOs.
+- **Packaged as `Allan Launcher v16.exe` + `allan.exe` (Fat LTO):**
+  - Verified with **300/300** `larp-gpu`, **108/108** `larp-hle`, and **7/7** `allan` unit tests passing (0 warnings).
+
 ## 0.5.0-allan.15 — Clancy v1.7.1 Stability, RT, GPU, HLE & CPU Port
 
 - **Ray Tracing & GPU Stability / Visual Fixes (ported from `ka1qux/clancy-larp` `v1.7.1`):**
