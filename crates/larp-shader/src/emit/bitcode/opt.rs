@@ -487,6 +487,50 @@ impl Tree {
             .map(|h| h.map(|h| self.idom[h]))
             .collect()
     }
+
+    /// For each block, the deepest natural loop header containing it (`None` if
+    /// outside all natural loops), plus whether any irreducible back-edge exists
+    /// in the CFG.
+    fn innermost_loop_headers(&self) -> (Vec<Option<usize>>, bool) {
+        let n = self.preds.len();
+        let mut rpo_pos = vec![usize::MAX; n];
+        for (pos, &b) in self.order.iter().enumerate() {
+            rpo_pos[b] = pos;
+        }
+        let mut headers = vec![None::<usize>; n];
+        let mut seen = vec![usize::MAX; n];
+        let mut has_irreducible = false;
+        for &header in &self.order {
+            let mut stack = Vec::new();
+            for &tail in &self.preds[header] {
+                if self.common(header, tail) == header {
+                    stack.push(tail);
+                } else if rpo_pos[header] != usize::MAX
+                    && rpo_pos[tail] != usize::MAX
+                    && rpo_pos[header] <= rpo_pos[tail]
+                {
+                    has_irreducible = true;
+                }
+            }
+            if stack.is_empty() {
+                continue;
+            }
+            stack.push(header);
+            while let Some(b) = stack.pop() {
+                if seen[b] == header {
+                    continue;
+                }
+                seen[b] = header;
+                if headers[b].is_none_or(|old| self.depth[header] > self.depth[old]) {
+                    headers[b] = Some(header);
+                }
+                if b != header {
+                    stack.extend(&self.preds[b]);
+                }
+            }
+        }
+        (headers, has_irreducible)
+    }
 }
 
 struct RawRead {
@@ -745,6 +789,11 @@ impl Module {
         }
         if passes & DEAD != 0 {
             self.drop_dead();
+        }
+        if passes & REUSE != 0 && !self.blocks.is_empty() {
+            self.sink_pure_to_use();
+        }
+        if passes & DEAD != 0 {
             self.dedup_barriers();
         } else if passes & (FOLD | INT_RANGE | FIXED | LOADS | IDIOMS | WIDE | DOM_LOADS) != 0 {
             // Folding can remove the last call to an intrinsic. Its unused
@@ -5470,12 +5519,18 @@ impl Module {
             }
         }
         if any_shifted {
-            for inst in &mut self.insts {
-                if let Op::Extract(V::Inst(src), ref mut lane) = inst.op
-                    && (src as usize) < lane_shift.len()
-                    && lane_shift[src as usize] > 0
-                {
-                    *lane -= lane_shift[src as usize];
+            for b in 0..num_blocks {
+                if !reached[b] {
+                    continue;
+                }
+                for &id in &self.blocks[b].body {
+                    if let Op::Extract(V::Inst(src), ref mut lane) = self.insts[id as usize].op
+                        && (src as usize) < lane_shift.len()
+                        && lane_shift[src as usize] > 0
+                        && *lane >= lane_shift[src as usize]
+                    {
+                        *lane -= lane_shift[src as usize];
+                    }
                 }
             }
         }
@@ -5527,22 +5582,27 @@ impl Module {
         }
     }
 
-    fn operands_outside_loop(&self, def_block: &[usize], in_loop: &[bool], op: &Op) -> bool {
-        let mut ok = true;
-        for_each_operand(op, |v| {
-            if let V::Inst(d) = v {
-                let db = def_block[d as usize];
-                if db == usize::MAX || in_loop[db] {
-                    ok = false;
-                }
-            }
-        });
-        ok
+    /// True for zero-cost or hardware-folded operations (`bitcast`, `extract`,
+    /// immediate-constant integer offset/mask/shift) that should NOT be hoisted
+    /// out of a loop on their own because doing so pins extra live-in VGPRs
+    /// across the loop body for zero GPU cycle savings. They are still hoisted
+    /// if they feed a non-trivial hoisted instruction (like a load or handle).
+    fn is_trivial_remat_op(&self, id: u32) -> bool {
+        match &self.insts[id as usize].op {
+            Op::Cast(Cast::Bitcast, _) | Op::Extract(..) => true,
+            Op::Bin(
+                Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::LShr,
+                a,
+                b,
+            ) => matches!(a, V::Const(_)) || matches!(b, V::Const(_)),
+            _ => false,
+        }
     }
 
     /// [`REUSE`]: hoists pure loop-invariant instructions (handles, annotations,
-    /// cbuffer/immutable-table loads, invariant address arithmetic) out of
-    /// natural loops into their single unconditional preheader.
+    /// cbuffer/immutable-table loads, non-trivial invariant ALU) out of natural
+    /// loops into their single unconditional preheader while keeping trivial
+    /// zero-cost/immediate-offset ops inside the loop to avoid VGPR bloat.
     fn hoist_loop_invariant(&mut self) -> bool {
         let n = self.blocks.len();
         if n == 0 {
@@ -5612,19 +5672,54 @@ impl Module {
                     .copied()
                     .filter(|&b| in_loop[b])
                     .collect();
-                let mut hoisted = Vec::new();
+                // Phase 1: find all loop-invariant hoistable candidates in RPO/body order.
+                let mut is_cand = vec![false; self.insts.len()];
+                let mut cand_list: Vec<u32> = Vec::new();
                 for &b in &loop_blocks {
                     let in_header = b == h;
+                    for &id in &self.blocks[b].body {
+                        if !self.is_hoistable_pure(&effects, id, in_header) {
+                            continue;
+                        }
+                        let mut deps_ok = true;
+                        for_each_operand(&self.insts[id as usize].op, |v| {
+                            if let V::Inst(d) = v {
+                                let db = def_block[d as usize];
+                                if db == usize::MAX || (in_loop[db] && !is_cand[d as usize]) {
+                                    deps_ok = false;
+                                }
+                            }
+                        });
+                        if deps_ok {
+                            is_cand[id as usize] = true;
+                            cand_list.push(id);
+                        }
+                    }
+                }
+                if cand_list.is_empty() {
+                    continue;
+                }
+                // Phase 2: mark non-trivial candidates and their candidate operand chains.
+                let mut wanted = vec![false; self.insts.len()];
+                for &id in cand_list.iter().rev() {
+                    if !self.is_trivial_remat_op(id) {
+                        wanted[id as usize] = true;
+                    }
+                    if wanted[id as usize] {
+                        for_each_operand(&self.insts[id as usize].op, |v| {
+                            if let V::Inst(d) = v && is_cand[d as usize] {
+                                wanted[d as usize] = true;
+                            }
+                        });
+                    }
+                }
+                // Phase 3: hoist wanted candidates only.
+                let mut hoisted = Vec::new();
+                for &b in &loop_blocks {
                     let body = std::mem::take(&mut self.blocks[b].body);
                     let mut keep = Vec::with_capacity(body.len());
                     for id in body {
-                        if self.is_hoistable_pure(&effects, id, in_header)
-                            && self.operands_outside_loop(
-                                &def_block,
-                                &in_loop,
-                                &self.insts[id as usize].op,
-                            )
-                        {
+                        if wanted[id as usize] {
                             def_block[id as usize] = preheader;
                             hoisted.push(id);
                             round_changed = true;
@@ -5644,6 +5739,162 @@ impl Module {
             }
         }
         any_changed
+    }
+
+    /// True if `id` is a pure single-lane value safe to sink across basic blocks
+    /// to reduce live-range / VGPR pressure. Excludes `Op::Extract` (keeping
+    /// extracts next to wide loads so 4-VGPR aggregates die immediately), memory
+    /// reads, descriptor handles, phis, and cross-lane wave/quad/derivative ops.
+    fn is_sinkable_pure(&self, effects: &[Effect], id: u32) -> bool {
+        if self.class(effects, id) != Effect::Pure {
+            return false;
+        }
+        match &self.insts[id as usize].op {
+            Op::Bin(..) | Op::Cast(..) | Op::Cmp(..) | Op::Select(..) | Op::Gep(..) => true,
+            Op::Call(..) => self.propagates_demand(&self.insts[id as usize].op),
+            _ => false,
+        }
+    }
+
+    /// [`REUSE`]: sinks pure single-lane instructions down the dominator tree to
+    /// the lowest common dominator of their uses when doing so never enters a
+    /// deeper or sibling loop and never increases live-out VGPR pressure across
+    /// the defining block.
+    fn sink_pure_to_use(&mut self) -> bool {
+        let n = self.blocks.len();
+        if n < 2 || self.insts.is_empty() {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        if tree.order.len() < 2 {
+            return false;
+        }
+        let (innermost_loop, has_irreducible) = tree.innermost_loop_headers();
+        if has_irreducible {
+            return false;
+        }
+        let mut reachable = vec![false; n];
+        for &b in &tree.order {
+            reachable[b] = true;
+        }
+        let num_insts = self.insts.len();
+        let mut def_block = vec![usize::MAX; num_insts];
+        for &b in &tree.order {
+            for &p in &self.blocks[b].phis {
+                def_block[p as usize] = b;
+            }
+            for &id in &self.blocks[b].body {
+                def_block[id as usize] = b;
+            }
+        }
+        let effects = self.effects();
+        let sinkable: Vec<bool> = (0..num_insts)
+            .map(|i| def_block[i] != usize::MAX && self.is_sinkable_pure(&effects, i as u32))
+            .collect();
+
+        let mut use_lca = vec![usize::MAX; num_insts];
+        let mut used_outside_def = vec![false; num_insts];
+        let record_use = |u: u32, at_blk: usize, use_lca: &mut [usize], used_out: &mut [bool]| {
+            let idx = u as usize;
+            if use_lca[idx] == usize::MAX {
+                use_lca[idx] = at_blk;
+            } else {
+                use_lca[idx] = tree.common(use_lca[idx], at_blk);
+            }
+            if at_blk != def_block[idx] {
+                used_out[idx] = true;
+            }
+        };
+
+        // Fixed uses that never move: Phi incoming edges (at predecessor block) and CondBr.
+        for &b in &tree.order {
+            for &p in &self.blocks[b].phis {
+                if let Op::Phi(incoming) = &self.insts[p as usize].op {
+                    for &(v, pred_b) in incoming {
+                        if pred_b < n && reachable[pred_b]
+                            && let V::Inst(u) = v
+                        {
+                            record_use(u, pred_b, &mut use_lca, &mut used_outside_def);
+                        }
+                    }
+                }
+            }
+            if let Some(Term::CondBr(V::Inst(u), _, _)) = self.blocks[b].term {
+                record_use(u, b, &mut use_lca, &mut used_outside_def);
+            }
+        }
+
+        let mut sunk_prefix: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut removed = vec![false; num_insts];
+        let mut any_sunk = false;
+
+        // Walk blocks and instructions bottom-up so every user is placed before its operands.
+        for &b in tree.order.iter().rev() {
+            for &id in self.blocks[b].body.iter().rev() {
+                let idx = id as usize;
+                let target = use_lca[idx];
+                let mut final_blk = b;
+                if sinkable[idx]
+                    && target != usize::MAX
+                    && target != b
+                    && Self::dominates(&tree.idom, b, target)
+                {
+                    let loop_ok = match innermost_loop[target] {
+                        None => true,
+                        Some(h) => Self::dominates(&tree.idom, h, b),
+                    };
+                    if loop_ok {
+                        // Guard against expanding live-out VGPRs: never sink if doing so
+                        // forces 2+ non-sinkable operands defined in `b` to stay live out of `b`.
+                        let mut newly_live = 0usize;
+                        let mut seen_ops: [u32; 4] = [u32::MAX; 4];
+                        let mut seen_len = 0usize;
+                        for_each_operand(&self.insts[idx].op, |v| {
+                            if let V::Inst(op) = v {
+                                let op_i = op as usize;
+                                if def_block[op_i] == b
+                                    && !sinkable[op_i]
+                                    && !used_outside_def[op_i]
+                                    && !seen_ops[..seen_len].contains(&op)
+                                {
+                                    if seen_len < seen_ops.len() {
+                                        seen_ops[seen_len] = op;
+                                        seen_len += 1;
+                                    }
+                                    newly_live += 1;
+                                }
+                            }
+                        });
+                        if newly_live <= 1 {
+                            final_blk = target;
+                            removed[idx] = true;
+                            sunk_prefix[target].push(id);
+                            any_sunk = true;
+                        }
+                    }
+                }
+                for_each_operand(&self.insts[idx].op, |v| {
+                    if let V::Inst(op) = v {
+                        record_use(op, final_blk, &mut use_lca, &mut used_outside_def);
+                    }
+                });
+            }
+        }
+
+        if !any_sunk {
+            return false;
+        }
+        for &b in &tree.order {
+            if !sunk_prefix[b].is_empty() {
+                let mut new_body = std::mem::take(&mut sunk_prefix[b]);
+                new_body.reverse();
+                new_body.extend(self.blocks[b].body.iter().copied().filter(|&id| !removed[id as usize]));
+                self.blocks[b].body = new_body;
+            } else {
+                self.blocks[b].body.retain(|&id| !removed[id as usize]);
+            }
+        }
+        true
     }
 
     fn narrow_guarded_selects(&mut self) -> bool {
@@ -12660,5 +12911,176 @@ mod pr3145_tests {
             .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7)));
         assert!(!has_binary_f32, "med3(x, 0.0, 1.0) should collapse all FMin/FMax calls");
         assert!(has_sat, "med3(x, 0.0, 1.0) should fold to Saturate(x)");
+    }
+
+    #[test]
+    fn sink_pure_moves_single_branch_alu_into_taken_branch() {
+        let mut k = kit();
+        let entry = k.b;
+        let then_b = k.m.new_block();
+        let else_b = k.m.new_block();
+        let join_b = k.m.new_block();
+
+        let k0 = k.m.i32(0);
+        let k3 = k.m.i32(3);
+        let k4 = k.m.i32(4);
+        let x = k.m.call(entry, k.pure, vec![k0, k0]);
+        let cond = k.m.cmp(entry, pred::NE, x, k0);
+        // Computed eagerly in `entry` but only consumed inside `then_b`.
+        let a = k.m.bin(entry, Bin::Add, x, k4);
+        let b = k.m.bin(entry, Bin::Mul, a, k3);
+        k.m.terminate(entry, Term::CondBr(cond, then_b, else_b));
+
+        k.m.call(then_b, k.writes, vec![k0, b]);
+        k.m.terminate(then_b, Term::Br(join_b));
+
+        k.m.call(else_b, k.writes, vec![k0, x]);
+        k.m.terminate(else_b, Term::Br(join_b));
+
+        k.m.terminate(join_b, Term::Ret);
+
+        let before_true = run(&k.m, &[7]);
+        let before_false = run(&k.m, &[0]);
+
+        k.m.optimise(REUSE | DEAD);
+
+        let (V::Inst(a_id), V::Inst(b_id)) = (a, b) else {
+            panic!("expected inst values");
+        };
+        assert!(!k.m.blocks[entry].body.contains(&a_id), "a should sink out of entry");
+        assert!(!k.m.blocks[entry].body.contains(&b_id), "b should sink out of entry");
+        let pos_a = k.m.blocks[then_b].body.iter().position(|&id| id == a_id).expect("a in then_b");
+        let pos_b = k.m.blocks[then_b].body.iter().position(|&id| id == b_id).expect("b in then_b");
+        assert!(pos_a < pos_b, "operand a must precede user b after sinking");
+        assert_eq!(run(&k.m, &[7]), before_true);
+        assert_eq!(run(&k.m, &[0]), before_false);
+        k.m.write();
+    }
+
+    #[test]
+    fn sink_pure_never_sinks_into_loop_or_expands_two_dead_loads() {
+        // Part 1: never expand 2 non-sinkable dead operands into 2 live-out VGPRs.
+        {
+            let mut k = kit();
+            let entry = k.b;
+            let then_b = k.m.new_block();
+            let else_b = k.m.new_block();
+
+            let k0 = k.m.i32(0);
+            let k1 = k.m.i32(1);
+            let k2 = k.m.i32(2);
+            let c_in = k.m.call(entry, k.pure, vec![k0, k0]);
+            let cond = k.m.cmp(entry, pred::NE, c_in, k0);
+            let l1 = k.m.call(entry, k.reads, vec![k1, k0]);
+            let l2 = k.m.call(entry, k.reads, vec![k2, k0]);
+            let sum = k.m.bin(entry, Bin::Add, l1, l2);
+            k.m.terminate(entry, Term::CondBr(cond, then_b, else_b));
+
+            k.m.call(then_b, k.writes, vec![k0, sum]);
+            k.m.terminate(then_b, Term::Ret);
+            k.m.terminate(else_b, Term::Ret);
+
+            k.m.optimise(REUSE | DEAD);
+            let V::Inst(sum_id) = sum else { panic!("expected inst") };
+            assert!(
+                k.m.blocks[entry].body.contains(&sum_id),
+                "l1 + l2 must stay in entry to avoid making both l1 and l2 live-out"
+            );
+        }
+
+        // Part 2: never sink a loop-invariant value into a loop.
+        {
+            let mut k = kit();
+            let entry = k.b;
+            let loop_b = k.m.new_block();
+            let exit_b = k.m.new_block();
+
+            let i32t = k.m.int(32);
+            let k0 = k.m.i32(0);
+            let k1 = k.m.i32(1);
+            let k4 = k.m.i32(4);
+            let x = k.m.call(entry, k.pure, vec![k0, k0]);
+            let inv = k.m.bin(entry, Bin::Mul, x, x);
+            k.m.terminate(entry, Term::Br(loop_b));
+
+            let i_phi = k.m.phi(loop_b, i32t);
+            let next = k.m.bin(loop_b, Bin::Add, i_phi, k1);
+            let combined = k.m.bin(loop_b, Bin::Add, next, inv);
+            k.m.call(loop_b, k.writes, vec![i_phi, combined]);
+            let cont = k.m.cmp(loop_b, pred::IULT, next, k4);
+            k.m.terminate(loop_b, Term::CondBr(cont, loop_b, exit_b));
+            if let V::Inst(p) = i_phi
+                && let Op::Phi(ref mut inc) = k.m.insts[p as usize].op
+            {
+                inc.push((k0, entry));
+                inc.push((next, loop_b));
+            }
+            k.m.terminate(exit_b, Term::Ret);
+
+            let before = run(&k.m, &[5]);
+            k.m.optimise(REUSE | DEAD);
+            let V::Inst(inv_id) = inv else { panic!("expected inst") };
+            assert!(
+                k.m.blocks[entry].body.contains(&inv_id),
+                "loop-invariant mul must not sink into loop_b"
+            );
+            assert_eq!(run(&k.m, &[5]), before);
+            k.m.write();
+        }
+    }
+
+    #[test]
+    fn licm_keeps_trivial_offsets_in_loop_unless_feeding_hoisted_op() {
+        let mut k = kit();
+        let entry = k.b;
+        let loop_b = k.m.new_block();
+        let exit_b = k.m.new_block();
+
+        let i32t = k.m.int(32);
+        let k0 = k.m.i32(0);
+        let k1 = k.m.i32(1);
+        let k4 = k.m.i32(4);
+        let k16 = k.m.i32(16);
+        let k32 = k.m.i32(32);
+        let base = k.m.call(entry, k.pure, vec![k0, k0]);
+        k.m.terminate(entry, Term::Br(loop_b));
+
+        let i_phi = k.m.phi(loop_b, i32t);
+        // Trivial immediate offset feeding only loop-varying arithmetic -> stay in loop.
+        let trivial_off = k.m.bin(loop_b, Bin::Add, base, k16);
+        let use_trivial = k.m.bin(loop_b, Bin::Add, trivial_off, i_phi);
+        // Trivial offset feeding a non-trivial loop-invariant multiply -> both hoist.
+        let fed_off = k.m.bin(loop_b, Bin::Add, base, k32);
+        let expensive = k.m.bin(loop_b, Bin::Mul, fed_off, base);
+        let out = k.m.bin(loop_b, Bin::Add, use_trivial, expensive);
+        k.m.call(loop_b, k.writes, vec![i_phi, out]);
+
+        let next = k.m.bin(loop_b, Bin::Add, i_phi, k1);
+        let cont = k.m.cmp(loop_b, pred::IULT, next, k4);
+        k.m.terminate(loop_b, Term::CondBr(cont, loop_b, exit_b));
+        if let V::Inst(p) = i_phi
+            && let Op::Phi(ref mut inc) = k.m.insts[p as usize].op
+        {
+            inc.push((k0, entry));
+            inc.push((next, loop_b));
+        }
+        k.m.terminate(exit_b, Term::Ret);
+
+        let before = run(&k.m, &[9]);
+        k.m.optimise(REUSE | DEAD);
+
+        let (V::Inst(triv_id), V::Inst(fed_id), V::Inst(exp_id)) = (trivial_off, fed_off, expensive) else {
+            panic!("expected insts");
+        };
+        assert!(
+            k.m.blocks[loop_b].body.contains(&triv_id),
+            "trivial base+16 should stay in loop to avoid pinning an extra VGPR"
+        );
+        assert!(
+            k.m.blocks[entry].body.contains(&fed_id) && k.m.blocks[entry].body.contains(&exp_id),
+            "base+32 feeding non-trivial loop-invariant mul must hoist together"
+        );
+        assert_eq!(run(&k.m, &[9]), before);
+        k.m.write();
     }
 }
