@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anr_fg;
 mod bindings;
 mod config;
 mod hardware;
@@ -96,7 +97,7 @@ fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
 #[tauri::command]
 fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
     let _lock = state.settings_io.lock().unwrap();
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+    reply(config::data_dir(&data_dir).and_then(|dir| settings::load_or_seed(&dir)))
 }
 
 #[tauri::command]

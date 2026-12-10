@@ -115,8 +115,41 @@ pub fn path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("7952987A").join("settings.ini")
 }
 
+/// Default `[picture]` overrides seeded when `settings.ini` does not exist yet
+/// (Allan's tested Series S 8 GB baseline).
+pub fn default_picture_values() -> Values {
+    Values::from([
+        ("display_mode".into(), "borderless".into()),
+        ("frame_rate".into(), "30".into()),
+        ("motion_blur".into(), "off".into()),
+        ("depth_of_field".into(), "off".into()),
+        ("aim_vignette".into(), "off".into()),
+        ("dark_edges".into(), "on".into()),
+        ("heat_haze".into(), "off".into()),
+        ("first_person".into(), "off".into()),
+        ("upscaler".into(), "dlss".into()),
+        ("upscaler_mode".into(), "performance".into()),
+        ("frame_generator".into(), "dlss".into()),
+        ("frame_generation".into(), "3x".into()),
+        ("reflex".into(), "boost".into()),
+        ("taa".into(), "1".into()),
+    ])
+}
+
 pub fn load(data_dir: &Path) -> Result<Values> {
     Ok(parse(&read_optional(&path(data_dir))?))
+}
+
+/// Loads `settings.ini`, seeding Allan's tested defaults once when the file
+/// does not exist yet (never overwrites an existing user `settings.ini`).
+pub fn load_or_seed(data_dir: &Path) -> Result<Values> {
+    let file = path(data_dir);
+    if !file.exists() {
+        let seeded = save(data_dir, &default_picture_values())?;
+        let _ = crate::rt_bypass::sync_settings_ini(data_dir, &crate::config::LaunchOptions::default());
+        return Ok(seeded);
+    }
+    load(data_dir)
 }
 
 fn comment_only(line: &str) -> Option<String> {
@@ -332,5 +365,21 @@ mod tests {
             assert_eq!(loaded.get(key).map(String::as_str), Some("off"), "{key}");
         }
         assert!(rewrite("", &Values::from([("resolution".into(), "1920x1080".into())])).is_err());
+    }
+
+    #[test]
+    fn load_or_seed_creates_allan_defaults_once_and_preserves_existing() {
+        let temp = tempfile::tempdir().unwrap();
+        let seeded = load_or_seed(temp.path()).unwrap();
+        assert_eq!(seeded.get("frame_rate").map(String::as_str), Some("30"));
+        assert_eq!(seeded.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("performance"));
+        assert_eq!(seeded.get("frame_generation").map(String::as_str), Some("3x"));
+        assert_eq!(seeded.get("reflex").map(String::as_str), Some("boost"));
+
+        // User edits are never overwritten on subsequent loads.
+        save(temp.path(), &Values::from([("frame_rate".into(), "60".into())])).unwrap();
+        let reloaded = load_or_seed(temp.path()).unwrap();
+        assert_eq!(reloaded.get("frame_rate").map(String::as_str), Some("60"));
     }
 }

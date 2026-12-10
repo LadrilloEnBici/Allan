@@ -13,8 +13,7 @@
 //! `build/native/bin/x64`; both redistributable) go into `D3D12\` beside
 //! `larp.exe`. vkd3d-proton reads neither export.
 
-/// The version of the runtime in `D3D12\` (`D3D12_SDK_VERSION` of package
-/// 1.621.0 — adds retail Shader Model 6.10 and `dx::linalg` support).
+/// Agility SDK version loaded from `D3D12\` (`1.621.0`, SM 6.10 / `dx::linalg`).
 #[unsafe(no_mangle)]
 #[used]
 pub static D3D12SDKVersion: u32 = 621;

@@ -73,6 +73,19 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 
 export const launchFields: LaunchFieldMeta[] = [
   {
+    key: 'anrFrameGeneration',
+    label: 'Apex ANR Frame Generation (Beta V.B20)',
+    description:
+      'Generación de frames neuronal (apex-compute/ANR) vía Apex OptiScaler. Usa ~50% menos VRAM que DLSS FG (~214 MB en 4K) y funciona en RTX 20/30/40/50, GTX 16, AMD e Intel. Al activarlo desactiva automáticamente MFG-Unlocker y DLSS INT8 para evitar conflictos.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['2x', 'ANR 2×'],
+      ['3x', 'ANR 3×'],
+      ['4x', 'ANR 4×'],
+    ],
+  },
+  {
     key: 'xessFrameGeneration',
     label: 'Intel XeSS Frame Generation (experimental)',
     description: 'Uses MFG Unlocker with Intel XeSS. Overrides the upscaler to DLSS, enables the DLSS FG input and Reflex at launch. Restart the game after changing. Requires an RTX GPU and the bundled Intel runtimes. Off restores the normal settings below.',
@@ -518,6 +531,7 @@ export const postfxFields: string[] = [
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
+  'anrFrameGeneration',
   'xessFrameGeneration',
   'mfgMenuKey',
   'upscaler',

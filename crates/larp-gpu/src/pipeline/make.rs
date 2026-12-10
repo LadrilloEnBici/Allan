@@ -1275,8 +1275,23 @@ fn next() -> Arc<Pending> {
 /// 83,579 listed pipelines anew in 253 s.
 fn worker_count() -> usize {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let workers = (logical * 3 / 4).clamp(2, 24);
-    tracing::info!(workers, "host pipeline workers: started");
+    let override_workers = std::env::var("LARP_PIPELINE_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .map(|n| n.clamp(1, 32));
+    // During startup/loading bulk compiles the title is held at its menu with
+    // little CPU load of its own, so using `logical - 1` (e.g. 11 workers on a
+    // 12-thread CPU instead of 9) speeds up shader compilation ~20-25% while
+    // leaving 1 hardware thread for the UI/OS; during gameplay workers drop to
+    // THREAD_PRIORITY_BELOW_NORMAL via `sync_worker_priority`.
+    let workers = override_workers.unwrap_or_else(|| logical.saturating_sub(1).clamp(2, 24));
+    tracing::info!(
+        workers,
+        logical,
+        override_set = override_workers.is_some(),
+        "host pipeline workers: started"
+    );
     workers
 }
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.14-allan.3 — Faster Shader/Pipeline Loading, Apex ANR FG Beta, Radiance Cascades 2.5D Fix & Optimized 8 GB Defaults
+
+- **Faster shader & PSO compilation + per-driver Windows blob cache:**
+  - Scales pipeline compile workers to `logical_cores - 1` (up to 24, override via `LARP_PIPELINE_WORKERS`) for ~22% faster bulk pipeline builds.
+  - Per-driver Windows PSO cache folder (`blobs-win-<vendor>-<device>-<umd>`, opt-out `LARP_BLOB_CACHE_PER_DRIVER=0`) with O(1) one-time migration from legacy `blobs/` and fast bailout on `DRIVER_VERSION_MISMATCH` / `ADAPTER_NOT_FOUND` streaks.
+- **Apex ANR Frame Generation (Beta `V.B20`) integration:**
+  - Added 1-click runtime installer (`anr-fg`, 33 SHA-256 verified files) and `Off / 2× / 3× / 4×` toggle in **Upscaling & Frame Gen**.
+  - Automatic `.allan-anr-managed` staging, `.manu-backup` preservation, WebView2 lock-safe rename-aside cleanup, and automatic suppression of conflicting MFG-Unlocker / DLSS INT8 hooks.
+- **Radiance Cascades 2.5D fixes & lighting calibration:**
+  - Enabled G-Buffer capture whenever Radiance Cascades 2.5D is active (even with Ray Reconstruction off).
+  - Wired `pre_exposure`, positive depth `min_bias` anti-self-occlusion, and shadow-adaptive masking so sunlit surfaces no longer overexpose.
+- **New Allan 8 GB default profile (`settings.ini` + launcher defaults):**
+  - Fresh installs automatically seed Allan's tested Series S 8 GB baseline (`frame_rate = 30`, `upscaler = dlss`, `upscaler_mode = performance`, `dlssPreset = L`, `dlssInt8 = auto-precision`, `frame_generation = 3x`, `vram_guard = balanced`, `offload_cold_l0 = on`, `frame_pacing = stepped` @ `2.00 ms`, `reflex = boost`, zero `[untested]` pool overrides). Existing user `settings.ini` files are never overwritten.
+- **XeSS FG + DLSS INT8 compatibility fix:** automatically suppresses `LARP_DLSS_INT8` when Intel XeSS Frame Generation (`2x`/`3x`/`4x`) is selected so `MFGUnlocker.dll` always loads cleanly.
+- **Direct3D 12 Agility SDK `1.621.0` (`D3D12SDKVersion = 621`)** aligned across `vodka.exe`, launcher runtimes, and `scripts/get-runtimes.ps1`.
+
 ## 0.4.14 — City CPU Pack (+7% FPS), DualSense Adaptive Triggers & Haptics, DLAA / Ultra Quality, Simple F9 Overlay
 
 Drop-in update over `v0.4.13` with **zero shader-cache or PSO-cache invalidation**:

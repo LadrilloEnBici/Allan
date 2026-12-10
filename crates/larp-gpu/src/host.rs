@@ -14610,6 +14610,20 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
+    /// Stable per-adapter and per-UMD-driver identifier on Windows
+    /// (`vendor-device-umd`), used to keep D3D12 cached pipeline blobs
+    /// partitioned by GPU driver version.
+    pub(crate) fn adapter_driver_tag(&self) -> Option<String> {
+        let adapter = self.adapter.as_ref()?;
+        // SAFETY: plain DXGI queries on a live adapter.
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        let umd = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok()? as u64;
+        if umd == 0 {
+            return None;
+        }
+        Some(format!("{:04x}-{:04x}-{:016x}", desc.VendorId, desc.DeviceId, umd))
+    }
+
     /// Both of the system's memory groups for this process, in bytes: for
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what

@@ -42,7 +42,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed},
 };
 use std::sync::mpsc::{Sender, channel};
@@ -68,8 +68,10 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 
 /// The entries' folder: one of its own with the GPU capture library in
 /// the process, which the host takes no other run's pipelines with
-/// (`crate::pix`), and under vkd3d-proton one for each host the blobs are
-/// made for ([`vkd3d_host`]).
+/// (`crate::pix`), under vkd3d-proton one for each host the blobs are
+/// made for ([`vkd3d_host`]), and on native Windows one per GPU driver
+/// version ([`windows_host`]) so switching drivers neither discards earlier
+/// caches nor wastes disk I/O reading rejected blobs.
 fn entries() -> Option<&'static Path> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
@@ -80,12 +82,57 @@ fn entries() -> Option<&'static Path> {
                     dir.join("blobs-pix")
                 } else if let Some(host) = vkd3d_host() {
                     dir.join(format!("blobs-{host}"))
+                } else if let Some(tag) = windows_host() {
+                    let target = dir.join(format!("blobs-win-{tag}"));
+                    let legacy = dir.join("blobs");
+                    if !target.exists() && legacy.is_dir() {
+                        match std::fs::rename(&legacy, &target) {
+                            Ok(()) => tracing::info!(
+                                from = %legacy.display(),
+                                to = %target.display(),
+                                "pipeline blobs: migrated existing cache into per-driver Windows folder"
+                            ),
+                            Err(e) => tracing::warn!(
+                                error = %e,
+                                from = %legacy.display(),
+                                to = %target.display(),
+                                "pipeline blobs: could not migrate legacy cache folder; starting fresh per-driver cache"
+                            ),
+                        }
+                    }
+                    target
                 } else {
                     dir.join("blobs")
                 }
             })
             .as_path(),
     )
+}
+
+/// On native Windows, identifies the active GPU + UMD driver version so each
+/// installed driver keeps its own pipeline blob folder (`blobs-win-<tag>`).
+/// Set `LARP_BLOB_CACHE_PER_DRIVER=0` to revert to the shared `blobs/` folder.
+fn windows_host() -> Option<&'static str> {
+    static HOST: OnceLock<Option<String>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        if crate::host::on_wine() {
+            return None;
+        }
+        if std::env::var("LARP_BLOB_CACHE_PER_DRIVER")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+        {
+            return None;
+        }
+        let tag = crate::host::host()?.adapter_driver_tag()?;
+        tracing::info!(
+            folder = %format!("blobs-win-{tag}"),
+            driver_tag = %tag,
+            "pipeline blobs: per-driver Windows cache active"
+        );
+        Some(tag)
+    })
+    .as_deref()
 }
 
 /// Under vkd3d-proton, what it takes a cached blob by, as 16 hex digits:
@@ -454,6 +501,9 @@ pub(crate) fn passed_over() -> bool {
 
 /// Checks the cache during warming, before building the host description.
 pub(crate) fn pass_over_if_on_disk(name: &str) -> bool {
+    if DRIVER_MISMATCH_SKIP.load(Relaxed) {
+        return false;
+    }
     if WARMING.get().0 && on_disk(name) {
         WARMING.set((true, true));
         PASSED_OVER.fetch_add(1, Relaxed);
@@ -489,6 +539,9 @@ enum Found {
 fn read(name: &str) -> Found {
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
         return Found::Blob(blob.clone());
+    }
+    if DRIVER_MISMATCH_SKIP.load(Relaxed) {
+        return Found::Absent;
     }
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
@@ -586,6 +639,15 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 /// pipeline of the same name meanwhile is given this one.
 static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
 
+/// `D3D12_ERROR_ADAPTER_NOT_FOUND` (0x887C0001) and `D3D12_ERROR_DRIVER_VERSION_MISMATCH` (0x887C0002).
+const D3D12_ERROR_ADAPTER_NOT_FOUND_CODE: i32 = -2005139455;
+const D3D12_ERROR_DRIVER_VERSION_MISMATCH_CODE: i32 = -2005139454;
+/// When a migrated or shared cache folder holds stale blobs from another driver,
+/// stop paying disk read + validation overhead after 64 consecutive mismatches
+/// with zero successful loads, and rebuild directly into the folder.
+static MISMATCH_STREAK: AtomicU64 = AtomicU64::new(0);
+static DRIVER_MISMATCH_SKIP: AtomicBool = AtomicBool::new(false);
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
@@ -608,6 +670,7 @@ pub(crate) fn pipeline(
             };
             match made {
                 Ok(pso) => {
+                    MISMATCH_STREAK.store(0, Relaxed);
                     COUNTS.with_blob[kind].add(created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
@@ -622,10 +685,24 @@ pub(crate) fn pipeline(
                 }
                 Err(e) => {
                     invalidate_indexed(name);
+                    let code = e.code().0;
+                    if code == D3D12_ERROR_DRIVER_VERSION_MISMATCH_CODE || code == D3D12_ERROR_ADAPTER_NOT_FOUND_CODE {
+                        let streak = MISMATCH_STREAK.fetch_add(1, Relaxed) + 1;
+                        if streak >= 64
+                            && LOADED.load(Relaxed) == 0
+                            && !DRIVER_MISMATCH_SKIP.swap(true, Relaxed)
+                        {
+                            tracing::warn!(
+                                streak,
+                                error = %e,
+                                "pipeline blobs: 64 consecutive driver/adapter mismatches with 0 loads; skipping stale disk blob reads for this run and rebuilding cleanly"
+                            );
+                        }
+                    }
                     let first = {
                         let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
                         let first = refused.is_empty();
-                        *refused.entry(e.code().0).or_default() += 1;
+                        *refused.entry(code).or_default() += 1;
                         first
                     };
                     if first {

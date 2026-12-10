@@ -62,6 +62,7 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    pub anr_frame_generation: String,
     pub xess_frame_generation: String,
     pub mfg_menu_key: String,
     pub vram_guard: String,
@@ -87,8 +88,8 @@ impl Default for LaunchOptions {
             card_budget: None,
             ultimate_edition: false,
             vice_city_pack: false,
-            dlss_preset: DEFAULT.into(),
-            dlss_int8: "off".into(),
+            dlss_preset: "L".into(),
+            dlss_int8: "auto-precision".into(),
             rt: "hardware".into(),
             mip_bias: None,
             subrender_workers: 8,
@@ -102,18 +103,19 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            anr_frame_generation: "off".into(),
             xess_frame_generation: "off".into(),
             mfg_menu_key: "insert".into(),
-            vram_guard: "off".into(),
+            vram_guard: "balanced".into(),
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
             skip_rt_build: false,
             neural_denoiser: false,
             vrs_mode: "off".into(),
-            offload_cold_l0: false,
-            frame_pacing: "off".into(),
-            frame_pacing_offset_ms: 1.5,
+            offload_cold_l0: true,
+            frame_pacing: "stepped".into(),
+            frame_pacing_offset_ms: 2.0,
             scan_rtgi: false,
         }
     }
@@ -233,6 +235,10 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         let options = &self.launch;
+        ensure!(
+            matches!(options.anr_frame_generation.as_str(), "off" | "2x" | "3x" | "4x"),
+            "Choose a supported Apex ANR Frame Generation multiplier"
+        );
         ensure!(matches!(options.xess_frame_generation.as_str(), "off" | "2x" | "3x" | "4x"), "Choose a supported XeSS frame multiplier");
         ensure!(matches!(options.mfg_menu_key.as_str(), "keep" | "insert" | "backspace" | "f11"), "Choose a supported MFG menu key");
         ensure!(
@@ -480,10 +486,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dlss_int8_defaults_to_off_and_validates_modes() {
+    fn dlss_int8_defaults_and_validates_modes() {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
-        assert_eq!(config.launch.dlss_int8, "off");
+        assert_eq!(config.launch.dlss_int8, "auto-precision");
         for mode in [
             "off",
             "auto-precision",
@@ -519,9 +525,9 @@ mod tests {
     }
 
     #[test]
-    fn vram_guard_defaults_to_off_and_validates_profiles() {
+    fn vram_guard_defaults_and_validates_profiles() {
         let mut config = Config::default();
-        assert_eq!(config.launch.vram_guard, "off");
+        assert_eq!(config.launch.vram_guard, "balanced");
         for mode in ["off", "balanced", "aggressive"] {
             config.launch.vram_guard = mode.into();
             config.validate().unwrap();

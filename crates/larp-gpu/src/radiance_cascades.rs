@@ -103,10 +103,11 @@ struct CascadeParams {
     hdr_clamp: f32,
     ray_start: f32,
     ray_end: f32,
+    pre_exposure: f32,
 }
 
 const CONSTANTS: u32 = (size_of::<CascadeParams>() / 4) as u32;
-const _: () = assert!(CONSTANTS == 12);
+const _: () = assert!(CONSTANTS == 13);
 
 const CASCADE_HLSL: &str = r#"
 cbuffer Params : register(b0) {
@@ -122,6 +123,7 @@ cbuffer Params : register(b0) {
     float g_hdr_clamp;
     float g_ray_start;
     float g_ray_end;
+    float g_pre_exposure;
 };
 
 Texture2D<float4> g_color  : register(t0);
@@ -153,10 +155,11 @@ bool is_sky(float d) {
 
 float3 hemispheric_dome(float2 dir) {
     // Upward screen direction samples cool tropical sky; downward samples warm Vice ground bounce.
+    // Scaled by title pre-exposure so synthetic sky/ground fill matches scene-referred HDR color.
     float up = saturate(-dir.y * 0.5 + 0.5);
-    const float3 sky_col = float3(0.40, 0.58, 0.88);
-    const float3 gnd_col = float3(0.26, 0.21, 0.18);
-    return lerp(gnd_col, sky_col, up) * 0.55;
+    const float3 sky_col = float3(0.45, 0.64, 0.94);
+    const float3 gnd_col = float3(0.32, 0.26, 0.22);
+    return lerp(gnd_col, sky_col, up) * g_pre_exposure;
 }
 
 float4 sample_upper_probe(int2 upper_probe, int2 upper_grid, uint upper_stride, uint dir_idx) {
@@ -221,15 +224,28 @@ void main(uint3 tid : SV_DispatchThreadID) {
             continue;
         }
         float zs = linearize_depth(ds);
-        // Thickness-bounded screen-space occlusion test (avoids distant background bleeding).
+        // Thickness-bounded screen-space occlusion test with positive near-field bias so
+        // rays starting on the character's own torso/shadows do not self-intersect at dz ~ 0.
         float dz = z0 - zs;
-        float thickness = max(0.35, z0 * 0.14);
-        if (dz > -thickness * 0.15 && dz < thickness) {
+        float min_bias = max(0.06, z0 * 0.03);
+        float thickness = max(0.45, z0 * 0.16);
+        if (dz > min_bias && dz < thickness) {
             float3 lit = sanitize_hdr(g_color.Load(int3(si, 0)).rgb);
             float dist_atten = 1.0 / (1.0 + t * 0.015);
-            radiance = lit * dist_atten;
-            transmittance = 0.0;
-            break;
+            float luma = dot(lit, float3(0.2126, 0.7152, 0.0722));
+            if (luma < 0.02 * g_pre_exposure) {
+                // Dark / shadowed occluder: apply soft contact occlusion instead of hard black
+                // so sky dome and upper cascades still bounce soft indirect light onto the player.
+                radiance += lit * dist_atten * transmittance;
+                transmittance *= 0.48;
+                if (transmittance < 0.12) {
+                    break;
+                }
+            } else {
+                radiance += lit * dist_atten * transmittance;
+                transmittance = 0.0;
+                break;
+            }
         }
     }
 
@@ -280,6 +296,7 @@ cbuffer Params : register(b0) {
     float g_hdr_clamp;
     float g_ray_start;
     float g_ray_end;
+    float g_pre_exposure;
 };
 
 Texture2D<float4> g_color  : register(t0);
@@ -383,16 +400,20 @@ void main(uint3 tid : SV_DispatchThreadID) {
         contact_vis += (1.0 - occ * 0.55) * 0.25;
     }
 
-    // Calibrated hemispheric ambient floor for interiors & normal orientation.
-    const float3 sky_tint = float3(0.42, 0.58, 0.85);
-    const float3 gnd_tint = float3(0.28, 0.24, 0.20);
+    // Calibrated hemispheric ambient floor for interiors & normal orientation (pre-exposed).
+    const float3 sky_tint = float3(0.36, 0.50, 0.74);
+    const float3 gnd_tint = float3(0.24, 0.20, 0.17);
     const float3 interior_floor = float3(0.10, 0.10, 0.11);
-    float3 hemi = max(lerp(gnd_tint, sky_tint, up), interior_floor);
+    float3 hemi = max(lerp(gnd_tint, sky_tint, up), interior_floor) * g_pre_exposure;
 
-    float3 combined_irrad = (cascade_irrad * 0.82 + hemi * 0.18) * contact_vis;
-    float3 diffuse_albedo = max(albedo, float3(0.08, 0.08, 0.08));
-    float3 gi_linear = combined_irrad * diffuse_albedo * g_gi_intensity;
-    float3 gi_safe = soft_clamp_hdr(gi_linear, g_hdr_clamp);
+    float3 combined_irrad = (cascade_irrad * 0.72 + hemi * 0.28) * contact_vis;
+    // Shadow-adaptive mask: inject indirect GI mainly into shadows & interiors so
+    // already sunlit surfaces and neon never overexpose or trigger auto-exposure/bloom.
+    float src_luma = max(dot(max(src.rgb, 0.0), float3(0.2126, 0.7152, 0.0722)), 0.0) / max(g_pre_exposure, 0.05);
+    float shadow_mask = 1.0 / (1.0 + src_luma * 3.5);
+    float3 diffuse_albedo = max(albedo, float3(0.06, 0.06, 0.06));
+    float3 gi_linear = combined_irrad * diffuse_albedo * (g_gi_intensity * 1.25) * shadow_mask;
+    float3 gi_safe = soft_clamp_hdr(gi_linear, g_hdr_clamp * g_pre_exposure);
 
     g_out[tid.xy] = float4(src.rgb + gi_safe, src.a);
 }
@@ -425,6 +446,7 @@ struct Pass {
 static PASS: OnceLock<Option<Pass>> = OnceLock::new();
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
 static FRAMES_RUN: AtomicU64 = AtomicU64::new(0);
+static GBUF_MISSES: AtomicU64 = AtomicU64::new(0);
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {
@@ -660,12 +682,26 @@ pub(crate) fn record(
     render: [u32; 2],
     depth_inverted: bool,
     hdr: bool,
+    pre_exposure: f32,
 ) -> Option<ID3D12Resource> {
     let cfg = config();
     if !cfg.active || !hdr || GIVEN_UP.get().is_some() || render[0] < 64 || render[1] < 64 {
         return None;
     }
-    let gbuf = crate::rr::gather_for_rc(list, render)?;
+    let Some(gbuf) = crate::rr::gather_for_rc(list, render) else {
+        if GBUF_MISSES.fetch_add(1, Relaxed) == 60 && FRAMES_RUN.load(Relaxed) == 0 {
+            tracing::warn!(
+                render = format_args!("{}x{}", render[0], render[1]),
+                "radiance cascades: G-Buffer not captured after 60 upscaler dispatches (check OMSetRenderTargets pass formats)"
+            );
+        }
+        return None;
+    };
+    let pre_exposure = if pre_exposure.is_finite() && pre_exposure > 0.0 {
+        pre_exposure.clamp(0.1, 16.0)
+    } else {
+        1.0
+    };
     // SAFETY: live D3D12 resources for this dispatch.
     let color = unsafe { ID3D12Resource::from_raw_borrowed(&color_raw) }?;
     let depth = unsafe { ID3D12Resource::from_raw_borrowed(&depth_raw) }?;
@@ -785,6 +821,7 @@ pub(crate) fn record(
         hdr_clamp: cfg.hdr_clamp,
         ray_start: 48.0,
         ray_end: 220.0,
+        pre_exposure,
     };
 
     // Pass 1: Cascade 3 (8x8 probe grid, 64 rays, 48..220 px + hemispheric dome) -> cascade_a
@@ -863,7 +900,17 @@ pub(crate) fn record(
     list.keep(&cascade_b);
     list.keep(&lit_out);
     state.after_foreign(list);
-    FRAMES_RUN.fetch_add(1, Relaxed);
+    if FRAMES_RUN.fetch_add(1, Relaxed) == 0 {
+        tracing::info!(
+            full = format_args!("{full_w}x{full_h}"),
+            half = format_args!("{half_w}x{half_h}"),
+            pre_exposure,
+            albedo_fmt = albedo_fmt.0,
+            normals_fmt = normals_fmt.0,
+            oct24 = gbuf.oct24,
+            "radiance cascades: first 4-level 2.5D GI frame dispatched"
+        );
+    }
     Some(lit_out)
 }
 

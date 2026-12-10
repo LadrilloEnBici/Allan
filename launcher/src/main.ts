@@ -284,7 +284,16 @@ function dlssFgStackState(): {
 
 /** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
-  if (config.launch.xessFrameGeneration !== 'off' && ['upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker'].includes(key)) {
+  if (
+    config.launch.anrFrameGeneration !== 'off' &&
+    ['frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker', 'dlssInt8', 'xessFrameGeneration', 'mfgMenuKey'].includes(key)
+  ) {
+    return {
+      disabled: true,
+      offHint: 'Controlado por Apex ANR Frame Generation (Beta) al iniciar. Apagá ANR FG para usar este ajuste.',
+    }
+  }
+  if (config.launch.xessFrameGeneration !== 'off' && ['anrFrameGeneration', 'upscaler', 'frame_generator', 'frame_generation', 'reflex', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: 'Controlled by experimental XeSS Frame Generation at launch. Turn XeSS off to use this setting.' }
   }
   const up = settingValue('upscaler')
@@ -1492,10 +1501,11 @@ function renderUpscalingCallout(): string {
 }
 
 function renderDlssRuntimeCallouts(): string {
-  if (!runtimesChecked || getFieldDimState('dlssInt8').disabled) return ''
+  if (!runtimesChecked) return ''
   const features = [
-    { enabled: settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
-    { enabled: config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
+    { enabled: config.launch.anrFrameGeneration !== 'off', id: 'anr-fg', label: 'Apex ANR Frame Generation (Beta)' },
+    { enabled: !getFieldDimState('ray_reconstruction').disabled && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
+    { enabled: !getFieldDimState('dlssInt8').disabled && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
   ]
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling

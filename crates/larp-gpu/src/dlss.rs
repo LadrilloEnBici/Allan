@@ -1561,7 +1561,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
         let fov = read(desc, 0x1A4);
         let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
-        let rc_color = crate::radiance_cascades::record(list, state, color, depth, render, depth_inverted, hdr);
+        let rc_color = crate::radiance_cascades::record(
+            list,
+            state,
+            color,
+            depth,
+            render,
+            depth_inverted,
+            hdr,
+            pre_exposure,
+        );
         let color = rc_color.as_ref().map_or(color, |r| {
             list.keep(r);
             r.as_raw()

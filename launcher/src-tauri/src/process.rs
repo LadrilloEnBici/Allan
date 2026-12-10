@@ -297,6 +297,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     config::validate_path("bindings", &paths.bindings)?;
     let data = config::data_dir(&paths.data_dir)?;
+    let _ = settings::load_or_seed(&data);
     let _ = crate::rt_bypass::sync_settings_ini(&data, &config.launch);
     crate::rt_bypass::sync_shaders(root, Some(&dir), &config.launch)?;
     child.env("LARP_DATA_DIR", data);
@@ -342,24 +343,36 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
     let launch = &config.launch;
-    let mfg = resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?;
-    crate::manu_mfg::prepare(root, mfg.as_deref(), launch)?;
-    if let Some(mfg) = mfg {
-        child.env("LARP_MFG_UNLOCKER", mfg);
-        // VODKA already configures the unlocker: keep its first-launch menu closed.
-        let ini = root.join(MFG_UI_INI);
-        let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
-            if let Err(error) = fs::write(&ini, seen) {
-                eprintln!("could not write {}: {error}", ini.display());
+    let anr_active = launch.anr_frame_generation != "off";
+    crate::anr_fg::prepare(root, launch)?;
+    if anr_active {
+        // Apex ANR FG (via Apex OptiScaler) replaces nvngx_dlssg.dll and spoofs
+        // Streamline directly; suppress MFG Unlocker and DLSS INT8 to prevent
+        // conflicting swap-chain/NGX hooks.
+        child
+            .env("LARP_FRAME_GENERATOR", "dlss")
+            .env("LARP_FRAME_GENERATION", &launch.anr_frame_generation)
+            .env("LARP_REFLEX", "on");
+    } else {
+        let mfg = resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?;
+        crate::manu_mfg::prepare(root, mfg.as_deref(), launch)?;
+        if let Some(mfg) = mfg {
+            child.env("LARP_MFG_UNLOCKER", mfg);
+            // VODKA already configures the unlocker: keep its first-launch menu closed.
+            let ini = root.join(MFG_UI_INI);
+            let text = fs::read_to_string(&ini).unwrap_or_default();
+            if let Some(seen) = mfg_menu_marked_seen(&text) {
+                if let Err(error) = fs::write(&ini, seen) {
+                    eprintln!("could not write {}: {error}", ini.display());
+                }
             }
         }
-    }
-    if launch.xess_frame_generation != "off" {
-        child.env("LARP_UPSCALER", "dlss")
-            .env("LARP_FRAME_GENERATOR", "dlss")
-            .env("LARP_FRAME_GENERATION", "2x")
-            .env("LARP_REFLEX", "on");
+        if launch.xess_frame_generation != "off" {
+            child.env("LARP_UPSCALER", "dlss")
+                .env("LARP_FRAME_GENERATOR", "dlss")
+                .env("LARP_FRAME_GENERATION", "2x")
+                .env("LARP_REFLEX", "on");
+        }
     }
     if launch.resolution != DEFAULT {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
@@ -368,7 +381,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
-    if launch.dlss_int8 != "off" {
+    if !anr_active && launch.xess_frame_generation == "off" && launch.dlss_int8 != "off" {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
@@ -1077,6 +1090,7 @@ mod tests {
             ..Default::default()
         };
 
+        config.launch.dlss_int8 = "off".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         assert!(child.get_envs().all(|(key, value)| {
             !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
@@ -1113,6 +1127,7 @@ mod tests {
             },
             ..Default::default()
         };
+        config.launch.vram_guard = "off".into();
         config.launch.card_budget = Some(7700);
 
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
