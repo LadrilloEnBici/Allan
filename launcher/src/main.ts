@@ -12,6 +12,7 @@ import {
   autoCenterOptions,
   friendlyDescriptions,
   gameTabLaunchFields,
+  dualsenseFields,
   gameTabPathKeys,
   graphicsTabFields,
   icons,
@@ -83,9 +84,11 @@ const TITLE_CASE: Values = {
   on: 'On',
   boost: 'Boost',
   hardware: 'Hardware',
+  native: 'Native / DLAA',
   quality: 'Quality',
   balanced: 'Balanced',
   performance: 'Perf',
+  'ultra quality': 'Ultra Quality',
   'ultra performance': 'Ultra Perf',
   '2x': '2×',
   '3x': '3×',
@@ -138,7 +141,8 @@ let pathStates: Record<keyof Paths, PathCheckState> = {
   bindings: { state: 'optional', detail: 'Optional' },
   shaderReplace: { state: 'optional', detail: 'Auto' },
 }
-let notice: { text: string; error: boolean } | undefined
+type NoticeAction = { label: string; action: string; primary?: boolean }
+let notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
 let logLines: StoredLogLine[] = []
 let logFilter: LogFilter = 'all'
 let autoScroll = true
@@ -335,9 +339,72 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
  * Notices & Instant Auto-Save Persistence
  * ============================================================================ */
 
-function setNotice(text?: unknown, error = false): void {
-  notice = text === undefined || text === '' ? undefined : { text: String(text), error }
+function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): void {
+  notice = text === undefined || text === '' ? undefined : { text: String(text), error, actions }
   renderNotice()
+}
+
+function refineFailureNotice(raw: string): { text: string; actions: NoticeAction[] } {
+  const isGpuReset = /0x887a000[567]|gpu driver reset|device removed/i.test(raw)
+  const isVramOrOom = /0xc0000409|out of vram/i.test(raw)
+  const missingFixes = setupChecks.filter(c => c.fix && c.id !== 'gpu' && c.id !== 'driver')
+  const warnings = setupChecks.filter(c => (c.status === 'bad' || c.status === 'warn') && !c.fix)
+
+  const actions: NoticeAction[] = []
+  if (missingFixes.length > 0) {
+    actions.push({ label: `Apply missing fixes (${missingFixes.length})`, action: 'setup-apply-all', primary: true })
+    actions.push({ label: 'Open PC Setup', action: 'notice-open-setup' })
+  }
+
+  if (isGpuReset || isVramOrOom) {
+    const code = /0x887a0006/i.test(raw)
+      ? '0x887A0006'
+      : /0x887a0007/i.test(raw)
+        ? '0x887A0007'
+        : isVramOrOom
+          ? '0xC0000409'
+          : '0x887A0005'
+    const prefix = isVramOrOom
+      ? `Out of VRAM / memory (${code})`
+      : `GPU Driver Reset / Device Removed (${code})`
+
+    if (missingFixes.length > 0) {
+      const names = missingFixes.map(c => c.title).join(', ')
+      return {
+        text: `${prefix}: ${missingFixes.length} PC Setup ${missingFixes.length === 1 ? 'fix is' : 'fixes are'} not applied yet (${names}). Apply them below and try again.`,
+        actions: [...actions, { label: 'Open Logs Folder', action: 'open-logs' }],
+      }
+    }
+
+    // All PC Setup fixes are already applied — only suggest settings not yet lowered.
+    const tips: string[] = []
+    const tex = Number(settingValue('texture_detail') ?? '0')
+    if (!Number.isNaN(tex) && tex >= 0) tips.push('lower Texture Detail (-1 or -2)')
+    const fg = String(settingValue('frame_generation') ?? 'off').toLowerCase()
+    if (fg !== 'off' && fg !== '0') tips.push('try Frame Generation Off')
+    const mode = String(settingValue('upscaler_mode') ?? '').toLowerCase()
+    if (mode === 'native' || mode === 'ultra quality' || mode === 'quality') {
+      tips.push('lower Upscaler Mode to Balanced or Performance')
+    }
+    const rt = String(settingValue('ray_tracing') ?? '').toLowerCase()
+    if (rt !== 'off' && rt !== '0') tips.push('try Ray Tracing Off to test stability')
+    if (warnings.length > 0) {
+      tips.push(`check ${warnings.map(w => w.title).join(', ')} in PC Setup`)
+    }
+    tips.push('close browsers and overlays (Discord, GeForce Experience, RivaTuner)')
+
+    const nextStep = tips.length > 0 ? `To reduce GPU memory pressure: ${tips.join('; ')}.` : ''
+    return {
+      text: `${prefix}: your PC Setup checks already pass. ${nextStep} If it keeps happening, share your logs from Open Logs Folder.`,
+      actions: [
+        { label: 'Open Graphics Settings', action: 'notice-open-graphics', primary: true },
+        { label: 'Open Logs Folder', action: 'open-logs' },
+      ],
+    }
+  }
+
+  actions.push({ label: 'Open Logs Folder', action: 'open-logs' })
+  return { text: raw, actions }
 }
 
 function renderNotice(): void {
@@ -349,7 +416,12 @@ function renderNotice(): void {
   }
   host.hidden = false
   host.classList.toggle('error', notice.error)
-  host.innerHTML = `<span>${esc(notice.text)}</span>
+  const actionsHtml = notice.actions?.length
+    ? `<div class="notice-actions">${notice.actions
+        .map(a => `<button type="button" class="btn sm${a.primary ? ' primary' : ''}" data-action="${esc(a.action)}"><span>${esc(a.label)}</span></button>`)
+        .join('')}</div>`
+    : ''
+  host.innerHTML = `<div class="notice-body"><span>${esc(notice.text)}</span>${actionsHtml}</div>
     <button type="button" class="notice-close" data-action="dismiss-notice" aria-label="Dismiss notice">${icons.close}</button>`
 }
 
@@ -761,9 +833,26 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
+/** The game asserts at a native render size on Series S, so Native / DLAA is Series X only. */
+function isSeriesS(): boolean {
+  return config.launch.console === 'series-s'
+}
+
+/** A setting's choices as this console can take them. */
+function choicesFor(key: string, choices: string[]): string[] {
+  return key === 'upscaler_mode' && isSeriesS() ? choices.filter(c => c !== 'native') : choices
+}
+
+/** On Series S a saved Native / DLAA becomes Quality. */
+function dropNativeOnSeriesS(): void {
+  if (isSeriesS() && settingValue('upscaler_mode') === 'native') {
+    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Series X only)')
+  }
+}
+
 function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const def = definitions.get('upscaler_mode')
-  const choices = def?.choices ?? ['quality', 'balanced', 'performance', 'ultra performance']
+  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'])
   const current = settingValue('upscaler_mode')
   const opts: [string, string][] = [
     ['default', 'Auto'],
@@ -1162,7 +1251,7 @@ function renderTitleSettingRow(def: Definition): string {
         : 'Auto'
     const opts: [string, string][] = [
       ['default', defaultLabel],
-      ...def.choices.map(choice => [choice, formatChoiceLabel(choice)] as [string, string]),
+      ...choicesFor(def.key, def.choices).map(choice => [choice, formatChoiceLabel(choice)] as [string, string]),
     ]
     const attr = isRes ? 'data-option="resolution"' : `data-setting="${esc(def.key)}"`
     controlHtml = `
@@ -1744,6 +1833,11 @@ function renderKeybindsTab(): string {
         <span class="callout-icon">${icons.info}</span>
         <span class="callout-text"><strong>In-game preset: Classic.</strong> Make sure GTA VI's in-game controller scheme (<strong>Pause → Settings → Controls</strong>) is set to <strong>Classic</strong> so <strong>Shift</strong> sprints, <strong>Ctrl</strong> crouches, <strong>Space</strong> jumps, and PC key prompts match your bindings.</span>
       </div>
+    </div>
+
+    <div class="adv-section">
+      <h3 class="adv-section-title">DualSense Controller</h3>
+      <div class="flat-rows">${dualsenseFields.map(renderFieldByKey).join('')}</div>
     </div>
 
     <div class="adv-section">
@@ -2767,6 +2861,7 @@ async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
   if (key === 'xessFrameGeneration' && value !== 'off') config.launch.useMfgUnlocker = true
+  if (key === 'console') dropNativeOnSeriesS()
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
@@ -2968,6 +3063,7 @@ async function applySetupFix(id: string): Promise<boolean> {
           config.launch.console = preset.console
           await saveConfig('Console: Series S')
         }
+        dropNativeOnSeriesS()
         if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
           saveTitleSetting('texture_detail', preset.texture, 'Texture Detail')
           await flushSettingWrites('Recommended settings')
@@ -3125,6 +3221,13 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
   switch (name) {
     case 'dismiss-notice':
       setNotice()
+      break
+    case 'notice-open-setup':
+      selectTab('Setup')
+      break
+    case 'notice-open-graphics':
+      settingsTab = 'graphics'
+      selectTab('Settings')
       break
     case 'hero-play':
     case 'topbar-launch':
@@ -3298,7 +3401,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.4.13-allan.5'
+  const version = boot?.appVersion || '0.4.14-allan.1'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -3880,7 +3983,7 @@ function mountShell(): void {
           </nav>
           <div class="rail-footer">
             <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-              <span class="rail-update-ver">v0.4.13-allan.5</span>
+              <span class="rail-update-ver">v0.4.14-allan.1</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>
@@ -3934,7 +4037,12 @@ async function main(): Promise<void> {
       if (!process.active) {
         stopping = false
         telemetry.startedAt = null
-        setNotice(process.message, process.failed)
+        if (process.failed && process.message) {
+          const refined = refineFailureNotice(process.message)
+          setNotice(refined.text, true, refined.actions)
+        } else {
+          setNotice(process.message, process.failed)
+        }
         if (process.kind === 'play') void refreshSettings()
       }
       updateChrome()

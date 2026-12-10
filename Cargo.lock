@@ -239,7 +239,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "thiserror",
+ "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "larp-deflate"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -284,14 +292,17 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "larp-core",
+ "larp-deflate",
  "larp-formats",
  "larp-game",
  "larp-gpu",
  "larp-loader",
+ "larp-opus",
  "larp-pe",
  "larp-tracy",
  "opus-pure",
  "tracing",
+ "windows",
  "windows-sys",
  "zlib-rs",
 ]
@@ -309,6 +320,13 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows-sys",
+]
+
+[[package]]
+name = "larp-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

@@ -55,6 +55,10 @@ pub struct LaunchOptions {
     pub lazy_pipelines: bool,
     pub perf_overlay: bool,
     pub ultrawide: bool,
+    pub ds_triggers: bool,
+    pub ds_trigger_strength: String,
+    pub ds_lightbar: String,
+    pub ds_haptics: bool,
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
@@ -90,6 +94,10 @@ impl Default for LaunchOptions {
             lazy_pipelines: false,
             perf_overlay: false,
             ultrawide: false,
+            ds_triggers: true,
+            ds_trigger_strength: "strong".into(),
+            ds_lightbar: "dynamic".into(),
+            ds_haptics: true,
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
@@ -369,6 +377,23 @@ pub fn data_dir(path: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+pub fn is_launcher_exe(path: &Path) -> bool {
+    let by_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            n.eq_ignore_ascii_case("vodka-launcher.exe")
+                || n.eq_ignore_ascii_case("larp-launcher.exe")
+        });
+    if by_name {
+        return true;
+    }
+    if let (Ok(given), Ok(current)) = (path.canonicalize(), std::env::current_exe().and_then(|p| p.canonicalize())) {
+        return given == current;
+    }
+    false
+}
+
 pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     match key {
         "gameDir" => {
@@ -384,6 +409,10 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
                 "Select the VODKA executable (vodka.exe)"
+            );
+            ensure!(
+                !is_launcher_exe(path),
+                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
             );
         }
         "dataDir" => {

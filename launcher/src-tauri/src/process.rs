@@ -240,6 +240,10 @@ fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
 
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let paths = &config.paths;
+    ensure!(
+        !config::is_launcher_exe(&paths.larp_exe),
+        "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+    );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
     child
@@ -424,6 +428,20 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_FRAME_PACING_OFFSET_MS",
             format!("{:.2}", launch.frame_pacing_offset_ms),
         );
+    // DualSense: left unset when on, so they turn on only while a PlayStation
+    // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
+    if !launch.ds_triggers {
+        child.env("LARP_DS_TRIGGERS", "0");
+    }
+    if !launch.ds_haptics {
+        child.env("LARP_DS_HAPTICS", "0");
+    }
+    if matches!(launch.ds_trigger_strength.as_str(), "strong" | "medium" | "weak" | "off") {
+        child.env("LARP_DS_TRIGGER_STRENGTH", &launch.ds_trigger_strength);
+    }
+    if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
+        child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
+    }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
     }

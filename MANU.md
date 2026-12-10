@@ -1,6 +1,6 @@
 # Allan (Vodka Manu)
 
-Custom fork based on skuza-oss/vodka 0.4.13 (commit `71d68b8`). Original authorship and GPL-3.0-or-later license retained.
+Custom fork based on skuza-oss/vodka 0.4.14 (commit `e665d89`). Original authorship and GPL-3.0-or-later license retained.
 
 ## Experimental XeSS integration
 
