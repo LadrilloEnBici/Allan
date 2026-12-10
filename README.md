@@ -1,11 +1,18 @@
 # Allan
 
-**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.14, commit `e665d89`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
+**Allan** is a custom Windows x64 fork of [**VODKA** (`skuza-oss/vodka` v0.4.15, commit `7c48fd8`)](https://github.com/skuza-oss/vodka) by **skuza** — itself a high-performance standalone fork of `larp` ([larpcity/larp](https://github.com/larpcity/larp) / [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)), an Xbox Series compatibility layer.
 
 Upstream VODKA community: **[Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[Support skuza on Ko-fi](https://ko-fi.com/skuza)**
 
-This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and currently adds:
-- Experimental **Intel XeSS Frame Generation (XeMFG 2×–4×)** integration in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) and user-supplied [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtimes (`libxess_fg.dll`, `libxell.dll`).
+This fork retains full upstream authorship and **GPL-3.0-or-later** licensing, and adds a full suite of **8 GB VRAM, Frame Generation, RT/GI, shader-loading, and UI upgrades**:
+- **Multi-Engine Frame Generation (`DLSS FG` / `Intel XeSS FG 2×–4×` / `Apex ANR FG Beta`)**:
+  - **Intel XeSS Frame Generation (XeMFG 2×–4×)** in `vodka-launcher` via [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) + [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) (`libxess_fg.dll`, `libxell.dll`), with automatic `LARP_DLSS_INT8` conflict suppression.
+  - **Apex ANR Frame Generation (Beta `V.B20`)** (`Off` / `2×` / `3×` / `4×`) with 1-click SHA-256 verified runtime installer (`anr-fg`), `.allan-anr-managed` staging, `.manu-backup` preservation, and WebView2 lock-safe cleanup.
+- **Faster Shader & PSO Compilation + Per-Driver Windows Blob Cache**:
+  - Scales pipeline compile workers to `logical_cores - 1` (up to 24, override via `LARP_PIPELINE_WORKERS`) for ~22% faster bulk pipeline builds.
+  - Per-driver Windows PSO cache folder (`blobs-win-<vendor>-<device>-<umd>`, opt-out `LARP_BLOB_CACHE_PER_DRIVER=0`) with O(1) one-time migration and fast bailout on `DRIVER_VERSION_MISMATCH` / `ADAPTER_NOT_FOUND` streaks.
+- **Tested 8 GB Default Profile (`settings.ini` + Launcher Defaults)**:
+  - Fresh installs automatically seed Allan's tested Series S 8 GB baseline (`frame_rate = 30`, `upscaler = dlss`, `upscaler_mode = performance`, `dlssPreset = L`, `dlssInt8 = auto-precision`, `frame_generation = 3x`, `vram_guard = balanced`, `offload_cold_l0 = on`, `frame_pacing = stepped` @ `2.00 ms`, `reflex = boost`, zero `[untested]` pool overrides) without ever overwriting existing user configs.
 - **VRAM Guard (8 GB)** (`Off` / `8 GB Balanced` / `8 GB XeFG`) across both launcher and engine (`vodka.exe`):
   - Caps `--card-budget` (6700 MB / 6400 MB) and tunes `LARP_KEPT_MIPS_MB` (96 / 64), `LARP_TEX_BLOCK_MB=16`, and `LARP_BURY_LAG` (32 / 24).
   - **Dynamic Auto-Mip Clamping (`LARP_AUTO_TEXTURE_DROP=1|2`)** with hysteresis (`>=90%` for 3 s steps mip drop up; `<=78%` for 8 s restores full detail, always preserving the player's manual `texture_detail` floor).
