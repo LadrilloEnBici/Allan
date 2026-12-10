@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.15-allan.13 — Lower Shader VGPR Pressure (Pure Code Sinking & Register-Aware LICM)
+
+- **DXIL Pure Code Sinking (`opt.rs::sink_pure_to_use`):**
+  - Sinks pure single-lane instructions (`Bin`, `Cast`, `Cmp`, `Select`, `Gep`, and single-lane ALU intrinsics) down the dominator tree to the lowest common dominator of their uses, cutting live VGPR ranges across branches, barriers, texture fetches, and RT calls while avoiding wasted ALU on untaken paths.
+  - Strictly loop-safe (`Tree::innermost_loop_headers` prevents sinking into deeper, sibling, or irreducible loops) and register-pressure-guarded (keeps `Op::Extract` next to wide 4-VGPR loads and never sinks an instruction that would force `≥ 2` non-sinkable dead operands live-out).
+- **Register-Pressure-Aware Loop Hoisting (`opt.rs::hoist_loop_invariant`):**
+  - Stops hoisting zero-cost / hardware-folded operations (`Bitcast`, `Extract`, and immediate-constant integer offsets/masks/shifts) out of loops unless they feed a non-trivial hoisted instruction (such as a load, handle, or multiply), preventing unnecessary live-in VGPR bloat across heavy lighting/RT loops.
+- **Dead-Extract Hardening (`opt.rs::narrow_raw_loads`):**
+  - Restricted lane-shift rewriting to live reachable block bodies, fixing a latent underflow on dead `Op::Extract` entries left in `Module::insts`.
+- **Packaged as `Allan Launcher v13.exe` + `allan.exe` (Fat LTO):**
+  - Verified with **152/152** `larp-shader` tests (including all 400-seed differential optimizer fuzz tests and DXIL validation). Shaders automatically re-translate once on first launch / **Prepare Shaders**.
+
 ## 0.4.15-allan.12 — Prioritize Physical RAM Over Page File (Soft Working-Set Floor & Memory Priority)
 
 - **Windows RAM Residency Priority (`LARP_RAM_PRIORITY=1`, enabled by default):**
