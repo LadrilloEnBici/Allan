@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.15-allan.5 — Fix Overbright Hair / Specular Bake Artifact in Bandaid CPU Profile
+
+- **Fixed overbright specular glare on character hair in `Bandaid CPU (S)`:**
+  - Hardened `LARP_PIPE_SKIP=wide` in `crates/larp-gpu/src/pipeline/make.rs` to require `p.is_async_geometry()` so no-depth / `rts=0` graphics pipelines (character hair-strand & skin specular bakes drawn once at load) are never skipped.
+  - Removed `LARP_PIPE_SKIP=wide` from the `Bandaid CPU (S)` launcher profile (`process.rs`), keeping 100% of the visual-artifact-free CPU & startup optimizations (`LARP_THREADS_AUTO=1`, `LARP_CORES=smt`, `LARP_QOS=high`, `LARP_NO_BOOST=1`, `LARP_WARM=used`, `LARP_PIPE_PRELOAD=1`, `LARP_ARENA_KEEP=256`, `LARP_AUDIO_BUFFER_MS=80`).
+
 ## 0.4.15-allan.4 — Bandaid CPU Console Profile (`Series S · Bandaid CPU`) & 100% English Launcher UI
 
 - **New Console Profile: `Bandaid CPU (S)` (`series-s-bandaid`):**

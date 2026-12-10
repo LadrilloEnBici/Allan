@@ -235,7 +235,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Console Profile',
     description:
-      'Series S uses less VRAM and hits higher FPS more easily. Series S · Bandaid CPU runs Series S with dasidk/bandaid CPU optimizations (SMT primary-core placement, topology thread sizing, no wake-boost preemption, used-only pipeline warm-up & async wide skip, 256 MB arena page keep). Series X uses higher console presets.',
+      'Series S uses less VRAM and hits higher FPS more easily. Bandaid CPU (S) runs Series S with dasidk/bandaid CPU optimizations (SMT primary-core placement, topology thread sizing, no wake-boost preemption, used-only pipeline warm-up & preload, 256 MB arena page keep) with identical visuals. Series X uses higher console presets.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],

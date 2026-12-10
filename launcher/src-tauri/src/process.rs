@@ -423,7 +423,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .env("LARP_NO_BOOST", "1")
             .env("LARP_WARM", "used")
             .env("LARP_PIPE_PRELOAD", "1")
-            .env("LARP_PIPE_SKIP", "wide")
             .env("LARP_ARENA_KEEP", "256")
             .env("LARP_AUDIO_BUFFER_MS", "80");
     }

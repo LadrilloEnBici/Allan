@@ -367,11 +367,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // Non-lasting quad mask variants seamlessly fall back to their base
         // pipeline (`draw::State::quad_pipeline`) while workers finish building
         // them (#1640), eliminating multi-second title-thread stalls.
-        // bandaid (`LARP_PIPE_SKIP=wide`): also skip synchronous waits on
-        // non-lasting graphics draws while background workers compile them,
-        // preventing 100-470 ms mid-game stutters on unseen graphics shaders.
+        // Never skip no-depth / rts=0 graphics pipelines (hair strand & skin
+        // specular bakes run once at load and stay overbright/broken if dropped);
+        // `p.is_async_geometry()` already restricts async compilation to safe
+        // depth-tested world geometry & shadow PSOs.
         let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-        let skip_wide = pipe_skip_wide() && !p.computes() && !p.lasting() && !wait_all_graphics();
+        let skip_wide = pipe_skip_wide() && p.is_async_geometry() && !wait_all_graphics();
         if !skip_quad && !skip_wide && (!p.is_async_geometry() || wait_all_graphics()) {
             wait_for(p, frame);
         }
