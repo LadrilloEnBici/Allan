@@ -59,6 +59,7 @@ export interface LaunchOptions {
   neuralDenoiser: boolean
   vrsMode: string
   offloadColdL0: boolean
+  prioritizeRam: boolean
   framePacing: string
   framePacingOffsetMs: number
   rtHalfRate: string

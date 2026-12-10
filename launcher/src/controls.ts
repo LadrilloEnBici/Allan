@@ -210,6 +210,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'prioritizeRam',
+    label: 'Prioritize RAM Over Page File',
+    description:
+      'Hints Windows (LARP_RAM_PRIORITY=1) to keep game memory, Cold L0 textures, and shader caches in physical RAM via normal memory priority and a safe soft working-set floor (leaves at least 4 GiB free for Windows, never hard-locks RAM), and keeps shadow caches warm longer on 16+ GB systems.',
+    control: 'toggle',
+  },
+  {
     key: 'framePacing',
     label: 'Step Frame Pacing',
     description:
@@ -549,7 +556,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     id: 'gfx-vram',
     title: 'VRAM & Memory',
     subtitle: 'Recommended for 8 GB GPUs to prevent texture stutters and out-of-memory resets.',
-    keys: ['texture_detail', 'vramGuard', 'offloadColdL0'],
+    keys: ['texture_detail', 'vramGuard', 'offloadColdL0', 'prioritizeRam'],
   },
   {
     id: 'gfx-postfx',

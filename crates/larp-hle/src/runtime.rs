@@ -249,3 +249,187 @@ pub fn use_console_timers() {
         tracing::info!("bandaid: process High QoS active (LARP_QOS=high; EcoQoS disabled)");
     }
 }
+
+/// Whether RAM-over-pagefile prioritization is enabled (`LARP_RAM_PRIORITY`,
+/// enabled by default unless explicitly set to `0`/`off`/`false`).
+pub fn ram_priority_enabled() -> bool {
+    !std::env::var("LARP_RAM_PRIORITY").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false"
+        )
+    })
+}
+
+/// Computes a safe, non-hard-locked `(min_ws, max_ws)` soft working-set range
+/// (in bytes) from installed and currently available physical RAM.
+///
+/// Always leaves at least 4 GiB of free physical RAM untouched for Windows,
+/// DWM, and the GPU driver, caps the soft floor at `min(total / 2, 12 GiB)`,
+/// and returns `None` if fewer than 5 GiB of physical RAM are free.
+fn compute_working_set_target(total_phys: u64, avail_phys: u64) -> Option<(usize, usize)> {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    const ALIGN: u64 = 64 * MIB;
+    const OS_RESERVE: u64 = 4 * GIB;
+    const MAX_MIN_WS: u64 = 12 * GIB;
+    const MAX_MAX_WS: u64 = 24 * GIB;
+
+    let headroom = avail_phys.saturating_sub(OS_RESERVE);
+    if headroom < GIB {
+        return None;
+    }
+
+    let min_raw = headroom.min(total_phys / 2).min(MAX_MIN_WS);
+    let min_ws = (min_raw & !(ALIGN - 1)).max(GIB);
+
+    let max_cap = total_phys.saturating_sub(2 * GIB).min(MAX_MAX_WS);
+    let max_raw = avail_phys
+        .saturating_sub(2 * GIB)
+        .max(min_ws.saturating_add(2 * GIB))
+        .min(max_cap)
+        .max(min_ws.saturating_add(ALIGN));
+    let max_ws = (max_raw & !(ALIGN - 1)).max(min_ws.saturating_add(ALIGN));
+
+    Some((usize::try_from(min_ws).ok()?, usize::try_from(max_ws).ok()?))
+}
+
+/// Hints the Windows Memory Manager to keep `allan.exe` resident in physical
+/// RAM rather than proactively trimming cold pages (such as Cold L0 textures,
+/// shadow buffers, and shader caches) to `pagefile.sys`.
+///
+/// Uses only safe, non-privileged soft hints (`ProcessMemoryPriority =
+/// MEMORY_PRIORITY_NORMAL` and `SetProcessWorkingSetSizeEx` with `flags = 0`),
+/// never hard-locking pages (`VirtualLock` / `QUOTA_LIMITS_HARDWS_MIN_ENABLE`),
+/// so it cannot require admin rights or trigger out-of-memory failures.
+pub fn prioritize_ram() {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Memory::{
+        GetProcessWorkingSetSizeEx, SetProcessWorkingSetSizeEx,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL,
+        ProcessMemoryPriority, SetProcessInformation,
+    };
+
+    if !ram_priority_enabled() {
+        tracing::info!("ram priority: disabled (LARP_RAM_PRIORITY=0)");
+        return;
+    }
+
+    // SAFETY: pseudo-handle for current process.
+    let process = unsafe { GetCurrentProcess() };
+
+    let mem_prio = MEMORY_PRIORITY_INFORMATION {
+        MemoryPriority: MEMORY_PRIORITY_NORMAL,
+    };
+    // SAFETY: plain repr(C) struct sized for `ProcessMemoryPriority`.
+    let prio_ok = unsafe {
+        SetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw const mem_prio).cast(),
+            size_of_val(&mem_prio) as u32,
+        )
+    } != 0;
+
+    // SAFETY: plain zeroed Win32 struct with `dwLength` initialized.
+    let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    mem.dwLength = size_of_val(&mem) as u32;
+    let mem_ok = unsafe { GlobalMemoryStatusEx(&mut mem) } != 0;
+    if !mem_ok {
+        tracing::info!(
+            prio_ok,
+            "ram priority: set MEMORY_PRIORITY_NORMAL (GlobalMemoryStatusEx unavailable)"
+        );
+        return;
+    }
+
+    let total_mb = mem.ullTotalPhys >> 20;
+    let avail_mb = mem.ullAvailPhys >> 20;
+
+    let Some((target_min, target_max)) =
+        compute_working_set_target(mem.ullTotalPhys, mem.ullAvailPhys)
+    else {
+        tracing::info!(
+            prio_ok,
+            total_ram_mb = total_mb,
+            avail_ram_mb = avail_mb,
+            "ram priority: MEMORY_PRIORITY_NORMAL active; free RAM below 5 GiB so working-set floor left at OS default"
+        );
+        return;
+    };
+
+    // Soft working-set floor (`flags = 0`): step down if Windows enforces a
+    // smaller non-admin quota cap on the initial target.
+    const MIN_FALLBACK: usize = 256 * 1024 * 1024;
+    let mut try_min = target_min;
+    let mut applied = false;
+    let mut last_err = 0u32;
+    while try_min >= MIN_FALLBACK {
+        let try_max = target_max.max(try_min.saturating_add(256 * 1024 * 1024));
+        // SAFETY: `flags = 0` requests soft (non-hard-locked) working-set bounds.
+        if unsafe { SetProcessWorkingSetSizeEx(process, try_min, try_max, 0) } != 0 {
+            applied = true;
+            break;
+        }
+        // SAFETY: reads thread-local Win32 error code immediately after failed call.
+        last_err = unsafe { GetLastError() };
+        try_min /= 2;
+    }
+
+    let (mut cur_min, mut cur_max, mut cur_flags) = (0usize, 0usize, 0u32);
+    // SAFETY: plain out-parameters for current process working set.
+    let _ = unsafe { GetProcessWorkingSetSizeEx(process, &mut cur_min, &mut cur_max, &mut cur_flags) };
+
+    if applied {
+        tracing::info!(
+            prio_ok,
+            ws_min_mb = cur_min >> 20,
+            ws_max_mb = cur_max >> 20,
+            total_ram_mb = total_mb,
+            avail_ram_mb = avail_mb,
+            "ram priority: prioritizing physical RAM over pagefile (soft working-set floor active)"
+        );
+    } else {
+        tracing::info!(
+            prio_ok,
+            last_err,
+            ws_min_mb = cur_min >> 20,
+            ws_max_mb = cur_max >> 20,
+            total_ram_mb = total_mb,
+            avail_ram_mb = avail_mb,
+            "ram priority: MEMORY_PRIORITY_NORMAL active (OS kept default working-set floor)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ram_priority_tests {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn working_set_scales_safely_by_free_ram() {
+        // 32 GB system with 24 GB free -> capped at 12 GiB soft floor, 22 GiB soft max.
+        let (min_ws, max_ws) = compute_working_set_target(32 * GIB, 24 * GIB).unwrap();
+        assert_eq!(min_ws as u64, 12 * GIB);
+        assert_eq!(max_ws as u64, 22 * GIB);
+
+        // 16 GB system with 10 GB free -> 6 GiB soft floor, 8 GiB soft max.
+        let (min_ws, max_ws) = compute_working_set_target(16 * GIB, 10 * GIB).unwrap();
+        assert_eq!(min_ws as u64, 6 * GIB);
+        assert_eq!(max_ws as u64, 8 * GIB);
+
+        // Low free RAM (< 5 GiB free) -> skip working-set floor safely.
+        assert!(compute_working_set_target(16 * GIB, 4 * GIB).is_none());
+        assert!(compute_working_set_target(8 * GIB, 4 * GIB + 512 * 1024 * 1024).is_none());
+    }
+
+    #[test]
+    fn prioritize_ram_runs_cleanly_on_windows() {
+        prioritize_ram();
+    }
+}

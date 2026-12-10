@@ -618,10 +618,12 @@ pub(crate) fn available_commit_headroom() -> Option<u64> {
 }
 
 /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
-/// shadows), scaled down
-/// when free physical RAM is low. Never returns less than 2,000 ms.
+/// shadows), scaled up when RAM priority is enabled with abundant free
+/// physical RAM and scaled down when free physical RAM is low. Never returns
+/// less than 2,000 ms.
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
+    const PLENTIFUL_MS: u64 = 30_000;
     const NORMAL_MS: u64 = 10_000;
     const MODERATE_MS: u64 = 5_000;
     const HIGH_MS: u64 = 2_000;
@@ -632,9 +634,23 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
         HIGH_MS
     } else if avail < 4 * GIB {
         MODERATE_MS
+    } else if avail >= 8 * GIB && ram_priority_enabled() {
+        PLENTIFUL_MS
     } else {
         NORMAL_MS
     }
+}
+
+fn ram_priority_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_RAM_PRIORITY").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false"
+            )
+        })
+    })
 }
 
 /// How many references are held on a host object (its COM count): ours

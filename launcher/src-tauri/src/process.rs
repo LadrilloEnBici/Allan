@@ -521,6 +521,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_OFFLOAD_COLD_L0",
             if launch.offload_cold_l0 { "1" } else { "0" },
         )
+        .env(
+            "LARP_RAM_PRIORITY",
+            if launch.prioritize_ram { "1" } else { "0" },
+        )
         .env("LARP_FRAME_PACING", effective_frame_pacing)
         .env(
             "LARP_FRAME_PACING_OFFSET_MS",
