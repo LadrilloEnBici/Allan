@@ -1,10 +1,16 @@
 # Changelog
 
-## 0.5.5-allan.17 — Warm Pipeline Manifest, Red Smoke Compiler Fix, Ray Reconstruction Moiré Fix, 16:10, Languages & Launcher Polish
+## 0.5.5-allan.18 — VODKA v0.5.3–v0.5.5 Integration + Darner v2026.12.11.02 8 GB Crash & Warm-Manifest Fixes
 
 > **First launch after upgrading (~5–7 min one-time, >92% cache preserved):** Fixing the `narrow_guarded_selects` shader compiler bug triggers a one-time CPU DXIL re-translation and recompiles only the ~5% of pipelines (`~5,520` of `107,356`) whose DXIL actually changed — **over 92% of your existing D3D12 pipeline blobs remain cached on disk**. Every launch after that uses the new **Warm Pipeline Manifest** (`warm-manifest-v1.bin`) and completes startup in **~10 seconds**.
 
-### Startup Speed & Pipeline Caching
+### Darner v2026.12.11.02 Stability & Cache Ports
+- **8 GB / 6 GB Frame-Stall Breakpoint Crash Fix (`crates/larp-loader/src/crash.rs`, ported from Darner `ab62c477`):**
+  - Automatically steps over GTA VI's debugger-only frame-stall watchdog `int3; jmp short` (`larp-image-b99f876b74d4a77f+0x2279daa`) instead of terminating with `0x80000003` when 3+ frames stall under VRAM/streaming pressure on 6–8 GB GPUs.
+- **Warm Pipeline Manifest Preservation Across Upscaler / FG / Allan Setting Changes (`crates/larp-gpu/src/pipeline/manifest.rs`, ported from Darner `66e0c0fd`):**
+  - Marked upscaler, DLSS preset/INT8, XeSS FG, Frame Generation, Reflex, sharpening, loading screen, VRAM Guard, Cold L0, RAM Priority, DualSense, and frame-pacing environment variables as runtime-only so changing them in the launcher or F10 never invalidates `warm-manifest-v1.bin`.
+
+### Startup Speed & Pipeline Caching (VODKA v0.5.3–v0.5.5)
 - **Near-instant warm launches via `warm-manifest-v1.bin` (ported from `larpcity/larp`):**
   - Persists a validated mapping from title pipeline keys to on-disk blob hashes (`crates/larp-gpu/src/pipeline/manifest.rs`), skipping ~97% of already-cached graphics pipelines (`~104,665` of `107,356` in ~70 ms) without re-translating shaders or rebuilding host descriptions (`LARP_WARM_MANIFEST=0|1|verify`, default on).
 - **Hide "Compiling pipelines" banner option (#223):**

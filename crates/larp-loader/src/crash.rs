@@ -346,6 +346,63 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
+/// Title `int3` breakpoints stepped over automatically (ported from Darner `ab62c477`):
+/// a debugger-only break followed by a short jump to normal return (`int3; jmp short`).
+/// `larp-image-b99f876b74d4a77f+0x2279daa`: GTA VI's frame-stall watchdog fires this
+/// after three or more slow frames under VRAM/streaming pressure on 6-8 GB cards,
+/// ending the game with `0x80000003` when no debugger is attached.
+const ALWAYS_STEPPED_OVER: [(&str, &str); 1] = [("larp-image-b99f876b74d4a77f", "+0x2279daa")];
+
+/// Whether `site` (`module+0xoffset`) matches [`ALWAYS_STEPPED_OVER`] and the byte
+/// immediately after `int3` (`0xcc`) is the expected short jump (`0xeb`).
+fn always_stepped_over(site: &str, next: u8) -> bool {
+    next == 0xeb
+        && ALWAYS_STEPPED_OVER
+            .iter()
+            .any(|(image, offset)| site.starts_with(image) && site.ends_with(offset))
+}
+
+/// Steps over known debugger-only title `int3` sites (such as the 6-8 GB frame-stall
+/// watchdog break) so the title resumes its normal return instead of terminating with
+/// `0x80000003`.
+///
+/// # Safety
+/// `info` is the exception pointers the system passed to the vectored handler.
+unsafe fn skip_known_title_break(info: *mut EXCEPTION_POINTERS) -> bool {
+    // SAFETY: the system passes valid exception pointers.
+    let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
+    if record.ExceptionCode != EXCEPTION_BREAKPOINT {
+        return false;
+    }
+    let at = record.ExceptionAddress as usize;
+    let room = 0x1000 - (at & 0xfff);
+    if room < 2 {
+        return false;
+    }
+    // SAFETY: `at` just executed `int3` and at least 2 bytes lie inside the same page.
+    let code = unsafe { std::slice::from_raw_parts(at as *const u8, 2) };
+    if code[0] != 0xcc {
+        return false;
+    }
+    let Some(site) = module_of(at) else {
+        return false;
+    };
+    if !always_stepped_over(&site, code[1]) {
+        return false;
+    }
+    static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&at) {
+        seen.push(at);
+        tracing::warn!(
+            site,
+            "the title's frame-stall break (int3) was stepped over, as a debugger would"
+        );
+    }
+    context.Rip = at as u64 + 1;
+    true
+}
+
 pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passes valid exception pointers.
@@ -358,6 +415,10 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     }
     // SAFETY: the system passes valid exception pointers.
     if unsafe { emulate_amd_only(info) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
+    // SAFETY: the system passes valid exception pointers.
+    if unsafe { skip_known_title_break(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
@@ -657,5 +718,19 @@ fn memory_at(address: usize) -> String {
     match module_of(address) {
         Some(module) if info.Type == MEM_IMAGE => format!("{protect}, in {module}"),
         _ => protect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::always_stepped_over;
+
+    #[test]
+    fn the_frame_stall_break_is_always_stepped_over() {
+        assert!(always_stepped_over("larp-image-b99f876b74d4a77f.dll+0x2279daa", 0xeb));
+        assert!(always_stepped_over("larp-image-b99f876b74d4a77f-p2f9ea84c.dll+0x2279daa", 0xeb));
+        assert!(!always_stepped_over("larp-image-b99f876b74d4a77f.dll+0x2279daa", 0xe8));
+        assert!(!always_stepped_over("larp-image-b99f876b74d4a77f.dll+0x3e42541", 0xeb));
+        assert!(!always_stepped_over("larp-image-0000000000000000.dll+0x2279daa", 0xeb));
     }
 }

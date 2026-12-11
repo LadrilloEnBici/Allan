@@ -50,9 +50,10 @@ const HEADER: usize = MAGIC.len() + IDENTITY;
 const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
-/// runtime knobs, logging, UI/presentation toggles, stall and crash
-/// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 26] = [
+/// runtime knobs, logging, UI/presentation toggles, upscaler/frame-gen/Reflex
+/// settings (ported from Darner `66e0c0fd`), Allan memory/loading knobs, stall
+/// and crash diagnostics, and this switch itself.
+const RUNTIME_ONLY: &[&str] = &[
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -78,7 +79,56 @@ const RUNTIME_ONLY: [&str; 26] = [
     "LARP_WEATHER_FIX",
     "LARP_VSYNC",
     "LARP_TEARING",
+    "LARP_NO_TEARING",
     "LARP_MOUSE_RAW_THREAD",
+    // Upscaler, frame generation, Reflex, and sharpening run after title passes
+    // and never alter compiled title pipeline blobs.
+    "LARP_UPSCALER",
+    "LARP_UPSCALER_SCALE",
+    "LARP_UPSCALE_FALLBACK",
+    "LARP_DLSS_PRESET",
+    "LARP_DLSS_PATH",
+    "LARP_DLSS_INT8",
+    "LARP_DLSS_INT8_DIR",
+    "LARP_DLSS_JITTER",
+    "LARP_DLSS_LOG",
+    "LARP_FSR_PATH",
+    "LARP_XESS_PATH",
+    "LARP_XESS_FG",
+    "LARP_FRAME_GENERATION",
+    "LARP_FRAME_GENERATOR",
+    "LARP_STREAMLINE_DIR",
+    "LARP_SL_BUFFERS",
+    "LARP_SLFG_NO_CAMERA",
+    "LARP_REFLEX",
+    "LARP_SHARPENER",
+    "LARP_SHARPENING",
+    "LARP_MFG_UNLOCKER",
+    "LARP_MFG_MENU_KEY",
+    // Allan runtime/UI/memory/input knobs that never change pipeline blobs.
+    "LARP_PERF_OVERLAY",
+    "LARP_OVERLAY_THEME",
+    "LARP_LOADING_SCREENS",
+    "LARP_LOADING_SPINNER",
+    "LARP_RAM_PRIORITY",
+    "LARP_OFFLOAD_COLD_L0",
+    "LARP_AUTO_TEXTURE_DROP",
+    "LARP_VRAM_PRESSURE_RELIEF",
+    "LARP_VRAM_DEFRAG",
+    "LARP_TEX_BLOCK_MB",
+    "LARP_BURY_LAG",
+    "LARP_FRAME_PACING",
+    "LARP_FRAME_PACING_OFFSET_MS",
+    "LARP_LOW_COMMIT_MB",
+    "LARP_PROCESS_PRIORITY",
+    "LARP_EFFICIENCY_MODE",
+    "LARP_DSTORAGE_CACHE_GB",
+    "LARP_MNK_BINDINGS",
+    "LARP_DATA_DIR",
+    "LARP_DS_TRIGGERS",
+    "LARP_DS_HAPTICS",
+    "LARP_DS_TRIGGER_STRENGTH",
+    "LARP_DS_LIGHTBAR",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -758,5 +808,25 @@ mod tests {
         for bogus in ["2", "disabled", "verify-all", "\"0\""] {
             assert_eq!(mode(Some(bogus)), Mode::On, "{bogus:?}");
         }
+    }
+
+    #[test]
+    fn upscaler_fg_and_runtime_knobs_keep_the_warm_manifest() {
+        for name in [
+            "LARP_UPSCALER",
+            "LARP_DLSS_PRESET",
+            "LARP_DLSS_INT8",
+            "LARP_XESS_FG",
+            "LARP_FRAME_GENERATION",
+            "LARP_FRAME_GENERATOR",
+            "LARP_REFLEX",
+            "LARP_LOADING_SCREENS",
+            "LARP_RAM_PRIORITY",
+            "LARP_OFFLOAD_COLD_L0",
+            "LARP_NO_TEARING",
+        ] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
+        assert!(affects_blobs(OsStr::new("LARP_RESOLUTION")));
     }
 }
