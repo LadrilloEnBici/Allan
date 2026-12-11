@@ -1354,6 +1354,15 @@ function renderQuickGraphicsInner(): string {
         ]),
       )}
       ${row(
+        'Savegame profile',
+        'Auto-backs up your saves in save-profiles/ before launch and on exit, and auto-restores if ever reset.',
+        renderSegmentedHtml('option', 'saveProfile', config.launch.saveProfile || 'default', [
+          { value: 'default', label: 'Default' },
+          { value: 'profile-2', label: 'Profile 2' },
+          { value: 'profile-3', label: 'Profile 3' },
+        ]),
+      )}
+      ${row(
         'Resolution',
         dlssRenderScaleSummary(config.launch.resolution),
         renderResolutionSelectHtml('quick-resolution', false),
@@ -4685,7 +4694,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v22</span>
+                <span class="rail-update-ver">v23</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

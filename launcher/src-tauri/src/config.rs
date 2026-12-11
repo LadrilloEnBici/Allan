@@ -42,6 +42,7 @@ pub struct Paths {
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
     pub console: String,
+    pub save_profile: String,
     pub resolution: String,
     pub skip_intro: bool,
     pub stream_budget: Option<u64>,
@@ -97,6 +98,7 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             console: "series-s".into(),
+            save_profile: "default".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: Some(2560),
@@ -364,6 +366,13 @@ impl Config {
                 "series-x" | "series-s" | "series-s-1660" | "series-s-bandaid"
             ),
             "Choose a console"
+        );
+        ensure!(
+            matches!(
+                options.save_profile.as_str(),
+                "default" | "profile-2" | "profile-3"
+            ),
+            "Choose a supported Savegame Profile"
         );
         ensure!(
             options.resolution == DEFAULT

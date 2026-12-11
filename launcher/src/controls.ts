@@ -290,6 +290,18 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'saveProfile',
+    label: 'Savegame Profile',
+    description:
+      'Automatically backs up your story saves into save-profiles/<profile>/ beside the launcher before launch and after exit, and auto-restores them if the game save folder is ever reset. Switching profiles safely preserves both slots.',
+    control: 'segmented',
+    choices: [
+      ['default', 'Default'],
+      ['profile-2', 'Profile 2'],
+      ['profile-3', 'Profile 3'],
+    ],
+  },
+  {
     key: 'useMfgUnlocker',
     label: 'Built-in MFG-Unlocker',
     description: 'Automatically unlocks native Streamline DLSS Frame Generation (2×–4×) on GeForce RTX 20/30/40 GPUs.',
@@ -635,7 +647,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     id: 'gfx-display',
     title: 'Display & Output',
     subtitle: 'Console target, screen mode, resolution, tearing, VSync, frame cap, and HUD.',
-    keys: ['console', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'perfOverlay', 'hidePipelineBanner'],
+    keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'perfOverlay', 'hidePipelineBanner'],
   },
   {
     id: 'gfx-vram',

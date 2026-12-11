@@ -967,7 +967,26 @@ impl Runner {
                 first.arg("nvprofile");
             }
         };
+        let save_data_dir = if kind == Kind::Play {
+            crate::config::data_dir(&config.paths.data_dir).ok()
+        } else {
+            None
+        };
+        if let Some(ref data_dir) = save_data_dir {
+            match crate::save_profiles::sync_before_play(root, data_dir, &config.launch.save_profile) {
+                Ok(Some(msg)) => output.note(&msg),
+                Ok(None) => {}
+                Err(err) => output.note(&format!("Savegame profile pre-launch sync warning: {err:#}")),
+            }
+        }
         let report = self.execute(first, output, kind == Kind::Play && config.launch.auto_minimize)?;
+        if let Some(ref data_dir) = save_data_dir {
+            match crate::save_profiles::sync_after_exit(root, data_dir, &config.launch.save_profile) {
+                Ok(Some(msg)) => output.note(&msg),
+                Ok(None) => {}
+                Err(err) => output.note(&format!("Savegame profile post-exit backup warning: {err:#}")),
+            }
+        }
         if kind == Kind::Profile
             && report.exit.code() == Some(2)
             && !self.active.lock().unwrap().cancelled

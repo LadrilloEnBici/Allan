@@ -40,6 +40,7 @@ export interface CacheResolution {
 
 export interface LaunchOptions {
   console: string
+  saveProfile: string
   resolution: string
   skipIntro: boolean
   streamBudget: number | null

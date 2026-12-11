@@ -9,6 +9,7 @@ mod pcsetup;
 mod process;
 mod rt_bypass;
 mod runtimes;
+mod save_profiles;
 mod settings;
 mod updater;
 
@@ -87,9 +88,23 @@ fn resolve_cache_dir(path: PathBuf) -> Reply<config::CacheResolution> {
 fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
     let _lock = state.settings_io.lock().unwrap();
     reply((|| {
+        let prev_profile = Config::load(&state.base)
+            .ok()
+            .map(|c| c.launch.save_profile)
+            .unwrap_or_else(|| "default".into());
         config.save(&state.base)?;
         if let Ok(data_dir) = config::data_dir(&config.paths.data_dir) {
             let _ = rt_bypass::sync_settings_ini(&data_dir, &config.launch);
+            if save_profiles::normalize_profile(&prev_profile)
+                != save_profiles::normalize_profile(&config.launch.save_profile)
+            {
+                let _ = save_profiles::switch_profile(
+                    &state.base,
+                    &data_dir,
+                    &prev_profile,
+                    &config.launch.save_profile,
+                );
+            }
         }
         let resolved_shader_dir = if !config.paths.shader_replace.as_os_str().is_empty() {
             Some(config.paths.shader_replace.clone())

@@ -44,6 +44,13 @@ const RING_PAIRS: u32 = 32;
 
 /// Flipped permanently to `true` once the 3D world begins rendering.
 static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
+/// Temporarily hides the custom loading screen whenever the game shows an
+/// interactive menu/map/prompt underneath (`set_ui_active(true)`).
+static UI_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Flipped to `true` if the user presses Esc / Space / Enter / Left Click
+/// while the custom loading screen is showing, immediately revealing whatever
+/// prompt or menu is underneath.
+static USER_DISMISSED: AtomicBool = AtomicBool::new(false);
 
 /// Discovered image paths (checked once on startup).
 static SLIDES: OnceLock<Vec<PathBuf>> = OnceLock::new();
@@ -388,17 +395,59 @@ fn slides() -> &'static [PathBuf] {
     })
 }
 
-/// Fast single-load check used on every present: returns `false` immediately
-/// once the 3D world is running or when no custom loading images are present.
+/// Checks whether the user pressed Esc, Space, Enter, or Left Mouse while the
+/// custom loading screen is showing, so an unhooked pre-world prompt (e.g.
+/// EULA / brightness / save prompt) can always be revealed immediately.
+fn poll_user_dismiss() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    // VK_ESCAPE (0x1B), VK_SPACE (0x20), VK_RETURN (0x0D), VK_LBUTTON (0x01)
+    const KEYS: [i32; 4] = [0x1B, 0x20, 0x0D, 0x01];
+    for vk in KEYS {
+        // SAFETY: plain Win32 key state query.
+        if unsafe { GetAsyncKeyState(vk) } < 0 {
+            USER_DISMISSED.store(true, Ordering::Release);
+            tracing::info!(vk, "loading screens: dismissed by user input to reveal underlying screen");
+            return true;
+        }
+    }
+    false
+}
+
+/// Fast check used on every present: returns `false` immediately once the 3D
+/// world is running, while an interactive menu/UI is open, if the user
+/// dismissed it, or when no custom loading images are present.
 #[inline]
 pub(crate) fn active() -> bool {
-    !WORLD_ENTERED.load(Ordering::Relaxed) && !slides().is_empty()
+    if WORLD_ENTERED.load(Ordering::Relaxed)
+        || UI_ACTIVE.load(Ordering::Relaxed)
+        || USER_DISMISSED.load(Ordering::Relaxed)
+        || slides().is_empty()
+    {
+        return false;
+    }
+    !poll_user_dismiss()
+}
+
+/// Temporarily hides or restores the custom loading screen when the game's own
+/// menu/map UI opens or closes before the 3D world is entered.
+pub fn set_ui_active(open: bool) {
+    let prev = UI_ACTIVE.swap(open, Ordering::AcqRel);
+    if prev != open && !WORLD_ENTERED.load(Ordering::Relaxed) && !slides().is_empty() {
+        tracing::info!(
+            ui_open = open,
+            "loading screens: {} because game UI state changed",
+            if open { "hidden" } else { "resumed" }
+        );
+    }
 }
 
 /// Called once the 3D world renders its first frame (e.g. DLSS/FSR world
 /// dispatch or G-buffer match). Permanently hides the custom loading screen
 /// and releases all GPU slide textures, pipelines, and descriptor heaps.
-pub(crate) fn mark_world_entered() {
+pub fn mark_world_entered() {
     if !WORLD_ENTERED.swap(true, Ordering::AcqRel) {
         if let Ok(mut guard) = STATE.lock() {
             guard.slides.clear();

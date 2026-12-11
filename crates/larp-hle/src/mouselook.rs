@@ -881,10 +881,15 @@ pub fn ui_mode() -> UiMode {
     if !MENUS_ON.load(Ordering::Relaxed) || crate::modules::gameinput::f10_open() {
         return UiMode::None;
     }
-    if map_active() {
-        return UiMode::Map;
-    }
-    if menu_or_paused().is_some() { UiMode::Menu } else { UiMode::None }
+    let mode = if map_active() {
+        UiMode::Map
+    } else if menu_or_paused().is_some() {
+        UiMode::Menu
+    } else {
+        UiMode::None
+    };
+    larp_gpu::loading_screens::set_ui_active(mode != UiMode::None);
+    mode
 }
 
 /// The wheel zooms the map about the cursor (else the triggers zoom it).
