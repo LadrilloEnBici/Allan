@@ -1073,7 +1073,11 @@ function renderResolutionSelectHtml(id: string, disabled = false): string {
 
 /** The game asserts at a native render size on Series S, so Native / DLAA is Series X only. */
 function isSeriesS(): boolean {
-  return config.launch.console === 'series-s' || config.launch.console === 'series-s-bandaid'
+  return (
+    config.launch.console === 'series-s' ||
+    config.launch.console === 'series-s-1660' ||
+    config.launch.console === 'series-s-bandaid'
+  )
 }
 
 /** A setting's choices as this console can take them. */
@@ -1341,9 +1345,10 @@ function renderQuickGraphicsInner(): string {
     <div class="quick-grid">
       ${row(
         'Console profile',
-        'Which Xbox the game runs as. Bandaid CPU (S) runs Series S with CPU topology, SMT placement, and used-only shader warm-up.',
+        'Series S (1660 No-RT) disables hardware RT (LARP_RT=off) for maximum native FPS on 6-8 GB GPUs. Bandaid CPU (S) enables CPU topology & SMT optimizations.',
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
+          { value: 'series-s-1660', label: '1660 No-RT (S)' },
           { value: 'series-s-bandaid', label: 'Bandaid CPU (S)' },
           { value: 'series-x', label: 'Series X' },
         ]),
@@ -1389,11 +1394,13 @@ function renderQuickGraphicsInner(): string {
 
 function renderPlaySummaryStrip(): string {
   const consoleLabel =
-    config.launch.console === 'series-s-bandaid'
-      ? 'Bandaid CPU (S)'
-      : config.launch.console === 'series-x'
-        ? 'Series X'
-        : 'Series S'
+    config.launch.console === 'series-s-1660'
+      ? '1660 No-RT (S)'
+      : config.launch.console === 'series-s-bandaid'
+        ? 'Bandaid CPU (S)'
+        : config.launch.console === 'series-x'
+          ? 'Series X'
+          : 'Series S'
 
   const res = config.launch.resolution
   const up = settingValue('upscaler')
@@ -4678,7 +4685,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v21</span>
+                <span class="rail-update-ver">v22</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

@@ -57,10 +57,44 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
-/// A heap's size, and the largest buffer cut from one (larger ones are
-/// committed, as before).
+/// Default heap size (128 MiB) and compact sizes for < 10 GiB GPUs (64 MiB
+/// card heaps, 32 MiB PC upload/readback/shared heaps) to cut VRAM & RAM
+/// fragmentation (`LARP_SMALL_PC_HEAPS=0` forces 128 MiB).
 const HEAP: u64 = 128 << 20;
+const HEAP_CARD_COMPACT: u64 = 64 << 20;
+const HEAP_PC_COMPACT: u64 = 32 << 20;
 const MOST: u64 = 32 << 20;
+
+fn small_heaps_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if let Ok(raw) = std::env::var("LARP_SMALL_PC_HEAPS") {
+            let v = raw.trim().to_ascii_lowercase();
+            if matches!(v.as_str(), "0" | "off" | "false") {
+                return false;
+            }
+            if matches!(v.as_str(), "1" | "on" | "true") {
+                return true;
+            }
+        }
+        crate::cardmem::tight_budget()
+    })
+}
+
+fn heap_size(kind: Kind) -> u64 {
+    if small_heaps_enabled() {
+        match kind {
+            Kind::Card => HEAP_CARD_COMPACT,
+            Kind::Upload | Kind::ReadBack | Kind::Shared => HEAP_PC_COMPACT,
+        }
+    } else {
+        HEAP
+    }
+}
+
+fn max_piece(kind: Kind) -> u64 {
+    (heap_size(kind) / 4).min(MOST)
+}
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
@@ -92,6 +126,8 @@ impl Kind {
 
 struct Heap {
     heap: ID3D12Heap,
+    /// Total bytes of this heap.
+    size: u64,
     /// Free pieces: offset to length, none touching another.
     free: BTreeMap<u64, u64>,
     /// Their bytes.
@@ -102,7 +138,7 @@ struct Heap {
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == HEAP
+        self.free_bytes == self.size
     }
 }
 
@@ -228,8 +264,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         pool.creation.begin(Instant::now)?
     };
+    let size = heap_size(kind);
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: size,
         Properties: match kind {
             Kind::Card => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
@@ -265,14 +302,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::made::at("heap of placed buffers", size);
+    crate::hostmem::heap_of_pieces(kind.place(), size);
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
-    if HEAP > len {
-        free.insert(len, HEAP - len);
+    if size > len {
+        free.insert(len, size - len);
     }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len, empty_since: None };
+    let made = Heap { heap: heap.clone(), size, free, free_bytes: size - len, empty_since: None };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
@@ -338,7 +375,7 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
 
 fn release(kind: Kind, released: Option<Heap>) {
     if let Some(h) = released {
-        crate::hostmem::heap_of_pieces_gone(kind.place(), HEAP);
+        crate::hostmem::heap_of_pieces_gone(kind.place(), h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -457,7 +494,7 @@ pub(crate) fn buffer(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
     let len = size.max(1).next_multiple_of(STEP);
-    if len > MOST {
+    if len > max_piece(kind) {
         return None;
     }
     let (heap, number, at) = take(device, kind, len)?;
@@ -560,7 +597,7 @@ impl Drop for Tiles {
 /// of a heap of `kind` for `pool`, with no buffer in it; `None` where it is larger or no heap
 /// has room and none can be made.
 pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Option<Tiles> {
-    if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
+    if len == 0 || !len.is_multiple_of(STEP) || len > max_piece(kind) {
         return None;
     }
     let (heap, number, at) = take(device, kind, len)?;

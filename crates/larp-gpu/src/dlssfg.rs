@@ -832,6 +832,7 @@ impl View {
         // Whichever way round the record has them (the title swaps the
         // dispatch's two when its depth is inverted).
         let (near, far) = (f64::from(camera.near.min(camera.far)), f64::from(camera.near.max(camera.far)));
+        crate::rt::set_camera_pos([at[0] as f32, at[1] as f32, at[2] as f32]);
         let fov = f64::from(camera.fov_degrees).to_radians();
         let aspect = f64::from(camera.aspect);
         if !(near > 0.0 && far > near && far.is_finite() && fov > 0.01 && fov < 3.1 && aspect > 0.1 && aspect < 10.0) {

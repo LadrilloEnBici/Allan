@@ -287,6 +287,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
     "LARP_RT",
+    "LARP_RT_MAX_DIST",
+    "LARP_SMALL_PC_HEAPS",
     "LARP_SUBRENDER_WORKERS",
     "LARP_THREADS_AUTO",
     "LARP_CORES",
@@ -565,7 +567,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     let bandaid_cpu = launch.console == "series-s-bandaid";
-    let effective_console = if bandaid_cpu {
+    let gtx1660_nort = launch.console == "series-s-1660";
+    let effective_console = if bandaid_cpu || gtx1660_nort {
         "series-s"
     } else {
         launch.console.as_str()
@@ -596,7 +599,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         launch.frame_pacing.as_str()
     };
 
-    child.env("LARP_RT", "hardware");
+    child.env("LARP_RT", if gtx1660_nort { "off" } else { "hardware" });
+    if !gtx1660_nort && launch.rt_max_dist != "off" {
+        child.env("LARP_RT_MAX_DIST", &launch.rt_max_dist);
+    }
     if launch.async_compute {
         child.env("LARP_SUBRENDER_WORKERS", "5");
     } else if !(bandaid_cpu && launch.subrender_workers == 8) {

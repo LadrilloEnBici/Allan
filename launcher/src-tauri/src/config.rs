@@ -76,6 +76,7 @@ pub struct LaunchOptions {
     pub mfg_menu_key: String,
     pub vram_guard: String,
     pub foliage_preset: String,
+    pub rt_max_dist: String,
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
     pub rt_bypass_hdr_clamp: f32,
@@ -130,6 +131,7 @@ impl Default for LaunchOptions {
             mfg_menu_key: "f11".into(),
             vram_guard: "balanced".into(),
             foliage_preset: "off".into(),
+            rt_max_dist: "off".into(),
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
@@ -332,6 +334,10 @@ impl Config {
             "Choose a supported Trees & Shadows preset"
         );
         ensure!(
+            matches!(options.rt_max_dist.as_str(), "off" | "100" | "75" | "50"),
+            "Choose a supported RT Distance Culling radius"
+        );
+        ensure!(
             matches!(options.rt_half_rate.as_str(), "off" | "half" | "third"),
             "Choose a supported Temporal RT Trace Rate"
         );
@@ -355,7 +361,7 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "series-x" | "series-s" | "series-s-bandaid"
+                "series-x" | "series-s" | "series-s-1660" | "series-s-bandaid"
             ),
             "Choose a console"
         );

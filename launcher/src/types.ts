@@ -74,6 +74,7 @@ export interface LaunchOptions {
   mfgMenuKey: string
   vramGuard: string
   foliagePreset: string
+  rtMaxDist: string
   rtBypass: string
   rtBypassGiIntensity: number
   rtBypassHdrClamp: number

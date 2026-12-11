@@ -137,6 +137,19 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'rtMaxDist',
+    label: 'RT Distance Culling (TLAS)',
+    description:
+      'Sets InstanceMask=0 on distant TLAS instances beyond the selected radius around the camera (LARP_RT_MAX_DIST), keeping 100% hardware RT nearby while freeing Turing/8 GB RT Cores from distant trees and buildings (zero shader rebuild).',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['100', '100 m'],
+      ['75', '75 m'],
+      ['50', '50 m'],
+    ],
+  },
+  {
     key: 'rtBypass',
     label: 'RT Bypass',
     description:
@@ -267,10 +280,11 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Console Profile',
     description:
-      'Series S uses less VRAM and hits higher FPS more easily. Bandaid CPU (S) runs Series S with dasidk/bandaid CPU optimizations (SMT primary-core placement, topology thread sizing, no wake-boost preemption, used-only pipeline warm-up & preload, 256 MB arena page keep) with identical visuals. Series X uses higher console presets.',
+      'Series S uses less VRAM and hits higher FPS more easily. Series S (1660 No-RT) runs Series S with hardware RT disabled (LARP_RT=off) for maximum native FPS on 6-8 GB cards (can be combined with RT Bypass GI). Bandaid CPU (S) runs Series S with CPU topology & SMT optimizations. Series X uses higher console presets.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
+      ['series-s-1660', 'Series S (1660 No-RT)'],
       ['series-s-bandaid', 'Bandaid CPU (S)'],
       ['series-x', 'Series X'],
     ],
@@ -613,7 +627,7 @@ export interface SettingSectionGroup {
 }
 
 /** World detail & population: lower to cut CPU load in the city and foliage GPU/FG cost. */
-export const worldFields: string[] = ['foliagePreset', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['foliagePreset', 'rtMaxDist', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Structured Graphics tab groups (chunked for fast visual scanning). */
 export const graphicsSections: SettingSectionGroup[] = [

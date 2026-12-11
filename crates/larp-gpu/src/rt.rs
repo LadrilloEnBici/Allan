@@ -96,7 +96,7 @@
 //! instance array).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -108,6 +108,59 @@ use windows::core::{Interface, PCSTR, s};
 use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
+
+/// Latest world-space camera position fed from `dlssfg::View` / `rr::View`,
+/// used for optional TLAS distance culling (`LARP_RT_MAX_DIST`).
+static CAMERA_VALID: AtomicBool = AtomicBool::new(false);
+static CAMERA_POS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+pub(crate) fn set_camera_pos(pos: [f32; 3]) {
+    if pos.iter().all(|v| v.is_finite()) {
+        CAMERA_POS[0].store(pos[0].to_bits(), Ordering::Relaxed);
+        CAMERA_POS[1].store(pos[1].to_bits(), Ordering::Relaxed);
+        CAMERA_POS[2].store(pos[2].to_bits(), Ordering::Relaxed);
+        CAMERA_VALID.store(true, Ordering::Release);
+    }
+}
+
+fn camera_pos() -> Option<[f32; 3]> {
+    if !CAMERA_VALID.load(Ordering::Acquire) {
+        return None;
+    }
+    Some([
+        f32::from_bits(CAMERA_POS[0].load(Ordering::Relaxed)),
+        f32::from_bits(CAMERA_POS[1].load(Ordering::Relaxed)),
+        f32::from_bits(CAMERA_POS[2].load(Ordering::Relaxed)),
+    ])
+}
+
+/// Optional TLAS instance distance culling radius in meters (`LARP_RT_MAX_DIST`).
+/// `0` (default) keeps all instances; positive values (e.g. `50`, `75`, `100`)
+/// zero `InstanceMask` on non-origin instances beyond that radius so Turing RT
+/// cores focus strictly on nearby geometry (zero shader-cache invalidation).
+fn parse_rt_max_dist_sq(raw: Option<&str>) -> f32 {
+    let Some(s) = raw else { return 0.0 };
+    let Ok(m) = s.trim().parse::<f32>() else { return 0.0 };
+    if !m.is_finite() || m < 10.0 {
+        return 0.0;
+    }
+    let clamped = m.clamp(10.0, 2000.0);
+    clamped * clamped
+}
+
+fn rt_max_dist_sq() -> f32 {
+    static SQ: OnceLock<f32> = OnceLock::new();
+    *SQ.get_or_init(|| {
+        let sq = parse_rt_max_dist_sq(std::env::var("LARP_RT_MAX_DIST").ok().as_deref());
+        if sq > 0.0 {
+            tracing::info!(
+                meters = sq.sqrt(),
+                "host ray tracing: TLAS instance distance culling active (LARP_RT_MAX_DIST)"
+            );
+        }
+        sq
+    })
+}
 
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
@@ -3509,8 +3562,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let out_gpu = unsafe { out.GetGPUVirtualAddress() };
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, live.entries, bias, 0];
-            l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+            let dist_sq = rt_max_dist_sq();
+            let (eff_dist_sq, cam) = if dist_sq > 0.0 {
+                match camera_pos() {
+                    Some(p) => (dist_sq, p),
+                    None => (0.0, [0.0; 3]),
+                }
+            } else {
+                (0.0, [0.0; 3])
+            };
+            let constants = [
+                job.count,
+                live.entries,
+                bias,
+                eff_dist_sq.to_bits(),
+                cam[0].to_bits(),
+                cam[1].to_bits(),
+                cam[2].to_bits(),
+                0,
+            ];
+            l.list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             if bound_table != Some(addresses) {
                 l.list.SetComputeRootShaderResourceView(2, addresses[0]);
@@ -4423,7 +4494,7 @@ struct RootShape {
 const DECODE_ROOT: RootShape = RootShape { constants: 5, srvs: 1, uavs: 1 };
 const POSITIONS_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
 /// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
-const INSTANCES_ROOT: RootShape = RootShape { constants: 4, srvs: 3, uavs: 3 };
+const INSTANCES_ROOT: RootShape = RootShape { constants: 8, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
@@ -4603,7 +4674,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) {
+    uint count; uint entries; uint bias; uint max_dist_sq_bits;
+    uint cam_x_bits; uint cam_y_bits; uint cam_z_bits; uint unused;
+};
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -4624,7 +4698,23 @@ void main(uint3 id : SV_DispatchThreadID) {
     d3.y &= 0x0FFFFFFFu;
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
-    if (blas.x != 0u || blas.y != 0u) {
+    float max_dist_sq = asfloat(max_dist_sq_bits);
+    bool culled = false;
+    if (max_dist_sq > 0.0) {
+        float3 pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
+        // Keep world-origin anchored chunks (terrain/sky) intact.
+        if (dot(pos, pos) > 0.001) {
+            float3 cam = float3(asfloat(cam_x_bits), asfloat(cam_y_bits), asfloat(cam_z_bits));
+            float3 diff = pos - cam;
+            if (dot(diff, diff) > max_dist_sq) {
+                culled = true;
+            }
+        }
+    }
+    if (culled) {
+        d3.x &= 0x00FFFFFFu;
+        d3.zw = uint2(0u, 0u);
+    } else if (blas.x != 0u || blas.y != 0u) {
         uint lo = 0u;
         uint hi = entries;
         while (lo < hi) {
