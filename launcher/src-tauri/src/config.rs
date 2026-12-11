@@ -74,6 +74,7 @@ pub struct LaunchOptions {
     pub xess_frame_generation: String,
     pub mfg_menu_key: String,
     pub vram_guard: String,
+    pub foliage_preset: String,
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
     pub rt_bypass_hdr_clamp: f32,
@@ -126,6 +127,7 @@ impl Default for LaunchOptions {
             xess_frame_generation: "off".into(),
             mfg_menu_key: "f11".into(),
             vram_guard: "balanced".into(),
+            foliage_preset: "off".into(),
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
@@ -322,6 +324,10 @@ impl Config {
         ensure!(
             matches!(options.vram_guard.as_str(), "off" | "balanced" | "aggressive"),
             "Choose a supported VRAM guard profile"
+        );
+        ensure!(
+            matches!(options.foliage_preset.as_str(), "off" | "balanced" | "performance"),
+            "Choose a supported Trees & Shadows preset"
         );
         ensure!(
             matches!(options.rt_half_rate.as_str(), "off" | "half" | "third"),

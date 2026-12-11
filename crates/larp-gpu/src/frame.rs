@@ -497,6 +497,43 @@ pub(crate) extern "system" fn statistics(
     S_OK
 }
 
+/// Zero-overhead hitch profiler (inspired by `recompdev/tequila`): logs a
+/// structured breakdown only when an in-world frame exceeds `LARP_HITCH_MS`
+/// (default 65 ms; `0` disables). Normal frames pay only one `Instant::now()`.
+pub(crate) fn note_hitch(frame: u64) {
+    static THRESHOLD_MS: OnceLock<u64> = OnceLock::new();
+    let threshold_ms = *THRESHOLD_MS.get_or_init(|| {
+        std::env::var("LARP_HITCH_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(65)
+    });
+    if threshold_ms == 0 {
+        return;
+    }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let prev = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
+    let Some(prev) = prev else { return };
+    if frame <= 60 {
+        return;
+    }
+    let dt_us = now.saturating_duration_since(prev).as_micros() as u64;
+    if dt_us >= threshold_ms * 1000 && dt_us < 5_000_000 {
+        let (vram_used_mb, vram_budget_mb) = crate::cardmem::figures()
+            .map_or((0, 0), |f| (f.used >> 20, f.budget >> 20));
+        tracing::warn!(
+            frame,
+            frame_ms = format_args!("{:.1}", dt_us as f64 / 1000.0),
+            vram_used_mb,
+            vram_budget_mb,
+            dlss_fg_x = crate::dlssfg::generated_each() + 1,
+            xefg = crate::xefg::presents(),
+            "hitch: slow frame exceeded LARP_HITCH_MS"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

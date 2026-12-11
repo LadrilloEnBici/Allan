@@ -684,10 +684,52 @@ fn threads() -> usize {
     (cpus / 2).clamp(2, 8)
 }
 
+/// Elevates `larp-list-*` deferred D3D12 translator threads to `ABOVE_NORMAL`
+/// and opts out of Windows 11 EcoQoS throttling (`LARP_THIN_PRIORITY=above`,
+/// default on; set `normal` or `0` to opt out; ported from `recompdev/tequila`).
+fn boost_thin_worker() {
+    static BOOST: OnceLock<bool> = OnceLock::new();
+    let boost = *BOOST.get_or_init(|| {
+        let off = std::env::var("LARP_THIN_PRIORITY").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "normal")
+        });
+        if !off {
+            tracing::info!("deferred lists: larp-list-* translator boost active (ABOVE_NORMAL + EcoQoS off)");
+        }
+        !off
+    });
+    if !boost {
+        return;
+    }
+    #[cfg(windows)]
+    // SAFETY: plain calls on the current worker thread; `state` lives through the call.
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadInformation, SetThreadPriority,
+            THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL, ThreadPowerThrottling,
+        };
+        let thread = GetCurrentThread();
+        let _ = SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        );
+    }
+}
+
 fn start() {
     let n = threads();
     for i in 0..n {
         let worker = move || {
+            boost_thin_worker();
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {

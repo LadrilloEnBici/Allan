@@ -14659,6 +14659,7 @@ impl Host {
         let xefg = crate::xefg::presents();
         if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
             p.meter.frame(p.hwnd);
+            crate::frame::note_hitch(frame);
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -14802,6 +14803,7 @@ impl Host {
                 }
             }
             p.meter.frame(p.hwnd);
+            crate::frame::note_hitch(frame);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]

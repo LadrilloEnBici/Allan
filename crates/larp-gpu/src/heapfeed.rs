@@ -1582,9 +1582,15 @@ fn writers_done(generation: usize) {
         spins += 1;
         if spins < 64 {
             std::hint::spin_loop();
-        } else {
+        } else if spins < 512 {
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
+        } else {
+            // Bounded spin-yield (ported from recompdev/tequila): Windows
+            // SwitchToThread does not yield to lower-priority threads, so a
+            // short 1 ms sleep breaks 90-1,100 ms priority-inversion stalls.
+            since.get_or_insert_with(std::time::Instant::now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     if let Some(since) = since {

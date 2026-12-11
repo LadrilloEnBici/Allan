@@ -111,7 +111,13 @@ impl Title {
             id: id.unwrap_or(0),
             store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
             storage: PathBuf::new(),
-            storage_bytes: storage_mb.unwrap_or(0) << 20,
+            // Saturating (LarpCity #3327): `SizeMB * 1 MiB` wraps in u64 once
+            // SizeMB >= 2^44; clamp overflowing manifests to the largest
+            // MiB-aligned value below u64::MAX.
+            storage_bytes: storage_mb
+                .unwrap_or(0_u64)
+                .checked_mul(1_u64 << 20)
+                .unwrap_or(u64::MAX & !((1_u64 << 20) - 1)),
         }
     }
 
@@ -476,5 +482,14 @@ mod ram_priority_tests {
         assert!(!runs_above_normal(Some(OsStr::new("0"))));
         assert!(execution_speed_opt_out(false));
         assert!(!execution_speed_opt_out(true));
+    }
+
+    #[test]
+    fn from_manifest_storage_mb_saturates_on_overflow() {
+        const MAX_ALIGNED: u64 = 18_446_744_073_708_503_040;
+        let normal = "<Game><PersistentLocalStorage><SizeMB>2048</SizeMB></PersistentLocalStorage></Game>";
+        assert_eq!(Title::from_manifest(normal).storage_bytes, 2048 * (1_u64 << 20));
+        let overflow = "<Game><PersistentLocalStorage><SizeMB>17592186044416</SizeMB></PersistentLocalStorage></Game>";
+        assert_eq!(Title::from_manifest(overflow).storage_bytes, MAX_ALIGNED);
     }
 }

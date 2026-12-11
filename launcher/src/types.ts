@@ -72,6 +72,7 @@ export interface LaunchOptions {
   xessFrameGeneration: string
   mfgMenuKey: string
   vramGuard: string
+  foliagePreset: string
   rtBypass: string
   rtBypassGiIntensity: number
   rtBypassHdrClamp: number

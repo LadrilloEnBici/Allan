@@ -119,6 +119,18 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'foliagePreset',
+    label: 'Trees & Shadows (FG-Friendly)',
+    description:
+      'Reduces heavy foliage alpha-shadow / RT AnyHit cost and screen-space shadow flicker with XeSS / DLSS Frame Generation. Balanced disables tree tessellation, tinted alpha shadows, and screen-space sun shadows. Performance also sets trees, alpha shadows, grass LOD, imposters, and RT BVH to Low.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off (Default)'],
+      ['balanced', 'Balanced'],
+      ['performance', 'Performance (FG)'],
+    ],
+  },
+  {
     key: 'rtBypass',
     label: 'RT Bypass',
     description:
@@ -594,8 +606,8 @@ export interface SettingSectionGroup {
   collapsible?: boolean
 }
 
-/** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
+/** World detail & population: lower to cut CPU load in the city and foliage GPU/FG cost. */
+export const worldFields: string[] = ['foliagePreset', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Structured Graphics tab groups (chunked for fast visual scanning). */
 export const graphicsSections: SettingSectionGroup[] = [

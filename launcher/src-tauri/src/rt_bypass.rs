@@ -327,7 +327,7 @@ pub fn sync_settings_ini(data_dir: &Path, options: &LaunchOptions) -> Result<()>
 }
 
 fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
-    let pairs: [(&str, String); 12] = [
+    let mut pairs: Vec<(&str, String)> = vec![
         ("rt_bypass", options.rt_bypass.clone()),
         (
             "rt_bypass_gi_intensity",
@@ -365,6 +365,30 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             if options.async_compute { "on" } else { "off" }.into(),
         ),
     ];
+    match options.foliage_preset.as_str() {
+        "balanced" => {
+            pairs.extend([
+                ("tree_tessellation_enabled", "off".into()),
+                ("shadow_alpha_tinted_shadows", "off".into()),
+                ("directional_screen_space_shadow_quality", "0".into()),
+                ("shadow_grass_shadows", "low".into()),
+            ]);
+        }
+        "performance" => {
+            pairs.extend([
+                ("tree_tessellation_enabled", "off".into()),
+                ("tree_quality", "low".into()),
+                ("shadow_alpha_shadow_quality", "low".into()),
+                ("shadow_alpha_tinted_shadows", "off".into()),
+                ("directional_screen_space_shadow_quality", "0".into()),
+                ("shadow_grass_shadows", "low".into()),
+                ("grass_lod", "0.5".into()),
+                ("bvh_quality", "low".into()),
+                ("imposter_quality", "low".into()),
+            ]);
+        }
+        _ => {}
+    }
 
     let newline = if text.contains("\r\n") || text.is_empty() {
         "\r\n"
@@ -372,7 +396,7 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
         "\n"
     };
     let mut out: Vec<String> = Vec::new();
-    let mut seen = [false; 12];
+    let mut seen = vec![false; pairs.len()];
 
     for line in text.lines() {
         let trimmed = line.trim();
@@ -491,5 +515,17 @@ mod tests {
         assert!(out.contains("rt_bypass_gi_intensity = 0.0600\r\n"));
         assert!(out.contains("rt_bypass_hdr_clamp = 0.1500\r\n"));
         assert!(out.contains("neural_denoiser = on\r\n"));
+        assert!(!out.contains("tree_tessellation_enabled"));
+
+        let fg_opts = LaunchOptions {
+            foliage_preset: "performance".into(),
+            ..Default::default()
+        };
+        let fg_out = rewrite_allan_keys(initial, &fg_opts);
+        assert!(fg_out.contains("tree_tessellation_enabled = off\r\n"));
+        assert!(fg_out.contains("tree_quality = low\r\n"));
+        assert!(fg_out.contains("shadow_alpha_shadow_quality = low\r\n"));
+        assert!(fg_out.contains("directional_screen_space_shadow_quality = 0\r\n"));
+        assert!(fg_out.contains("bvh_quality = low\r\n"));
     }
 }

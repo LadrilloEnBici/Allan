@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.5-allan.19 — Tequila Stutter/Frametime Ports, Trees & Shadows FG-Friendly Preset & LarpCity Safety Fixes
+
+Drop-in update over `v0.5.5-allan.18` with **zero shader or pipeline cache invalidation**:
+
+- **Stutter & Frametime Ports (from `recompdev/tequila` `v0.1.0`):**
+  - **Bounded `heapfeed::writers_done()` Spin-Yield (`heapfeed.rs`):** Yields to `sleep(1 ms)` after 512 spin iterations to break 90–1,100 ms Windows priority-inversion freezes when `SwitchToThread` cannot yield to lower-priority writers.
+  - **`larp-list-*` Translator Boost (`thin.rs`):** Elevates deferred D3D12 command-list translator threads to `ABOVE_NORMAL` and disables Windows 11 EcoQoS throttling (`LARP_THIN_PRIORITY=normal` or `0` opts out).
+  - **Zero-Overhead Hitch Profiler (`frame.rs` + `host.rs`):** Logs a structured warning (`frame_ms`, VRAM used/budget, DLSS FG multiplier, XeFG state) only when an in-world frame exceeds `LARP_HITCH_MS` (default `65` ms; `0` disables).
+  - Added `LARP_THIN_PRIORITY` and `LARP_HITCH_MS` to `warm-manifest-v1.bin` `RUNTIME_ONLY` so changing them never invalidates warm startup.
+- **Trees & Shadows (FG-Friendly) Preset (`Settings → Graphics → World & Performance`):**
+  - One-click **Off / Balanced / Performance (FG)** selector that targets heavy foliage alpha-shadow / RT AnyHit cost and screen-space shadow flicker under XeSS / DLSS Frame Generation (`tree_tessellation_enabled`, `tree_quality`, `shadow_alpha_shadow_quality`, `shadow_alpha_tinted_shadows`, `directional_screen_space_shadow_quality`, `shadow_grass_shadows`, `grass_lod`, `bvh_quality`, `imposter_quality`).
+- **LarpCity `v1.3.1` Safety Port (`runtime.rs`, `#3327`):**
+  - Saturated `SizeMB * 1 MiB` manifest storage quota calculation against `u64` shift wraparound.
+- **Packaged as `Allan Launcher v19.exe` + `allan.exe` (Fat LTO).**
+
 ## 0.5.5-allan.18 — VODKA v0.5.3–v0.5.5 Integration + Darner v2026.12.11.02 8 GB Crash & Warm-Manifest Fixes
 
 > **First launch after upgrading (~5–7 min one-time, >92% cache preserved):** Fixing the `narrow_guarded_selects` shader compiler bug triggers a one-time CPU DXIL re-translation and recompiles only the ~5% of pipelines (`~5,520` of `107,356`) whose DXIL actually changed — **over 92% of your existing D3D12 pipeline blobs remain cached on disk**. Every launch after that uses the new **Warm Pipeline Manifest** (`warm-manifest-v1.bin`) and completes startup in **~10 seconds**.
