@@ -395,21 +395,26 @@ fn slides() -> &'static [PathBuf] {
     })
 }
 
-/// Checks whether the user pressed Esc, Space, Enter, or Left Mouse while the
-/// custom loading screen is showing, so an unhooked pre-world prompt (e.g.
-/// EULA / brightness / save prompt) can always be revealed immediately.
+/// Checks whether the user pressed Esc or F8 (after a 2-second startup grace
+/// period so stale launcher clicks never hide the slideshow) to immediately
+/// reveal any underlying menu/calibration/EULA screen.
 fn poll_user_dismiss() -> bool {
+    static FIRST_CHECK: OnceLock<Instant> = OnceLock::new();
+    let started = *FIRST_CHECK.get_or_init(Instant::now);
+    if started.elapsed().as_secs_f32() < 2.0 {
+        return false;
+    }
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetAsyncKeyState(vkey: i32) -> i16;
     }
-    // VK_ESCAPE (0x1B), VK_SPACE (0x20), VK_RETURN (0x0D), VK_LBUTTON (0x01)
-    const KEYS: [i32; 4] = [0x1B, 0x20, 0x0D, 0x01];
+    // VK_ESCAPE (0x1B), VK_F8 (0x77)
+    const KEYS: [i32; 2] = [0x1B, 0x77];
     for vk in KEYS {
         // SAFETY: plain Win32 key state query.
         if unsafe { GetAsyncKeyState(vk) } < 0 {
             USER_DISMISSED.store(true, Ordering::Release);
-            tracing::info!(vk, "loading screens: dismissed by user input to reveal underlying screen");
+            tracing::info!(vk, "loading screens: dismissed by Esc/F8 to reveal underlying screen");
             return true;
         }
     }

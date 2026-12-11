@@ -4694,7 +4694,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v23</span>
+                <span class="rail-update-ver">v24</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

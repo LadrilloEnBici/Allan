@@ -3563,7 +3563,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // SAFETY: an open list, live buffers.
         unsafe {
             let dist_sq = rt_max_dist_sq();
-            let (eff_dist_sq, cam) = if dist_sq > 0.0 {
+            // Never cull tiny interior/reflection-only TLASes (< 64 instances).
+            let (eff_dist_sq, cam) = if dist_sq > 0.0 && job.count >= 64 {
                 match camera_pos() {
                     Some(p) => (dist_sq, p),
                     None => (0.0, [0.0; 3]),
@@ -4702,11 +4703,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     bool culled = false;
     if (max_dist_sq > 0.0) {
         float3 pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
-        // Keep world-origin anchored chunks (terrain/sky) intact.
-        if (dot(pos, pos) > 0.001) {
+        float3 r0 = float3(asfloat(d0.x), asfloat(d0.y), asfloat(d0.z));
+        float3 r1 = float3(asfloat(d1.x), asfloat(d1.y), asfloat(d1.z));
+        float3 r2 = float3(asfloat(d2.x), asfloat(d2.y), asfloat(d2.z));
+        float max_scale_sq = max(dot(r0, r0), max(dot(r1, r1), dot(r2, r2)));
+        // Keep large scaled building/interior shells intact so indoor mirrors & floors never lose walls.
+        if (max_scale_sq <= 2.25) {
             float3 cam = float3(asfloat(cam_x_bits), asfloat(cam_y_bits), asfloat(cam_z_bits));
             float3 diff = pos - cam;
-            if (dot(diff, diff) > max_dist_sq) {
+            // Works identically for both camera-relative TLASes (origin=0) and world-space TLASes (origin=cam),
+            // and automatically preserves world-origin anchored chunks (terrain/sky).
+            float dist_sq = min(dot(diff, diff), dot(pos, pos));
+            if (dist_sq > max_dist_sq) {
                 culled = true;
             }
         }
