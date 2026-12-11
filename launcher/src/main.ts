@@ -828,6 +828,47 @@ function updateChrome(): void {
     }
   }
 
+  const engineDot = el('rail-engine-dot')
+  const engineLabel = el('rail-engine-label')
+  if (engineDot && engineLabel) {
+    const ok = pathStates.larpExe.state === 'ok'
+    engineDot.className = `status-dot ${ok ? 'is-ok' : 'is-warn'}`
+    engineLabel.textContent = ok ? 'Engine allan.exe' : 'Engine missing'
+  }
+  const launcherVer = el('rail-launcher-ver')
+  if (launcherVer && boot?.appVersion) {
+    launcherVer.textContent = `Launcher v${boot.appVersion}`
+  }
+  const railProg = el('rail-progress-card')
+  if (railProg) {
+    const showProg = Boolean(process?.active)
+    railProg.hidden = !showProg
+    if (showProg && process) {
+      const pct =
+        process.done != null && process.total != null && process.total > 0
+          ? Math.round((Math.min(process.done, process.total) / process.total) * 100)
+          : null
+      const progLabel = el('rail-progress-label')
+      const progPct = el('rail-progress-pct')
+      const progFill = el('rail-progress-fill')
+      if (progLabel) {
+        progLabel.textContent =
+          process.kind === 'shaders'
+            ? 'Preparing shaders…'
+            : process.kind === 'play'
+              ? 'Game running'
+              : 'NVIDIA profile…'
+      }
+      if (progPct) {
+        progPct.textContent = pct !== null ? `${pct}%` : 'LIVE'
+      }
+      if (progFill) {
+        progFill.style.width = pct !== null ? `${pct}%` : '100%'
+        progFill.classList.toggle('indeterminate', pct === null)
+      }
+    }
+  }
+
   const titleEl = el('topbar-title')
   const metaEl = el('topbar-meta')
   if (titleEl) titleEl.innerHTML = getPageTitleHtml()
@@ -4367,6 +4408,12 @@ function wireEvents(): void {
 
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
+      const globalInp = el<HTMLInputElement>('global-search')
+      if (globalInp) {
+        globalInp.focus()
+        globalInp.select()
+        return
+      }
       if (tab !== 'Settings') selectTab('Settings')
       const inp = el<HTMLInputElement>('setting-search')
       inp?.focus()
@@ -4567,6 +4614,10 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
+        <div class="titlebar-brand" data-tauri-drag-region>
+          <img class="titlebar-icon" src="${allanMark}" alt="" draggable="false" data-tauri-drag-region />
+          <span class="titlebar-text" data-tauri-drag-region>Allan</span>
+        </div>
         <div class="win-controls" aria-label="Window controls">
           <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
@@ -4578,6 +4629,10 @@ function mountShell(): void {
         <aside class="rail" aria-label="Launcher navigation">
           <div class="wordmark" data-tauri-drag-region aria-label="Allan">
             <img class="wordmark-mark" src="${allanMark}" alt="Allan" draggable="false" data-tauri-drag-region />
+            <div class="wordmark-meta" data-tauri-drag-region>
+              <span class="wordmark-name" data-tauri-drag-region>ALLAN</span>
+              <span class="wordmark-sub" data-tauri-drag-region>GTAVI LAYER</span>
+            </div>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -4595,14 +4650,49 @@ function mountShell(): void {
             ).join('')}
           </nav>
           <div class="rail-footer">
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-              <span class="rail-update-ver">v0.4.14-allan.2</span>
-              <span class="rail-update-label">Check updates</span>
-            </button>
+            <div class="rail-progress-card" id="rail-progress-card" hidden>
+              <div class="rail-progress-head">
+                <span class="rail-progress-label" id="rail-progress-label">Preparing shaders…</span>
+                <span class="rail-progress-pct" id="rail-progress-pct">0%</span>
+              </div>
+              <div class="rail-progress-bar">
+                <div class="rail-progress-fill" id="rail-progress-fill" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="rail-status-card">
+              <div class="rail-status-heading">STATUS</div>
+              <div class="rail-status-row">
+                <span class="status-dot is-ok" id="rail-engine-dot"></span>
+                <span class="rail-status-name" id="rail-engine-label">Engine allan.exe</span>
+              </div>
+              <div class="rail-status-row">
+                <span class="status-dot is-ok"></span>
+                <span class="rail-status-name" id="rail-launcher-ver">Launcher</span>
+                <span class="rail-status-tag">FAT LTO</span>
+              </div>
+              <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
+                <span class="rail-update-ver">v0.5.5-allan.20</span>
+                <span class="rail-update-label">Check updates</span>
+              </button>
+            </div>
           </div>
         </aside>
 
         <div class="workspace">
+          <div class="top-utility-bar">
+            <label class="global-search-wrap" for="global-search">
+              ${icons.search}
+              <input id="global-search" class="global-search-input" type="search"
+                placeholder="Search settings, resolution, FG, shadows…" autocomplete="off" spellcheck="false" />
+              <kbd class="global-search-kbd">Ctrl K</kbd>
+            </label>
+            <div class="top-utility-actions">
+              <button type="button" class="util-icon-btn" data-action="open-logs" title="Open Logs Folder" aria-label="Open Logs Folder">${icons.folder}</button>
+              <button type="button" class="util-btn" data-process="shaders" title="Translate and cache shaders ahead of play">
+                ${icons.shaders}<span>Prepare Shaders</span>
+              </button>
+            </div>
+          </div>
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
               <header class="page-head">
@@ -4696,6 +4786,19 @@ async function main(): Promise<void> {
 
   document.documentElement.dataset.theme = 'allan'
   wireEvents()
+  const globalSearch = el<HTMLInputElement>('global-search')
+  globalSearch?.addEventListener('input', () => {
+    search = globalSearch.value
+    if (tab !== 'Settings' && search.trim().length > 0) {
+      selectTab('Settings')
+    } else if (tab === 'Settings') {
+      renderPane()
+    }
+    const inlineSearch = el<HTMLInputElement>('setting-search')
+    if (inlineSearch && inlineSearch.value !== search) {
+      inlineSearch.value = search
+    }
+  })
   renderPane()
   void syncWindowMaxState()
   void applyUiScale()
