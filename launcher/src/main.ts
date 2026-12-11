@@ -35,6 +35,7 @@ import {
   type SegmentedOption,
   type SettingSectionGroup,
 } from './controls'
+import { LAUNCHER_LANGUAGES, setLanguage, t } from './i18n'
 import type {
   AutoCenterMode,
   Bindings,
@@ -44,6 +45,7 @@ import type {
   Config,
   Definition,
   Hardware,
+  Language,
   LaunchOptions,
   LiveTelemetry,
   LogFilter,
@@ -704,8 +706,8 @@ function ingestLogMetrics(line: LogLine): void {
  * ============================================================================ */
 
 function getPageTitleHtml(): string {
-  if (tab === 'Setup') return 'PC <b>Setup</b>'
-  if (tab !== 'Play') return esc(tab)
+  if (tab === 'Setup') return esc(t('PC Setup'))
+  if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
   if (process?.active && process.kind === 'shaders') return 'Preparing <b>shaders</b>'
   if (!ready) return 'Set up <b>Allan</b>'
@@ -837,12 +839,12 @@ function updateChrome(): void {
     const isRunning = !!process?.active
     const label = isRunning
       ? stopping
-        ? process?.kind === 'play' ? 'Stopping…' : 'Canceling…'
-        : process?.kind === 'play' ? 'Stop' : 'Cancel'
+        ? process?.kind === 'play' ? t('Stopping…') : t('Canceling…')
+        : process?.kind === 'play' ? t('Stop') : t('Cancel')
       : starting
-        ? 'Starting…'
-        : 'Play'
-    quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${label}</span>`
+        ? t('Starting…')
+        : t('Play')
+    quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(label)}</span>`
     quickLaunch.classList.toggle('is-running', isRunning)
     quickLaunch.disabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !ready)
     quickLaunch.title = !isRunning && !ready ? 'Finish setup on the Play page first' : ''
@@ -886,7 +888,7 @@ function renderSegmentedHtml(
       const pressed = opt.matches ? opt.matches.includes(current) : current === opt.value
       const isDisabled = disabled || Boolean(opt.disabled)
       const titleAttr = opt.title ? ` title="${esc(opt.title)}"` : ''
-      return `<button type="button" class="seg-btn" data-seg-kind="${kind}" data-seg-key="${esc(key)}" data-seg-value="${esc(opt.value)}" aria-pressed="${pressed}"${titleAttr}${isDisabled ? ' disabled' : ''}>${esc(opt.label)}</button>`
+      return `<button type="button" class="seg-btn" data-seg-kind="${kind}" data-seg-key="${esc(key)}" data-seg-value="${esc(opt.value)}" aria-pressed="${pressed}"${titleAttr}${isDisabled ? ' disabled' : ''}>${esc(t(opt.label))}</button>`
     })
     .join('')}</div>`
 }
@@ -1305,13 +1307,13 @@ function renderQuickGraphicsInner(): string {
         renderResolutionSelectHtml('quick-resolution', false),
       )}
       ${row(
-        'Upscaler',
-        'Draws at a lower resolution and upscales the picture.',
+        t('Upscaler'),
+        t('Draws at a lower resolution and upscales the picture.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
       )}
       ${row(
-        'Frame generation',
+        t('Frame generation'),
         !fgOff && gen === 'xess' && !isIntelGpu()
           ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
           : !fgOff && gen === 'fsr'
@@ -1576,7 +1578,7 @@ function renderTitleSettingRow(def: Definition): string {
       : 'Auto'
     const opts: [string, string][] = [
       ['default', defaultLabel],
-      ...choicesFor(def.key, def.choices).map(choice => [choice, formatChoiceLabel(choice)] as [string, string]),
+      ...choicesFor(def.key, def.choices).map(choice => [choice, t(formatChoiceLabel(choice))] as [string, string]),
     ]
     const attr = isRes ? 'data-option="resolution"' : `data-setting="${esc(def.key)}"`
     controlHtml = `
@@ -1596,12 +1598,12 @@ function renderTitleSettingRow(def: Definition): string {
           ${renderSettingBadges(def.key, dim.disabled)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
-        <p class="setting-desc">${esc(desc)}</p>
+        <p class="setting-desc">${esc(t(desc))}</p>
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="${isRes ? 'option' : 'setting'}" data-revert-key="${esc(def.key)}"
-          title="Reset ${esc(def.label)}" aria-label="Reset ${esc(def.label)}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="Reset ${esc(t(def.label))}" aria-label="Reset ${esc(t(def.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -1680,7 +1682,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
     controlHtml = `
       <div class="select-wrap">
         <select id="${id}" class="select-native" data-option="${esc(field.key)}"${dim.disabled ? ' disabled' : ''}>
-          ${field.choices.map(([v, l]) => `<option value="${esc(v)}"${String(val) === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+          ${field.choices.map(([v, l]) => `<option value="${esc(v)}"${String(val) === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
         </select>
         <span class="select-chevron">${icons.chevron}</span>
       </div>`
@@ -1715,7 +1717,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           ${field.min != null ? `min="${field.min}"` : ''}
           ${field.max != null ? `max="${field.max}"` : ''}
           step="${field.control === 'integer' ? '1' : 'any'}"
-          placeholder="${esc(field.placeholder ?? '')}"${dim.disabled ? ' disabled' : ''}>
+          placeholder="${esc(t(field.placeholder ?? ''))}"${dim.disabled ? ' disabled' : ''}>
         ${field.unit ? `<span class="num-unit">${esc(field.unit)}</span>` : ''}
       </div>`
   }
@@ -1728,12 +1730,12 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           ${renderSettingBadges(field.key, dim.disabled)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
-        <p class="setting-desc">${esc(desc)}</p>
+        <p class="setting-desc">${esc(t(desc))}</p>
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
           data-revert-kind="option" data-revert-key="${esc(field.key)}"
-          title="Reset ${esc(field.label)}" aria-label="Reset ${esc(field.label)}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
+          title="Reset ${esc(t(field.label))}" aria-label="Reset ${esc(t(field.label))}"${dim.disabled ? ' disabled' : ''}>${icons.revert}</button>
         ${controlHtml}
       </div>
     </div>`
@@ -2051,6 +2053,7 @@ function commitCapturedKey(token: string): void {
 }
 
 function renderInterfaceSection(): string {
+  const langSelectHtml = '<select id="launcher-language" class="select-native" data-launcher-language="1">' + LAUNCHER_LANGUAGES.map(([code, label]) => '<option value="' + esc(code) + '"' + ((config.language ?? 'en') === code ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select>'
   return `
     <div class="adv-section">
       <h3 class="adv-section-title">Interface</h3>
@@ -2058,9 +2061,18 @@ function renderInterfaceSection(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row">
-              <span class="setting-label">Interface size</span>
+              <label class="setting-label" for="launcher-language">${esc(t('Launcher Language'))}</label>
             </div>
-            <p class="setting-desc">Auto grows the launcher with its window, so a maximized window on a big screen gets bigger text and controls.</p>
+            <p class="setting-desc">${esc(t('Changes the language of the Allan launcher interface.'))}</p>
+          </div>
+          <div class="setting-control-cell wide">${langSelectHtml}</div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label-row">
+              <span class="setting-label">${esc(t('Interface size'))}</span>
+            </div>
+            <p class="setting-desc">${esc(t('Auto grows the launcher with its window, so a maximized window on a big screen gets bigger text and controls.'))}</p>
           </div>
           <div class="setting-control-cell">${renderUiScaleControl()}</div>
         </div>
@@ -2706,9 +2718,9 @@ function renderSettings(): string {
             .join('')}
         </div>
         <div class="settings-header-right">
-          <span class="sync-pill" id="settings-sync-pill"><span class="dot ok"></span><span>Auto-saved</span></span>
+          <span class="sync-pill" id="settings-sync-pill"><span class="dot ok"></span><span>${esc(t('Auto-saved'))}</span></span>
           <button type="button" class="link-btn quiet" id="reset-tab-btn" data-action="reset-tab">
-            ${icons.revert}<span>Reset tab</span>
+            ${icons.revert}<span>${esc(t('Reset tab'))}</span>
           </button>
         </div>
       </div>
@@ -4208,7 +4220,14 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.path) {
+    if (target.dataset.launcherLanguage) {
+      const nextLang = setLanguage(target.value) as Language
+      config.language = nextLang
+      syncShellTranslations()
+      renderPane()
+      updateChrome()
+      void saveConfig(t('Launcher Language')).catch(() => undefined)
+    } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
@@ -4521,6 +4540,29 @@ async function syncWindowMaxState(): Promise<void> {
   }
 }
 
+function syncShellTranslations(): void {
+  for (const item of TABS) {
+    const labelEl = document.querySelector<HTMLElement>(`#tab-${item.id} .nav-label`)
+    if (labelEl) labelEl.textContent = t(item.label)
+  }
+  const fluxerTitle = document.querySelector<HTMLElement>('.rail-link.fluxer strong')
+  if (fluxerTitle) fluxerTitle.textContent = t('Join Fluxer')
+  const fluxerSub = document.querySelector<HTMLElement>('.rail-link.fluxer small')
+  if (fluxerSub) fluxerSub.textContent = t('VODKA community')
+  const kofiTitle = document.querySelector<HTMLElement>('.rail-link.kofi strong')
+  if (kofiTitle) kofiTitle.textContent = t('Support VODKA')
+  const kofiSub = document.querySelector<HTMLElement>('.rail-link.kofi small')
+  if (kofiSub) kofiSub.textContent = t('Buy me a Ko-fi')
+  const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
+  if (updateLabel && !updateInfo?.updateAvailable && !updateInstalling) {
+    updateLabel.textContent = t('Check updates')
+  }
+  const shadersSpan = document.querySelector<HTMLElement>('.actionbar [data-process="shaders"] span')
+  if (shadersSpan) shadersSpan.textContent = t('Prepare Shaders')
+  const drawerTitle = document.querySelector<HTMLElement>('.drawer-head-title span')
+  if (drawerTitle) drawerTitle.textContent = t('Palette Studio')
+}
+
 function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
@@ -4598,6 +4640,8 @@ async function main(): Promise<void> {
   mountShell()
   boot = await invoke<Bootstrap>('bootstrap')
   config = boot.config
+  setLanguage(config.language)
+  syncShellTranslations()
   definitions = new Map(boot.definitions.map(def => [def.key, def]))
 
   await Promise.all([

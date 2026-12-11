@@ -1,6 +1,6 @@
 {
   "name": "larp-launcher",
-  "version": "0.5.3-allan.17",
+  "version": "0.5.5-allan.17",
   "private": true,
   "type": "module",
   "scripts": {
