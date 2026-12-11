@@ -1597,12 +1597,36 @@ fn read_back(
     Ok(())
 }
 
+/// What a copy of flattened `subresource` of a title-managed texture needs
+/// from the barriers, by the subresource's current host layout (`None` where
+/// the lookup found no such subresource).
+enum CopyBracket {
+    /// `subresource` names no subresource of the texture: no copy is
+    /// recorded.
+    Invalid,
+    /// Its layout already holds the copy's read: no layout bracket.
+    Unbracketed,
+    /// Its layout must be taken to COPY_SOURCE (from this one) and back.
+    Around(u32),
+}
+
+fn copy_bracket(layout: Option<u32>) -> CopyBracket {
+    match layout {
+        None => CopyBracket::Invalid,
+        Some(layout) if crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE) => {
+            CopyBracket::Unbracketed
+        }
+        Some(layout) => CopyBracket::Around(layout),
+    }
+}
+
 /// The title's copy of a readback item's level, where it states it
 /// (`gctx_copy_from_texture_memory_q`, `crate::copyback::buffers`
 /// `item_copy`): subresource `subresource` of title texture `resource` into
 /// the item's block `buffer` at `footprint`, recorded in title list `this`
 /// where it stands, as a read back of [`copy_texture_region`]'s.
-/// False if there is no list or host copy.
+/// False if there is no list or host copy, or if `subresource` names no
+/// subresource of the texture.
 pub(crate) fn copy_into_block(
     this: This,
     resource: This,
@@ -1624,9 +1648,13 @@ pub(crate) fn copy_into_block(
     // `CopyTextureRegion`. Layer-owned textures (`rest().is_some()`) are
     // transitioned by `uses` via `own_use`.
     let bracket = if copy.rest().is_none() {
-        list.layout_of_now(&copy, subresource)
-            .filter(|&l| !crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE))
-            .map(|l| crate::barriers::around(texture, [subresource, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE))
+        match copy_bracket(list.layout_of_now(&copy, subresource)) {
+            CopyBracket::Invalid => return false,
+            CopyBracket::Unbracketed => None,
+            CopyBracket::Around(l) => {
+                Some(crate::barriers::around(texture, [subresource, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE))
+            }
+        }
     } else {
         None
     };

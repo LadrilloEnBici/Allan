@@ -768,6 +768,9 @@ mod tests {
         assert!(is_newer("0.4.13", "v0.4.13-allan.1"));
         assert!(is_newer("0.4.13-allan.1", "v0.4.13-allan.2"));
         assert!(is_newer("0.4.13-allan.2", "v0.4.13-allan.10"));
+        assert!(is_newer("0.5.5-allan.20", "v21"));
+        assert!(!is_newer("21.0.0", "v21"));
+        assert!(is_newer("21.0.0", "v22"));
         assert!(!is_newer("0.4.13-allan.2", "v0.4.13-allan.2"));
         assert!(!is_newer("0.4.13-allan.2", "v0.4.13-allan.1"));
         assert!(!is_newer("0.2.0", "0.2.0"));

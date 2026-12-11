@@ -714,12 +714,18 @@ function getPageTitleHtml(): string {
   return 'Ready to <b>play</b>'
 }
 
+function formatAllanVersion(raw?: string): string {
+  const s = (raw || '21').replace(/^v/i, '').trim()
+  const m = s.match(/^(\d+)\.0\.0$/)
+  return m ? m[1] : s
+}
+
 function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `Allan v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point Allan at the game and at vodka.exe. Everything else is set up for you.'
+        ? `Allan v${formatAllanVersion(boot?.appVersion)} · Quick settings save automatically and apply when the game starts.`
+        : 'Two steps: point Allan at the game and at allan.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -837,7 +843,7 @@ function updateChrome(): void {
   }
   const launcherVer = el('rail-launcher-ver')
   if (launcherVer && boot?.appVersion) {
-    launcherVer.textContent = `Launcher v${boot.appVersion}`
+    launcherVer.textContent = `Launcher v${formatAllanVersion(boot.appVersion)}`
   }
   const railProg = el('rail-progress-card')
   if (railProg) {
@@ -4019,7 +4025,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.4.14-allan.2'
+  const version = formatAllanVersion(boot?.appVersion)
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -4029,8 +4035,9 @@ function drawUpdateUi(): void {
     } else if (updateChecking) {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
-      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `Allan v${updateInfo.latestVersion} is available — click to download and install`
+      const latest = formatAllanVersion(updateInfo.latestVersion)
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(latest)}</span>`
+      railBtn.title = `Allan v${latest} is available — click to download and install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
       railBtn.title = `Allan v${version} — check GitHub (LadrilloEnBici/Allan) for updates`
@@ -4671,7 +4678,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v0.5.5-allan.20</span>
+                <span class="rail-update-ver">v21</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>
