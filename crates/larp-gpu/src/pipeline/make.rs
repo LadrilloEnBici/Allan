@@ -1173,6 +1173,7 @@ fn progress() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
+                    AVAILABLE.notify_all();
                     sync_driver_compiler_priority(false);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
                 }
@@ -1195,6 +1196,7 @@ fn progress() {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         HOLD.store(false, Ordering::Relaxed);
+        AVAILABLE.notify_all();
     }
 }
 
@@ -1446,11 +1448,21 @@ fn in_world_requested_cap() -> usize {
     })
 }
 
-fn next(worker: usize) -> Arc<Pending> {
+/// Whether burst worker `index` leaves once the startup menu hold ends
+/// (`index >= steady && !holding`).
+fn leaves(index: usize, steady: usize, holding: bool) -> bool {
+    index >= steady && !holding
+}
+
+fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
     loop {
+        if leaves(worker, steady, holding_input()) {
+            queue.done(worker);
+            return None;
+        }
         // MiniXS #501: during gameplay (!bulk_building()), cap background QUEUED
         // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
         // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
@@ -1462,58 +1474,26 @@ fn next(worker: usize) -> Arc<Pending> {
             None
         };
         if let Some(p) = popped {
-            return p;
+            return Some(p);
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
 }
 
-/// How many workers make pipelines: three quarters of the logical
-/// processors, 2 to 24. A worker is busy for the whole of a compile (the
-/// driver's compiler runs on the calling thread), and the whole set is
-/// made while the title stands at its menu ([`holding_input`]), where it
-/// has little to do itself. On a 32-thread PC (16 cores) the
-/// driver's compiles run side by side, at a cost each: the 176 compute
-/// pipelines over 0.2 s that one run made one or two at a time took 344 s
-/// there, 427 s with eight in flight (1.24 times as long each)
-/// and 710 s with 24 (an offline warm of that time on an empty cache, our
-/// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
-/// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
-/// 83,579 listed pipelines anew in 253 s.
-fn worker_count() -> usize {
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let override_workers = std::env::var("LARP_PIPELINE_WORKERS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .map(|n| n.clamp(1, 24));
-    // Use `logical - 1` (e.g. 11 workers on a 12-thread CPU) for faster bulk
-    // startup compilation; `avail_commit_bytes` dynamically throttles concurrency
-    // if Windows commit headroom runs low, and gameplay drops workers to BELOW_NORMAL.
-    let workers = override_workers.unwrap_or_else(|| logical.saturating_sub(1).clamp(2, 24));
-    tracing::info!(
-        workers,
-        logical,
-        override_set = override_workers.is_some(),
-        "host pipeline workers: started"
-    );
-    workers
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
 }
 
-/// Remaining Windows system commit headroom (`MEMORYSTATUSEX::ullAvailPageFile`).
-fn avail_commit_bytes() -> Option<u64> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
-    }
+fn memory_status() -> Option<MemoryStatusEx> {
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
     }
@@ -1529,14 +1509,74 @@ fn avail_commit_bytes() -> Option<u64> {
         ull_avail_extended_virtual: 0,
     };
     // SAFETY: valid initialized MEMORYSTATUSEX with dw_length == 64.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
-    (ok != 0).then_some(mem.ull_avail_page_file)
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
+}
+
+/// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
+fn total_ram_gib() -> Option<u64> {
+    memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
+}
+
+/// The most pipeline workers a PC's physical memory lets compile concurrently
+/// (~400–600 MB driver working set each), ported from `larpcity/larp`.
+fn memory_cap(ram_gib: Option<u64>) -> usize {
+    match ram_gib {
+        Some(gb) if gb <= 16 => 4,
+        Some(gb) if gb <= 24 => 6,
+        Some(gb) if gb <= 32 => 12,
+        Some(gb) if gb <= 64 => 16,
+        Some(_) => 24,
+        None => 8,
+    }
+}
+
+/// Steady worker count: three quarters of logical processors, capped by RAM.
+fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
+    (logical * 3 / 4).clamp(2, 24).min(memory_cap(ram_gib)).max(2)
+}
+
+/// Startup menu-hold burst worker count: up to 100% of logical processors
+/// (capped at 24 and by RAM) while the title waits at its menu; extra workers
+/// past `steady` exit once the hold ends (`larpcity/larp`).
+fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
+    logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
+}
+
+/// How many workers make pipelines: returns `(steady, while_held)`.
+/// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
+/// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
+fn worker_count() -> (usize, usize) {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let ram_gib = total_ram_gib();
+    let env_val = std::env::var("LARP_PIPELINE_WORKERS")
+        .or_else(|_| std::env::var("LARP_PRELOAD_THREADS"))
+        .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
+        .ok();
+    let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("low") => Some((logical / 4).max(1)),
+        Some("medium" | "med") => Some((logical / 2).max(2)),
+        Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
+        Some("max" | "full") => Some(logical.clamp(2, 32)),
+        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
+        None => None,
+    };
+    let (workers, while_held) = match asked {
+        Some(n) => (n, n),
+        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
+    };
+    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    (workers, while_held)
+}
+
+/// Remaining Windows system commit headroom (`MEMORYSTATUSEX::ullAvailPageFile`).
+fn avail_commit_bytes() -> Option<u64> {
+    memory_status().map(|m| m.ull_avail_page_file)
 }
 
 /// The commit headroom under which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
 /// [`effective_compile_slots`]).
-const COMMIT_LOW_BYTES: u64 = 4 << 30;
+const COMMIT_LOW_BYTES: u64 = 2 << 30;
 /// The workers that keep compiling while the commit headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
@@ -1562,15 +1602,15 @@ fn should_keep_waiting_for_commit(avail: u64, resume_bytes: u64, bulk: bool, wai
 }
 
 /// Issue #129: during bulk first-time pipeline compilation, cap extra workers
-/// (`worker >= 2`) if Windows commit headroom drops below 4 GiB until it recovers
-/// above 6 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
+/// (`worker >= 2`) if Windows commit headroom drops below 2 GiB until it recovers
+/// above 3 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
 ///
 /// MUST be called before popping a pipeline from `next(worker)`: calling it after
 /// popping let workers `2..N` sleep holding `N - 2` popped pipelines hostage while
 /// workers `0..2` finished everything else, freezing startup at the last `N - 2`
 /// pipelines (e.g. 9 stuck pipelines on 12-thread CPUs).
 fn wait_for_commit_headroom(worker: usize) {
-    const RESUME_BYTES: u64 = 6 << 30;
+    const RESUME_BYTES: u64 = 3 << 30;
     const SAMPLE_STRIDE: u64 = 16;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -1885,8 +1925,8 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count();
-        for i in 0..workers {
+        let (steady, while_held) = worker_count();
+        for i in 0..while_held {
             let spawned = std::thread::Builder::new()
                 .name(format!("larp-pipelines-{i}"))
                 .spawn(move || {
@@ -1897,19 +1937,26 @@ fn workers() -> bool {
                     let mut current_bulk = None;
                     sync_worker_priority(bulk_building(), &mut current_bulk);
                     loop {
-                        // Throttle BEFORE popping work from `next(i)` so paused
-                        // workers never hold popped pipelines hostage and starve
-                        // `WAITING` from reaching zero at the end of bulk compile.
-                        if bulk_building() {
+                        if leaves(i, steady, holding_input()) {
+                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        }
+                        let bulk = bulk_building();
+                        // Throttle before taking a job: sleeping workers must never
+                        // hold the last pending pipelines while memory is low.
+                        if bulk {
                             wait_for_commit_headroom(i);
                         }
-                        let asked = Instant::now();
-                        let p = next(i);
-                        let bulk = bulk_building();
                         sync_worker_priority(bulk, &mut current_bulk);
                         if !bulk {
                             sync_driver_compiler_priority(false);
                         }
+                        let asked = Instant::now();
+                        let Some(p) = next(i, steady) else {
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        };
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         p.make();
@@ -1999,5 +2046,25 @@ mod tests {
         assert_eq!(effective_compile_slots(1, Some(0)), 1);
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
+    }
+
+    #[test]
+    fn worker_counts_scale_with_cpu_and_ram() {
+        // 16 GB PCs cap at 4 workers even on high-core CPUs.
+        assert_eq!(default_workers_for(16, Some(15)), 4);
+        assert_eq!(hold_workers_for(16, Some(15)), 4);
+        // 32 GB, 12-thread PC: 9 steady, 12 during startup menu hold.
+        assert_eq!(default_workers_for(12, Some(31)), 9);
+        assert_eq!(hold_workers_for(12, Some(31)), 12);
+        // 64 GB, 24-thread PC: 16 steady (RAM cap), 16 hold.
+        assert_eq!(default_workers_for(24, Some(63)), 16);
+        assert_eq!(hold_workers_for(24, Some(63)), 16);
+        // 128 GB, 32-thread PC: 24 steady and 24 hold.
+        assert_eq!(default_workers_for(32, Some(127)), 24);
+        assert_eq!(hold_workers_for(32, Some(127)), 24);
+        // Burst workers only exit once menu hold ends.
+        assert!(!leaves(11, 9, true));
+        assert!(leaves(11, 9, false));
+        assert!(!leaves(8, 9, false));
     }
 }

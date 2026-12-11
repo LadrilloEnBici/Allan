@@ -64,7 +64,7 @@ impl Mode {
     }
 }
 
-/// A queued callback (either a task-queue callback or an async completion routine).
+/// A queued callback (either a task-queue callback or an async completion routine; larp #5490).
 #[derive(Clone, Copy)]
 enum TaskCallback {
     Queue(Callback),
@@ -931,7 +931,7 @@ fn complete_call(call: Arc<Call>, block: *mut AsyncBlock, result: HRESULT, requi
         state.completing = true;
     }
     // Read and retain before publishing: once the status is set (or `OP_CLEANUP`
-    // runs), the title may free or reuse the block and close its queue handle.
+    // runs), the title may free or reuse the block and close its queue handle (larp #5490).
     // SAFETY: a block in flight is valid; status stays `E_PENDING` until
     // published below.
     let (completion_queue, routine) = unsafe {

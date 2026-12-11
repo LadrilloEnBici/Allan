@@ -80,8 +80,8 @@ pub(crate) struct HostHeap {
     /// with the slot's descriptor ([`HostHeap::set_shift`]): as the
     /// stride table, `SLOT_STRIDES_COUNT` dwords, its GPU address and its
     /// mapping ([`Shifts`], which owns the backing buffer so clones such as
-    /// `stage::REGION` never outlive its mapping). Every slot of the heap lies
-    /// below that count.
+    /// `stage::REGION` never outlive its mapping; larp #5488). Every slot of
+    /// the heap lies below that count.
     shifts: Option<(u64, std::sync::Arc<Shifts>)>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
@@ -2522,7 +2522,7 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
 /// never read back.
 pub(crate) struct Shifts<B = ID3D12Resource> {
     /// Backing resource owning the mapped memory at `card`, kept alive for as
-    /// long as any `Arc<Shifts>` (including `stage::REGION`) exists.
+    /// long as any `Arc<Shifts>` (including `stage::REGION`) exists (larp #5488).
     buffer: B,
     card: *mut u32,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).

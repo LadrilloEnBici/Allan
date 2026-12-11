@@ -585,13 +585,13 @@ fn depth_now() -> (usize, usize) {
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep streaming
-    // decompression at BELOW_NORMAL so asset bursts never preempt audio,
-    // render, or GPU submission threads.
+    // SAFETY: pseudo-handle is valid for the current thread; keep decompression at NORMAL
+    // so Windows never starves world/map streaming behind game threads on 6C/12T CPUs (#185),
+    // while audio workers stay protected at HIGHEST / TIME_CRITICAL.
     unsafe {
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+            windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
         );
     }
     let mut lanes = scheduler.lock();
@@ -623,7 +623,7 @@ fn work(scheduler: &'static Scheduler) {
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before
-        // `Lanes::finish` publishes status completion.
+        // `Lanes::finish` publishes status completion (larp #5461).
         job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
@@ -921,7 +921,7 @@ impl Request {
     }
 
     /// Our file object for a file-backed request (`None` for memory sources,
-    /// unsupported options that never dereference `source`, or null).
+    /// unsupported options that never dereference `source`, or null; larp #5461).
     fn file_source(&self) -> Option<*mut Instance<File>> {
         (self.options & !(ZLIB | BCPACK) == 0 && !self.source.is_null())
             .then(|| self.source.cast_mut().cast())
@@ -930,7 +930,7 @@ impl Request {
 
 /// A queued read request, holding a reference on its file source (if any) so
 /// releasing an `IDStorageFile` after enqueueing cannot free it while the
-/// request is still queued or running.
+/// request is still queued or running (larp #5461).
 struct QueuedRequest {
     request: Request,
 }

@@ -994,7 +994,7 @@ pub(crate) extern "system" fn create_stream(
             break;
         };
         if let Some(stage) = stage {
-            // SAFETY: a shader subobject has its bytecode at +8 (may be unaligned in stream).
+            // SAFETY: a shader subobject has its bytecode at +8 (may be unaligned; larp #5473).
             let code = unsafe { desc.stream.add(at + 8).cast::<Bytecode>().read_unaligned() };
             shaders.extend(copy(stage, &code));
         }
