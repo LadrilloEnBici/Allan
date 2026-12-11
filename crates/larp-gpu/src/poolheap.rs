@@ -563,6 +563,42 @@ pub(crate) fn report() {
     );
 }
 
+/// `LARP_ALIAS_INIT` (default ON; `0` turns it off; ported from
+/// `ka1qux/clancy-larp` `6944a2dd` + `848fdc1f`): each texture placed in the
+/// shared alias pool's heap (cards under 10 GB) is initialised once ahead of
+/// the first submission after creation (`LAYOUT_UNDEFINED -> layout` with
+/// `D3D12_TEXTURE_BARRIER_FLAG_DISCARD`), preventing early "Device Removed"
+/// crashes on 8 GB cards without extra VRAM cost.
+pub(crate) fn init_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var("LARP_ALIAS_INIT").as_deref().map(str::trim) != Ok("0");
+        if on {
+            tracing::info!("alias pool: placed members initialised (discarded) ahead of first use (LARP_ALIAS_INIT)");
+        }
+        on
+    });
+    *ON
+}
+
+/// Textures placed in the shared alias pool heap and not yet initialised, with
+/// the host layout each was created in ([`init_on`]).
+static TO_INIT: std::sync::Mutex<Vec<(ID3D12Resource, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues `texture` (just placed in the alias pool heap in host layout `layout`)
+/// to be discarded/initialised ahead of the next graphics submission.
+pub(crate) fn to_init(texture: &ID3D12Resource, layout: u32) {
+    TO_INIT.lock().unwrap_or_else(|e| e.into_inner()).push((texture.clone(), layout));
+}
+
+/// Drains all placed alias-pool textures waiting to be initialised.
+pub(crate) fn take_to_init() -> Vec<(ID3D12Resource, u32)> {
+    let mut all = TO_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *all)
+}
+
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
 /// (`LARP_RESIDENCY_ALIAS_POOL`: unset or anything but `0` is on), on every card.
 fn alias_pool_high() -> bool {

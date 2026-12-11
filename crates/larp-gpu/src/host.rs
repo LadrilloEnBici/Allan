@@ -8049,6 +8049,64 @@ impl Host {
     /// lists submitted so far left it in to the copy destination layout
     /// where those do not hold a copy's write (`crate::barriers::bracket`),
     /// copies every upload in event order, and takes it back.
+    /// Ahead of submission `number`'s lists: every texture placed in the shared
+    /// alias pool's heap since the last submission is initialised with a whole
+    /// discard barrier (`LAYOUT_UNDEFINED -> layout`, `crate::poolheap::init_on`,
+    /// ported from `ka1qux/clancy-larp` `6944a2dd` for 8 GB GPUs).
+    fn pool_init_send(&self, number: u64, coalesce: Option<&mut PreludeSends>) {
+        let textures = crate::poolheap::take_to_init();
+        if textures.is_empty() {
+            return;
+        }
+        let _zone = larp_tracy::zone!("pool_init_send");
+        let ahead = coalesce.is_none();
+        self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |_| true);
+        let barriers: Vec<crate::barriers::Texture> =
+            textures.iter().map(|(t, layout)| crate::barriers::discard_whole(t, *layout)).collect();
+        let Some((lease, list)) = self.small_list() else {
+            fail(format_args!("no host list for the alias pool's initialisations"));
+        };
+        crate::cardzones::layer(&list, ahead, "layer: alias pool initialisations");
+        // SAFETY: the list's last submission finished; live textures held by
+        // `textures` and retired below until this submission has finished.
+        let sent = unsafe {
+            (|| -> windows::core::Result<()> {
+                crate::barriers::record_textures(&list, &barriers);
+                crate::cardzones::layer_close(&list);
+                crate::submitzones::host(|| -> windows::core::Result<()> {
+                    list.Close()?;
+                    if let Some(batch) = coalesce {
+                        batch.push(list.cast()?);
+                    } else {
+                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })()
+        };
+        if let Err(e) = sent {
+            fail(format_args!("the alias pool's initialisations could not be sent ({e})"));
+        }
+        keep_small(number, (lease, list), Vec::new());
+        if ahead {
+            self.card_sent(crate::queues::GRAPHICS);
+        }
+        {
+            static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let total = TOTAL.fetch_add(textures.len() as u64, Ordering::Relaxed) + textures.len() as u64;
+            tracing::info!(
+                now = textures.len(),
+                total,
+                submission = number,
+                "alias pool: members initialised (discarded) ahead of their first use"
+            );
+        }
+        for t in textures {
+            retire(t);
+        }
+    }
+
     fn object_send(&self, number: u64, coalesce: Option<&mut PreludeSends>) {
         let _zone = larp_tracy::zone!("object_send");
         let uploads = crate::texevents::take_objects();
@@ -10212,6 +10270,7 @@ impl Host {
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
         self.object_send(this_submission, prelude_sends.as_mut());
+        self.pool_init_send(this_submission, prelude_sends.as_mut());
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();

@@ -70,6 +70,7 @@ export interface LaunchOptions {
   mfgUnlocker: string
   anrFrameGeneration: string
   xessFrameGeneration: string
+  xessTarget30Fps: boolean
   mfgMenuKey: string
   vramGuard: string
   foliagePreset: string

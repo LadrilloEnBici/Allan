@@ -54,6 +54,12 @@ pub fn prepare(root: &Path, mfg: Option<&Path>, options: &LaunchOptions) -> Resu
             control["xemfgFrames"] = json!(count);
             control["xemfgDynamic"] = json!(0);
             control["xemfgStreamline"] = json!(0);
+            if options.xess_target_30_fps {
+                control["xemfgTargetAsCap"] = json!(1);
+                control["xemfgTargetFps"] = json!(30);
+            } else {
+                control["xemfgTargetAsCap"] = json!(0);
+            }
         }
         write_preserving_original(&path, &serde_json::to_vec_pretty(&control)?)?;
     }
@@ -96,12 +102,18 @@ mod tests {
         let file = root.join("RTXMFG-Universal.json");
         let original = br#"{"multiplier":2,"followGame":true,"dlssSrPreset":75}"#;
         fs::write(&file, original).unwrap();
-        let mut options = LaunchOptions { xess_frame_generation: "3x".into(), ..Default::default() };
+        let mut options = LaunchOptions { xess_frame_generation: "3x".into(), xess_target_30_fps: true, ..Default::default() };
         prepare(root, Some(&root.join("MFGUnlocker.dll")), &options).unwrap();
         let value: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(value["xemfgStandalone"], 1);
         assert_eq!(value["xemfgFrames"], 3);
+        assert_eq!(value["xemfgTargetAsCap"], 1);
+        assert_eq!(value["xemfgTargetFps"], 30);
         assert_eq!(value["dlssSrPreset"], 75);
+        options.xess_target_30_fps = false;
+        prepare(root, Some(&root.join("MFGUnlocker.dll")), &options).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(value["xemfgTargetAsCap"], 0);
         options.xess_frame_generation = "off".into();
         prepare(root, Some(&root.join("MFGUnlocker.dll")), &options).unwrap();
         let value: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();

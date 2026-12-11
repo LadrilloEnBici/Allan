@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.5-allan.20 — 8 GB Alias-Pool Device-Removed Fix (Clancy v1.7.6), XeSS FG 30 FPS Console Cap Toggle & 15 FPS Base Cap
+
+Drop-in update over `v0.5.5-allan.19` with **zero shader or pipeline cache invalidation**:
+
+- **Fixed Early "Device Removed" Crashes on 8 GB GPUs (`LARP_ALIAS_INIT`, ported from `ka1qux/clancy-larp` `v1.7.6` `6944a2dd` + `848fdc1f`):**
+  - Every render-target / depth texture placed into the shared alias pool heap (`< 10 GB` VRAM) is now initialised with a whole D3D12 discard barrier (`LAYOUT_UNDEFINED -> layout`, `D3D12_TEXTURE_BARRIER_FLAG_DISCARD`) ahead of its first submission (`LARP_ALIAS_INIT=0` opts out), eliminating early world-load device-lost crashes with zero extra VRAM cost.
+- **XeSS FG 30 FPS Console Cap Toggle (`Settings → Upscaling → Alternative Frame-Gen Bridges`):**
+  - Added a dedicated **XeSS FG 30 FPS Console Cap** switch right next to **Intel XeSS Frame Generation** that sets `xemfgTargetAsCap=1` and `xemfgTargetFps=30` in `RTXMFG-Universal.json` when enabled (and `xemfgTargetAsCap=0` when off), ideal for steady console-like 30 FPS pacing (`15 FPS base × 2` FG) with cleaner shadows on 8 GB GPUs.
+- **15 FPS Base Frame-Rate Cap Option (`crates/larp-game/src/settings.rs` + Launcher UI):**
+  - Added `15` to **Frame Rate** alongside `20 / 30 / 40 / 60` so 8 GB GPUs can pair a locked 15 FPS base with 2× Frame Generation for locked 30 FPS output.
+- **Packaged as `Allan Launcher v20.exe` + `allan.exe` (Fat LTO).**
+
 ## 0.5.5-allan.19 — Tequila Stutter/Frametime Ports, Trees & Shadows FG-Friendly Preset & LarpCity Safety Fixes
 
 Drop-in update over `v0.5.5-allan.18` with **zero shader or pipeline cache invalidation**:

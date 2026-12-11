@@ -100,6 +100,12 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [['off', 'Off'], ['2x', 'XeSS 2x'], ['3x', 'XeSS 3x'], ['4x', 'XeSS 4x']],
   },
   {
+    key: 'xessTarget30Fps',
+    label: 'XeSS FG 30 FPS Console Cap',
+    description: 'Locks the XeSS FG bridge final output to a steady 30 FPS (xemfgTargetAsCap=1, xemfgTargetFps=30). Best paired with XeSS 2x (15 FPS base -> 30 FPS output) for console-like pacing and cleaner shadows on 8 GB GPUs.',
+    control: 'toggle',
+  },
+  {
     key: 'mfgMenuKey',
     label: 'MFG Unlocker menu key',
     description: 'Applied at the next game launch. Insert avoids the Allan F9/F10 menus. Keep existing preserves the shortcut chosen in MFG Unlocker.',
@@ -693,7 +699,7 @@ export const upscalingSections: SettingSectionGroup[] = [
     id: 'up-bridges',
     title: 'Alternative Frame-Gen Bridges',
     subtitle: 'Optional third-party FG bridges and INT8 experiments for RTX 20/30.',
-    keys: ['xessFrameGeneration', 'anrFrameGeneration', 'dlssInt8'],
+    keys: ['xessFrameGeneration', 'xessTarget30Fps', 'anrFrameGeneration', 'dlssInt8'],
     experimental: true,
     collapsible: true,
   },
@@ -791,6 +797,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },
+    { value: '15', label: '15' },
     { value: '20', label: '20' },
     { value: '30', label: '30' },
     { value: '40', label: '40' },
