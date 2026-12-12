@@ -1998,6 +1998,13 @@ impl Shadow {
         (self.start, self.len)
     }
 
+    /// Byte offset of `address` from the start of `self.buffer`, avoiding a COM
+    /// virtual `GetGPUVirtualAddress()` call on hot bind paths.
+    #[inline]
+    pub(crate) fn buffer_offset(&self, address: u64) -> u64 {
+        address - self.start
+    }
+
     /// The offset of a title address in the copy, if it lies in it.
     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
         address.checked_sub(self.start).filter(|&at| at < self.len)
@@ -2460,6 +2467,7 @@ impl Shadow {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
         let buffer = crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
+            .or_else(|| crate::copyheaps::fresh_upload(size))
             .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.

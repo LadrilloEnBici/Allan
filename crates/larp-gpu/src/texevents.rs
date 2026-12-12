@@ -4213,6 +4213,33 @@ pub(crate) struct Drained {
     pub(crate) remakes: Vec<u64>,
 }
 
+// Scan under the queue lock, finish reads without it. The queue stays
+// intact for release(). Only the submitter takes uploads. A worker can
+// return Reading to Waiting, so the entire snapshot must be settled by
+// the blocking reader before its prefix can be skipped.
+fn drain_uploads<T, R>(
+    mut scan: impl FnMut(usize, &mut Vec<T>) -> Result<R, usize>,
+    mut finish: impl FnMut(T),
+) -> R {
+    let mut checked_up_to = 0;
+    let mut unread = Vec::new();
+    loop {
+        match scan(checked_up_to, &mut unread) {
+            Ok(taken) => return taken,
+            Err(end) => {
+                for late in unread.drain(..) {
+                    finish(late);
+                }
+                checked_up_to = end;
+            }
+        }
+    }
+}
+
+fn needs_read(bytes: &Bytes) -> bool {
+    matches!(bytes, Bytes::Waiting | Bytes::Reading)
+}
+
 /// What waits for the submission about to start (`Host::texture_send`):
 /// the uploads in event order, those that waited without bytes read and
 /// detiled now. None if nothing waits.
@@ -4236,35 +4263,31 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
-    let (pending, mirrors, unbind, remakes) = loop {
-        let taken = with_queue(|q| {
-            let unread: Vec<_> = q.uploads.iter()
-                .filter(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
-                .map(|p| p.late.clone())
-                .collect();
-            if !unread.is_empty() {
-                return Err(unread);
-            }
-            if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() && q.remakes.is_empty() {
-                return Ok(None);
-            }
-            q.bytes = 0;
-            Ok(Some((
-                std::mem::take(&mut q.uploads),
-                std::mem::take(&mut q.mirrors),
-                std::mem::take(&mut q.unbind),
-                std::mem::take(&mut q.remakes),
-            )))
-        });
-        match taken {
-            Ok(taken) => break taken?,
-            Err(unread) => {
-                for late in &unread {
-                    read_late(late, true);
+    let (pending, mirrors, unbind, remakes) = drain_uploads(
+        |checked_up_to, unread| {
+            with_queue(|q| {
+                for p in &q.uploads[checked_up_to..] {
+                    if needs_read(&p.late.state()) {
+                        unread.push(p.late.clone());
+                    }
                 }
-            }
-        }
-    };
+                if !unread.is_empty() {
+                    return Err(q.uploads.len());
+                }
+                if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() && q.remakes.is_empty() {
+                    return Ok(None);
+                }
+                q.bytes = 0;
+                Ok(Some((
+                    std::mem::take(&mut q.uploads),
+                    std::mem::take(&mut q.mirrors),
+                    std::mem::take(&mut q.unbind),
+                    std::mem::take(&mut q.remakes),
+                )))
+            })
+        },
+        |late| read_late(&late, true),
+    )?;
     add(DRAINS, 1);
     let mut uploads = Vec::with_capacity(pending.len());
     #[cfg(feature = "diagnostics")]

@@ -1540,7 +1540,12 @@ struct Pending {
 impl Pending {
     fn take(self) {
         take(self.src, self.dst, self.len);
-        self.writer.fetch_sub(1, Ordering::Release);
+        // The last writer sees the waiter's bit in the same modification
+        // order as its decrement. The uncontended path is still one RMW.
+        if self.writer.fetch_sub(1, Ordering::Release) == (WAITER | 1) {
+            self.writer.fetch_and(!WAITER, Ordering::Release);
+            crate::fence::wake_address(self.writer.as_ptr().cast());
+        }
     }
 }
 
@@ -1569,33 +1574,55 @@ fn next_generation() -> usize {
     GENERATION.fetch_add(1, Ordering::Relaxed) & 1
 }
 
+const WAITER: usize = 1 << (usize::BITS - 1);
+
+fn wait_for_shard(word: &std::sync::atomic::AtomicUsize) {
+    // Writers can only leave this generation. Never install a waiter on zero.
+    let Ok(count) = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n != 0).then_some(n | WAITER)
+    }) else {
+        return;
+    };
+    let mut expected = count | WAITER;
+    while expected != 0 {
+        // SAFETY: the aligned atomic and the local comparison word are
+        // live for the call. A decrement before we park fails the comparison.
+        unsafe {
+            crate::fence::wait_on_address(
+                word.as_ptr().cast(),
+                (&raw const expected).cast(),
+                std::mem::size_of::<usize>(),
+                10,
+            );
+        }
+        expected = word.load(Ordering::Acquire);
+    }
+}
+
 /// With the locks released: waits until every writer of `generation` has
 /// finished copying its bytes into upload memory.
 fn writers_done(generation: usize) {
-    let mut spins = 0u32;
     let busy = || {
         WRITING[generation].load(Ordering::Acquire) != 0
             || SHARD_WRITING.iter().any(|w| w.0[generation].load(Ordering::Acquire) != 0)
     };
-    let mut since = None;
-    while busy() {
-        spins += 1;
-        if spins < 64 {
-            std::hint::spin_loop();
-        } else if spins < 512 {
-            since.get_or_insert_with(std::time::Instant::now);
-            std::thread::yield_now();
-        } else {
-            // Bounded spin-yield (ported from recompdev/tequila): Windows
-            // SwitchToThread does not yield to lower-priority threads, so a
-            // short 1 ms sleep breaks 90-1,100 ms priority-inversion stalls.
-            since.get_or_insert_with(std::time::Instant::now);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+    for _ in 0..64 {
+        if !busy() {
+            return;
+        }
+        std::hint::spin_loop();
+    }
+    let since = std::time::Instant::now();
+    if WRITING[generation].load(Ordering::Acquire) != 0 {
+        wait_for_shard(&WRITING[generation]);
+    }
+    for shard in &SHARD_WRITING {
+        let word = &shard.0[generation];
+        if word.load(Ordering::Acquire) != 0 {
+            wait_for_shard(word);
         }
     }
-    if let Some(since) = since {
-        waited_long(since.elapsed());
-    }
+    waited_long(since.elapsed());
 }
 
 const LONG_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
