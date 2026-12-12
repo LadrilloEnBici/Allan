@@ -4,9 +4,9 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub gpu: Option<String>,
-    vram_bytes: Option<usize>,
-    logical_cores: usize,
-    os: String,
+    pub vram_bytes: Option<usize>,
+    pub logical_cores: usize,
+    pub os: String,
 }
 
 #[cfg(windows)]

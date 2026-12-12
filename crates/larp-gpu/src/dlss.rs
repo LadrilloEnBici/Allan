@@ -1728,7 +1728,14 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 state.after_foreign(list);
                 list.hold(Box::new(feature));
                 if succeeded(result) {
-                    release_idle(&ctx.feature);
+                    static KEEP_SR: OnceLock<bool> = OnceLock::new();
+                    let keep_sr = *KEEP_SR.get_or_init(|| {
+                        !std::env::var("LARP_DLSS_KEEP_SR")
+                            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+                    });
+                    if !keep_sr {
+                        release_idle(&ctx.feature);
+                    }
                     crate::rr::took(true);
                     crate::rr::eval_succeeded();
                     EVALUATED.fetch_add(1, Relaxed);

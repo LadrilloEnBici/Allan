@@ -1344,6 +1344,14 @@ function renderQuickGraphicsInner(): string {
   return `
     <div class="quick-grid">
       ${row(
+        'Hardware Auto-Config',
+        'Detects your GPU, VRAM & CPU to build a personalized, glitch-free profile (keeps GI High for zero shadow flicker).',
+        `<div class="path-inline">
+          <button type="button" class="btn sm" data-action="auto-config-balanced">Balanced</button>
+          <button type="button" class="btn sm primary" data-action="auto-config-high-fps">High FPS (Safe)</button>
+        </div>`,
+      )}
+      ${row(
         'Console profile',
         'Series S (1660 No-RT) disables hardware RT (LARP_RT=off) for maximum native FPS on 6-8 GB GPUs. Bandaid CPU (S) enables CPU topology & SMT optimizations.',
         renderSegmentedHtml('option', 'console', config.launch.console, [
@@ -4019,6 +4027,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
+    case 'auto-config-balanced':
+    case 'auto-config-high-fps': {
+      const mode = name === 'auto-config-high-fps' ? 'high_fps' : 'balanced'
+      try {
+        const res = await invoke<{ config: Config; settings: Values; summary: string }>('apply_auto_config', { mode })
+        config = res.config
+        values = res.settings
+        renderPane()
+        setNotice(res.summary)
+      } catch (err) {
+        setNotice(`Auto-Config failed: ${String(err)}`, true)
+      }
+      break
+    }
     case 'check-update':
       if (updateInfo?.updateAvailable && !updateDismissed) {
         await installUpdate()
@@ -4694,7 +4716,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v24</span>
+                <span class="rail-update-ver">v25</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

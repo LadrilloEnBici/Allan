@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anr_fg;
+mod autoconfig;
 mod bindings;
 mod config;
 mod hardware;
@@ -64,6 +65,29 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
         definitions: settings::definitions(),
         notice,
     }
+}
+
+#[tauri::command]
+fn apply_auto_config(
+    state: State<'_, Launcher>,
+    mode: String,
+) -> Reply<autoconfig::AutoConfigResult> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply((|| {
+        let parsed = autoconfig::Mode::parse(&mode)?;
+        let current = Config::load(&state.base).unwrap_or_else(|_| Config::initial(&state.base));
+        let hw = hardware::detect();
+        let (next_cfg, ini_changes, summary) = autoconfig::build_profile(&current, &hw, parsed);
+        next_cfg.save(&state.base)?;
+        let data_dir = config::data_dir(&next_cfg.paths.data_dir)?;
+        let _ = rt_bypass::sync_settings_ini(&data_dir, &next_cfg.launch);
+        let merged = settings::save(&data_dir, &ini_changes)?;
+        Ok(autoconfig::AutoConfigResult {
+            config: next_cfg,
+            settings: merged,
+            summary,
+        })
+    })())
 }
 
 #[tauri::command]
@@ -401,6 +425,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            apply_auto_config,
             hardware_info,
             check_path,
             resolve_cache_dir,
