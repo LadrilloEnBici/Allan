@@ -1416,9 +1416,14 @@ mod tests {
             !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
         }));
 
-        // Default seeded settings.ini has frame_generation=3x with use_mfg_unlocker=true:
+        // With frame_generation=3x and use_mfg_unlocker=true:
         // safety lock must suppress LARP_DLSS_INT8 so MFG-Unlocker handles 3x without
         // dlssg_sm86.dll crashing on subframe 2.
+        let data = config::data_dir(&config.paths.data_dir).unwrap();
+        let changes_3x = std::collections::BTreeMap::from([
+            ("frame_generation".to_owned(), "3x".to_owned()),
+        ]);
+        settings::save(&data, &changes_3x).unwrap();
         config.launch.dlss_int8 = "m-int8".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         assert!(child.get_envs().all(|(key, value)| {
@@ -1426,7 +1431,6 @@ mod tests {
         }));
 
         // With frame_generation=2x, DLSS INT8 passes through cleanly.
-        let data = config::data_dir(&config.paths.data_dir).unwrap();
         let changes = std::collections::BTreeMap::from([
             ("frame_generation".to_owned(), "2x".to_owned()),
         ]);

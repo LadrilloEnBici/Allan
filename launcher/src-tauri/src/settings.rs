@@ -121,7 +121,6 @@ pub fn path(data_dir: &Path) -> std::path::PathBuf {
 pub fn default_picture_values() -> Values {
     Values::from([
         ("display_mode".into(), "borderless".into()),
-        ("frame_rate".into(), "30".into()),
         ("motion_blur".into(), "off".into()),
         ("depth_of_field".into(), "off".into()),
         ("aim_vignette".into(), "off".into()),
@@ -129,13 +128,16 @@ pub fn default_picture_values() -> Values {
         ("heat_haze".into(), "off".into()),
         ("first_person".into(), "off".into()),
         ("upscaler".into(), "dlss".into()),
-        ("upscaler_mode".into(), "quality".into()),
+        ("upscaler_mode".into(), "balanced".into()),
+        ("upscaler_sharpening".into(), "0.4".into()),
+        ("upscaler_sharpener".into(), "cas".into()),
         ("ray_reconstruction".into(), "off".into()),
         ("frame_generator".into(), "dlss".into()),
-        ("frame_generation".into(), "3x".into()),
+        ("frame_generation".into(), "2x".into()),
         ("reflex".into(), "on".into()),
         ("taa".into(), "1".into()),
-        ("texture_detail".into(), "2 levels down".into()),
+        ("shadow_lift".into(), "8%".into()),
+        ("texture_detail".into(), "1 level down".into()),
     ])
 }
 
@@ -374,12 +376,15 @@ mod tests {
     fn load_or_seed_creates_allan_defaults_once_and_preserves_existing() {
         let temp = tempfile::tempdir().unwrap();
         let seeded = load_or_seed(temp.path()).unwrap();
-        assert_eq!(seeded.get("frame_rate").map(String::as_str), Some("30"));
+        assert_eq!(seeded.get("frame_rate"), None);
         assert_eq!(seeded.get("upscaler").map(String::as_str), Some("dlss"));
-        assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("quality"));
-        assert_eq!(seeded.get("texture_detail").map(String::as_str), Some("2 levels down"));
+        assert_eq!(seeded.get("upscaler_mode").map(String::as_str), Some("balanced"));
+        assert_eq!(seeded.get("upscaler_sharpening").map(String::as_str), Some("0.4"));
+        assert_eq!(seeded.get("upscaler_sharpener").map(String::as_str), Some("cas"));
+        assert_eq!(seeded.get("texture_detail").map(String::as_str), Some("1 level down"));
         assert_eq!(seeded.get("ray_reconstruction").map(String::as_str), Some("off"));
-        assert_eq!(seeded.get("frame_generation").map(String::as_str), Some("3x"));
+        assert_eq!(seeded.get("frame_generation").map(String::as_str), Some("2x"));
+        assert_eq!(seeded.get("shadow_lift").map(String::as_str), Some("8%"));
         assert_eq!(seeded.get("reflex").map(String::as_str), Some("on"));
 
         // User edits are never overwritten on subsequent loads.

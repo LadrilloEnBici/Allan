@@ -548,6 +548,8 @@ mod tests {
     fn settings_ini_sync_preserves_existing_keys_and_updates_allan_fields() {
         let initial = "# header\r\nupscaler = dlss\r\nrt_bypass = off\r\n";
         let opts = LaunchOptions {
+            console: "series-s".into(),
+            foliage_preset: "off".into(),
             rt_bypass: "hemispheric".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,

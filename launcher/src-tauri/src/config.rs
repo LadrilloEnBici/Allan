@@ -97,16 +97,16 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            console: "series-s".into(),
+            console: "series-s-1660-rt".into(),
             save_profile: "default".into(),
             resolution: DEFAULT.into(),
             skip_intro: true,
-            stream_budget: Some(2560),
+            stream_budget: Some(2048),
             card_budget: None,
             kept_mips_mb: None,
             ultimate_edition: false,
             vice_city_pack: false,
-            dlss_preset: "K".into(),
+            dlss_preset: "E".into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
@@ -119,7 +119,7 @@ impl Default for LaunchOptions {
             ultrawide: false,
             allow_tearing: true,
             vsync: false,
-            weather_fix: false,
+            weather_fix: true,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
@@ -131,9 +131,9 @@ impl Default for LaunchOptions {
             xess_frame_generation: "off".into(),
             xess_target_30_fps: false,
             mfg_menu_key: "f11".into(),
-            vram_guard: "balanced".into(),
-            foliage_preset: "off".into(),
-            rt_max_dist: "off".into(),
+            vram_guard: "aggressive".into(),
+            foliage_preset: "performance".into(),
+            rt_max_dist: "50".into(),
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
@@ -142,10 +142,10 @@ impl Default for LaunchOptions {
             vrs_mode: "off".into(),
             offload_cold_l0: true,
             prioritize_ram: false,
-            frame_pacing: "stepped".into(),
+            frame_pacing: "off".into(),
             frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
-            downgrade_fp16_rt: false,
+            downgrade_fp16_rt: true,
             async_compute: false,
             scan_rtgi: false,
         }
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn vram_guard_defaults_and_validates_profiles() {
         let mut config = Config::default();
-        assert_eq!(config.launch.vram_guard, "balanced");
+        assert_eq!(config.launch.vram_guard, "aggressive");
         for mode in ["off", "balanced", "aggressive"] {
             config.launch.vram_guard = mode.into();
             config.validate().unwrap();
@@ -885,7 +885,7 @@ mod tests {
         assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
         assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
         assert!(!config.launch.neural_denoiser);
-        assert!(!config.launch.downgrade_fp16_rt);
+        assert!(config.launch.downgrade_fp16_rt);
         assert!(!config.launch.async_compute);
         config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;
