@@ -7662,8 +7662,10 @@ impl Host {
         static PENDING: std::sync::Mutex<Option<PendingDefrag>> = std::sync::Mutex::new(None);
         static LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-        const DEFRAG_COOLDOWN_MS: u64 = 5_000;
+        const DEFRAG_COOLDOWN_MS: u64 = 15_000;
+        const DEFRAG_EMPTY_PENALTY_MS: u64 = 15_000;
         const DEFRAG_MAX_BYTES: u64 = 12 << 20;
+        const DEFRAG_MIN_BYTES: u64 = 1 << 20;
         const DEFRAG_MAX_ALLOCS: u32 = 16;
 
         let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -7677,6 +7679,9 @@ impl Host {
             // to 1 (owned by the compacted destination resource) before `EndPass`.
             drop(finished_pass.old_resources);
             let stats = crate::texheap::defrag_end(finished_pass.pass);
+            if stats.heaps_freed == 0 {
+                LAST_MS.store(now_ms().saturating_add(DEFRAG_EMPTY_PENALTY_MS), Ordering::Relaxed);
+            }
             if stats.heaps_freed > 0 || stats.bytes_moved > 0 {
                 tracing::info!(
                     pool = pool_idx,
@@ -7713,6 +7718,12 @@ impl Host {
         let Some((mut pass, candidates)) = crate::texheap::defrag_begin(pool_idx, DEFRAG_MAX_BYTES, DEFRAG_MAX_ALLOCS) else {
             return;
         };
+        let total_candidate_bytes: u64 = candidates.iter().map(|c| c.bytes).sum();
+        if total_candidate_bytes < DEFRAG_MIN_BYTES {
+            crate::texheap::defrag_abort(pass);
+            LAST_MS.store(now.saturating_add(DEFRAG_EMPTY_PENALTY_MS), Ordering::Relaxed);
+            return;
+        }
 
         let mut prepared: Vec<(std::sync::Arc<crate::texevents::Hosted>, ID3D12Resource, ID3D12Resource)> = Vec::new();
         for c in candidates {
