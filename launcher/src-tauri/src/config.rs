@@ -145,7 +145,7 @@ impl Default for LaunchOptions {
             frame_pacing: "off".into(),
             frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
-            downgrade_fp16_rt: true,
+            downgrade_fp16_rt: false,
             async_compute: false,
             scan_rtgi: false,
         }
@@ -885,7 +885,7 @@ mod tests {
         assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
         assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
         assert!(!config.launch.neural_denoiser);
-        assert!(config.launch.downgrade_fp16_rt);
+        assert!(!config.launch.downgrade_fp16_rt);
         assert!(!config.launch.async_compute);
         config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;

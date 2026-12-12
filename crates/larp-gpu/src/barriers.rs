@@ -1159,6 +1159,59 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+/// Records buffer-scoped barriers before a GPU-to-GPU buffer copy (`src -> dst`)
+/// instead of a full `D3D12_GLOBAL_BARRIER`, avoiding unnecessary L2 flushes on
+/// unrelated textures, render targets, and RTAS structures.
+pub(crate) fn copy_buffers_before(list: &HostList, src: &ID3D12Resource, dst: &ID3D12Resource) {
+    list.note_gpu_barrier_work();
+    let same = src.as_raw() == dst.as_raw();
+    let barriers = [
+        Buffer {
+            sync: [SYNC_ALL, SYNC_COPY],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+            resource: src.as_raw(),
+            offset: 0,
+            size: u64::MAX,
+        },
+        Buffer {
+            sync: [SYNC_ALL, SYNC_COPY],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+            resource: dst.as_raw(),
+            offset: 0,
+            size: u64::MAX,
+        },
+    ];
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: if same { 1 } else { 2 },
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `Buffer` matches `D3D12_BUFFER_BARRIER`'s layout
+    // and `src`/`dst` are live borrowed resources.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Records a buffer-scoped barrier after a GPU-to-GPU buffer copy on `dst`
+/// (the written destination) instead of a full `D3D12_GLOBAL_BARRIER`.
+pub(crate) fn copy_buffer_after(list: &HostList, dst: &ID3D12Resource) {
+    list.note_gpu_barrier_work();
+    let barrier = Buffer {
+        sync: [SYNC_COPY, SYNC_ALL],
+        access: [ACCESS_COPY_DEST, ACCESS_COMMON],
+        resource: dst.as_raw(),
+        offset: 0,
+        size: u64::MAX,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: (&barrier as *const Buffer).cast() },
+    };
+    // SAFETY: an open list; `Buffer` matches `D3D12_BUFFER_BARRIER`'s layout
+    // and `dst` is a live borrowed resource.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {

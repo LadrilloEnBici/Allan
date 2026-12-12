@@ -103,6 +103,8 @@ pub enum Target {
     ShadowLift,
     /// Gameplay camera horizontal FOV at 16:9 in one view, degrees (`larp_hle::fov`).
     Fov(FovView),
+    /// Safe 3D volumetric/cloud froxel half-rate compute throttling (`LARP_VOLUMETRICS_HALF_RATE`).
+    VolumetricsHalfRate,
 }
 
 impl Target {
@@ -141,6 +143,7 @@ impl Target {
             Target::Gamma => Some("15"),
             Target::ShadowLift => Some("off"),
             Target::Fov(_) => Some("the title's own"),
+            Target::VolumetricsHalfRate => Some("off"),
         }
     }
 
@@ -178,7 +181,8 @@ impl Target {
             | Target::TrafficDensity
             | Target::Gamma
             | Target::ShadowLift
-            | Target::Fov(_) => false,
+            | Target::Fov(_)
+            | Target::VolumetricsHalfRate => false,
         }
     }
 }
@@ -828,6 +832,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("half", 1.0), c("third", 2.0)],
         when: When::Now,
         env: Some("LARP_RT_HALF_RATE"),
+    },
+    Setting {
+        key: "volumetrics_half_rate",
+        page: Page::Allan,
+        label: "Half-Rate 3D Volumetrics",
+        about: "Runs 3D froxel fog/cloud raymarching every 2nd frame using temporal reprojection (never touches RT or shadows).",
+        target: Target::VolumetricsHalfRate,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_VOLUMETRICS_HALF_RATE"),
     },
     Setting {
         key: "downgrade_fp16_rt",

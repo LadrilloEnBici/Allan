@@ -274,7 +274,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::SkipRtBuild
         | Target::NeuralDenoiser
         | Target::DowngradeFp16Rt
-        | Target::AsyncCompute => {
+        | Target::AsyncCompute
+        | Target::VolumetricsHalfRate => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -378,6 +379,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Gamma => larp_gpu::planes::ask_gamma(value.map(|v| v.round().clamp(0.0, 30.0) as u32)),
         Target::ShadowLift => larp_gpu::planes::ask_shadow_lift(value.unwrap_or(0.0) as f32),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
+        Target::VolumetricsHalfRate => larp_gpu::rt_throttle::ask_volumetrics_half_rate(value.is_some_and(|v| v >= 0.5)),
         Target::DowngradeFp16Rt
         | Target::AsyncCompute
         | Target::SkipRtBuild
@@ -412,6 +414,7 @@ fn ours_status(target: Target) -> String {
         }
         Target::VrsMode => format!("Active VRS shading rate: {}.", larp_gpu::vrs::mode().label()),
         Target::RtHalfRate => larp_gpu::rt_throttle::status(),
+        Target::VolumetricsHalfRate => larp_gpu::rt_throttle::volumetrics_status(),
         Target::DowngradeFp16Rt => if larp_gpu::resource::downgrade_fp16_rt_enabled() {
             "Active: alpha-free HDR targets use 32-bit R11G11B10F.".into()
         } else {
@@ -804,7 +807,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TrafficDensity
             | Target::Gamma
             | Target::ShadowLift
-            | Target::Fov(_) => None,
+            | Target::Fov(_)
+            | Target::VolumetricsHalfRate => None,
         }
     }
 }
@@ -854,7 +858,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TrafficDensity
             | Target::Gamma
             | Target::ShadowLift
-            | Target::Fov(_) => {}
+            | Target::Fov(_)
+            | Target::VolumetricsHalfRate => {}
         }
     }
 }

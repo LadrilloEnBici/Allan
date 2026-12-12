@@ -69,10 +69,12 @@ const RESET_GRACE_FRAMES: u64 = 8;
 const MIN_SCREEN_GROUPS: u64 = 64;
 
 static LIVE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+static VOLUMETRICS_HALF: AtomicU8 = AtomicU8::new(u8::MAX);
 static HASH_CONFIG: OnceLock<HashConfig> = OnceLock::new();
 static SAFE_AFTER_FRAME: AtomicU64 = AtomicU64::new(WARMUP_FRAMES);
 static ELIGIBLE_SEEN: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_COUNT: AtomicU64 = AtomicU64::new(0);
+static VOLUMETRICS_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
 fn encode(mode: Mode) -> u8 {
     match mode {
@@ -112,6 +114,42 @@ pub fn mode() -> Mode {
 /// Updates temporal RT throttling live from the in-game `F10`/`F11` Allan menu.
 pub fn ask_mode(next: Mode) {
     LIVE_MODE.store(encode(next), Ordering::Relaxed);
+}
+
+/// Whether safe 3D volumetric/cloud froxel half-rate throttling is active
+/// (`LARP_VOLUMETRICS_HALF_RATE`, live-updatable via [`ask_volumetrics_half_rate`]).
+pub fn volumetrics_half_rate() -> bool {
+    let raw = VOLUMETRICS_HALF.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return raw != 0;
+    }
+    let initial = matches!(
+        std::env::var("LARP_VOLUMETRICS_HALF_RATE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "on" | "true" | "yes"
+    );
+    let _ = VOLUMETRICS_HALF.compare_exchange(u8::MAX, u8::from(initial), Ordering::AcqRel, Ordering::Acquire);
+    VOLUMETRICS_HALF.load(Ordering::Relaxed) != 0
+}
+
+/// Updates 3D volumetric/cloud half-rate throttling live from `F10`.
+pub fn ask_volumetrics_half_rate(on: bool) {
+    VOLUMETRICS_HALF.store(u8::from(on), Ordering::Relaxed);
+}
+
+/// Status string for the in-game `F10` menu.
+pub fn volumetrics_status() -> String {
+    if volumetrics_half_rate() {
+        format!(
+            "Active: 3D froxel/cloud dispatches at half-rate ({} skipped).",
+            VOLUMETRICS_SKIPPED.load(Ordering::Relaxed)
+        )
+    } else {
+        "Off (full-rate volumetric raymarching every frame).".into()
+    }
 }
 
 /// Called on resolution/upscaler frame resets so freshly reallocated RT buffers
@@ -170,8 +208,37 @@ pub(crate) fn should_skip_dispatch(
     hash: &str,
     grid: [u32; 3],
     has_rtas: bool,
-    _stores_images: bool,
+    stores_images: bool,
 ) -> bool {
+    let frame = crate::frame::current();
+    let cfg = HASH_CONFIG.get();
+    if cfg.is_some_and(|c| c.exclude.contains(hash)) {
+        return false;
+    }
+    // Safe 3D volumetric/cloud froxel half-rate: strictly targets non-RTAS 3D
+    // volume-writing compute dispatches (z >= 8) that RAGE 9 reprojects temporally.
+    if volumetrics_half_rate()
+        && !has_rtas
+        && stores_images
+        && grid[2] >= 8
+        && grid[0] >= 4
+        && grid[1] >= 4
+        && frame >= SAFE_AFTER_FRAME.load(Ordering::Relaxed)
+    {
+        if (frame & 1) != 0 {
+            static VOL_LOGGED: std::sync::Once = std::sync::Once::new();
+            VOL_LOGGED.call_once(|| {
+                tracing::info!(
+                    hash,
+                    grid = ?grid,
+                    "volumetrics half-rate: throttling 3D froxel/cloud compute dispatches on alternate frames"
+                );
+            });
+            VOLUMETRICS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        return false;
+    }
     let rc_bypass = crate::radiance_cascades::active();
     let hemi_bypass = crate::radiance_cascades::hemispheric_active();
     let full_bypass = rc_bypass || hemi_bypass;
@@ -179,12 +246,7 @@ pub(crate) fn should_skip_dispatch(
     if !full_bypass && active == Mode::Off {
         return false;
     }
-    let frame = crate::frame::current();
     if frame < SAFE_AFTER_FRAME.load(Ordering::Relaxed) {
-        return false;
-    }
-    let cfg = HASH_CONFIG.get();
-    if cfg.is_some_and(|c| c.exclude.contains(hash)) {
         return false;
     }
     let total_groups = u64::from(grid[0])
