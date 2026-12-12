@@ -404,7 +404,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         }
         let (a, b) = (&ones[i], &ones[j]);
         let common = common[i][j];
-        if incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common) {
+        if incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common)
+            || incompatible_hdr_float_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), common)
+        {
             return 0;
         }
         allowed_overlap(common, a.bytes, a.size, b.bytes, b.size)
@@ -663,6 +665,45 @@ fn incompatible_float_alias(
     is_shoreline_float_pair(a, b)
 }
 
+/// Two partially-overlapping 2D RT/UAV textures with different multi-channel
+/// HDR float formats (`R11G11B10_FLOAT`, `R16G16B16A16_FLOAT`,
+/// `R32G32B32A32_FLOAT`) have incompatible opaque 64 KiB tile layouts on NVIDIA
+/// D3D12 (VODKA PR #729), producing bright pink/red/purple flickering fringes
+/// when foreign HDR float bytes are sampled across partial overlaps.
+fn incompatible_hdr_float_2d_pair(
+    (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
+    (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
+    common: u64,
+) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    };
+    if common >= bytes_a && common >= bytes_b {
+        return false;
+    }
+    if a.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || b.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+        return false;
+    }
+    if a.Format == b.Format {
+        return false;
+    }
+    let rw = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let is_hdr_float_rw = |d: &D3D12_RESOURCE_DESC| {
+        (d.Flags & rw).0 != 0
+            && matches!(
+                d.Format,
+                DXGI_FORMAT_R11G11B10_FLOAT
+                    | DXGI_FORMAT_R16G16B16A16_FLOAT
+                    | DXGI_FORMAT_R32G32B32A32_FLOAT
+            )
+    };
+    is_hdr_float_rw(a) && is_hdr_float_rw(b)
+}
+
 /// Maximum host byte overlap allowed between two alias-pool members that share `common`
 /// console bytes, scaled to the smaller of each member's host size fraction.
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
@@ -674,7 +715,38 @@ fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b:
 
 #[cfg(test)]
 mod overlap_tests {
-    use super::{allowed_overlap, incompatible_float_alias};
+    use super::{allowed_overlap, incompatible_float_alias, incompatible_hdr_float_2d_pair};
+
+    #[test]
+    fn hdr_float_cross_format_pairs_cannot_partially_alias() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let hdr16 = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let hdr11 = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..hdr16
+        };
+        let hdr32 = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..hdr16
+        };
+        let full = 4 << 20;
+        let part = 1 << 20;
+        assert!(incompatible_hdr_float_2d_pair((&hdr16, full), (&hdr11, part), part));
+        assert!(incompatible_hdr_float_2d_pair((&hdr11, part), (&hdr16, full), part));
+        assert!(incompatible_hdr_float_2d_pair((&hdr32, full), (&hdr16, part), part));
+        assert!(!incompatible_hdr_float_2d_pair((&hdr16, full), (&hdr11, full), full));
+        assert!(!incompatible_hdr_float_2d_pair((&hdr16, full), (&hdr16, part), part));
+        let r8 = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..hdr11 };
+        assert!(!incompatible_hdr_float_2d_pair((&hdr16, full), (&r8, part), part));
+    }
 
     #[test]
     fn shoreline_float_views_cannot_share_a_partial_allocation() {

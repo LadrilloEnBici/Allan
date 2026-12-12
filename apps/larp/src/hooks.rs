@@ -2049,6 +2049,56 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
     }
 }
 
+/// The title's ray-tracing quality table (build 1.0.2.1): a row of 0x100
+/// bytes for each global illumination quality, low to ultra (VODKA PR #1123).
+const GI_QUALITY_TABLE: usize = 0x06b4_d760;
+const GI_QUALITY_ROW: usize = 0x100;
+const GI_QUALITY_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+const GI_GRIDS: [(&str, [u32; 2]); 3] = [("low", [32, 2]), ("medium", [32, 4]), ("high", [32, 4])];
+const GI_GRID_ULTRA: [u32; 2] = [8, 1];
+
+fn gi_grid_bytes(words: [u32; 2]) -> [u8; 8] {
+    let mut bytes = [0; 8];
+    bytes[..4].copy_from_slice(&words[0].to_le_bytes());
+    bytes[4..].copy_from_slice(&words[1].to_le_bytes());
+    bytes
+}
+
+/// Gives global illumination low, medium and high the lighting grid of ultra
+/// so indirect shadows do not flicker where surfaces meet. `LARP_GI_FINE_GRID=0`
+/// keeps the title's own grids.
+pub fn gi_lighting_grid(blake3_hex: &str, base: usize) {
+    if blake3_hex != GI_QUALITY_BUILD {
+        tracing::debug!("hook: none for this build (the lighting grid of global illumination)");
+        return;
+    }
+    if std::env::var("LARP_GI_FINE_GRID").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        tracing::info!("hook: the title's own lighting grids of global illumination (LARP_GI_FINE_GRID)");
+        return;
+    }
+    for (row, (quality, shipped)) in GI_GRIDS.into_iter().enumerate() {
+        let at = GI_QUALITY_TABLE + row * GI_QUALITY_ROW;
+        // SAFETY: verified build hash, mapped at `base`, compared before patching, before title runs.
+        match unsafe { larp_loader::patch(base + at, &gi_grid_bytes(shipped), &gi_grid_bytes(GI_GRID_ULTRA)) } {
+            Ok(()) => tracing::info!("hook: global illumination {quality}: lighting grid {GI_GRID_ULTRA:?} (ultra's) from {shipped:?}"),
+            Err(e) => tracing::warn!("hook: global illumination {quality}: lighting grid at title+{at:#x} not patched: {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod gi_grid_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_two_words_of_the_rows_below_ultra_change() {
+        assert_eq!(GI_GRIDS.map(|(quality, _)| quality), ["low", "medium", "high"]);
+        assert_eq!(gi_grid_bytes([32, 4]), [32, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(gi_grid_bytes(GI_GRID_ULTRA), [8, 0, 0, 0, 1, 0, 0, 0]);
+        assert!(GI_GRIDS.iter().all(|(_, shipped)| *shipped != GI_GRID_ULTRA));
+    }
+}
+
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `larp_hle::settings`,
