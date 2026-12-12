@@ -109,17 +109,27 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
-/// Latest world-space camera position fed from `dlssfg::View` / `rr::View`,
-/// used for optional TLAS distance culling (`LARP_RT_MAX_DIST`).
+/// Latest world-space camera position & unit forward vector fed from `dlssfg::View` / `rr::View`,
+/// used for optional TLAS distance + rear-cone culling (`LARP_RT_MAX_DIST`).
 static CAMERA_VALID: AtomicBool = AtomicBool::new(false);
 static CAMERA_POS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static CAMERA_FWD_VALID: AtomicBool = AtomicBool::new(false);
+static CAMERA_FWD: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
-pub(crate) fn set_camera_pos(pos: [f32; 3]) {
+pub(crate) fn set_camera_view(pos: [f32; 3], fwd: [f32; 3]) {
     if pos.iter().all(|v| v.is_finite()) {
         CAMERA_POS[0].store(pos[0].to_bits(), Ordering::Relaxed);
         CAMERA_POS[1].store(pos[1].to_bits(), Ordering::Relaxed);
         CAMERA_POS[2].store(pos[2].to_bits(), Ordering::Relaxed);
         CAMERA_VALID.store(true, Ordering::Release);
+    }
+    let len_sq = fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2];
+    if fwd.iter().all(|v| v.is_finite()) && len_sq > 0.25 && len_sq < 4.0 {
+        let inv = len_sq.sqrt().recip();
+        CAMERA_FWD[0].store((fwd[0] * inv).to_bits(), Ordering::Relaxed);
+        CAMERA_FWD[1].store((fwd[1] * inv).to_bits(), Ordering::Relaxed);
+        CAMERA_FWD[2].store((fwd[2] * inv).to_bits(), Ordering::Relaxed);
+        CAMERA_FWD_VALID.store(true, Ordering::Release);
     }
 }
 
@@ -131,6 +141,17 @@ fn camera_pos() -> Option<[f32; 3]> {
         f32::from_bits(CAMERA_POS[0].load(Ordering::Relaxed)),
         f32::from_bits(CAMERA_POS[1].load(Ordering::Relaxed)),
         f32::from_bits(CAMERA_POS[2].load(Ordering::Relaxed)),
+    ])
+}
+
+fn camera_fwd() -> Option<[f32; 3]> {
+    if !CAMERA_FWD_VALID.load(Ordering::Acquire) {
+        return None;
+    }
+    Some([
+        f32::from_bits(CAMERA_FWD[0].load(Ordering::Relaxed)),
+        f32::from_bits(CAMERA_FWD[1].load(Ordering::Relaxed)),
+        f32::from_bits(CAMERA_FWD[2].load(Ordering::Relaxed)),
     ])
 }
 
@@ -3564,13 +3585,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         unsafe {
             let dist_sq = rt_max_dist_sq();
             // Never cull tiny interior/reflection-only TLASes (< 64 instances).
-            let (eff_dist_sq, cam) = if dist_sq > 0.0 && job.count >= 64 {
+            let (eff_dist_sq, cam, fwd, fwd_valid) = if dist_sq > 0.0 && job.count >= 64 {
                 match camera_pos() {
-                    Some(p) => (dist_sq, p),
-                    None => (0.0, [0.0; 3]),
+                    Some(p) => match camera_fwd() {
+                        Some(f) => (dist_sq, p, f, 1u32),
+                        None => (dist_sq, p, [0.0; 3], 0u32),
+                    },
+                    None => (0.0, [0.0; 3], [0.0; 3], 0u32),
                 }
             } else {
-                (0.0, [0.0; 3])
+                (0.0, [0.0; 3], [0.0; 3], 0u32)
             };
             let constants = [
                 job.count,
@@ -3580,9 +3604,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 cam[0].to_bits(),
                 cam[1].to_bits(),
                 cam[2].to_bits(),
+                fwd_valid,
+                fwd[0].to_bits(),
+                fwd[1].to_bits(),
+                fwd[2].to_bits(),
                 0,
             ];
-            l.list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
+            l.list.SetComputeRoot32BitConstants(0, 12, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             if bound_table != Some(addresses) {
                 l.list.SetComputeRootShaderResourceView(2, addresses[0]);
@@ -4495,7 +4523,7 @@ struct RootShape {
 const DECODE_ROOT: RootShape = RootShape { constants: 5, srvs: 1, uavs: 1 };
 const POSITIONS_ROOT: RootShape = RootShape { constants: 4, srvs: 1, uavs: 1 };
 /// [`INSTANCES`]: the copies' offsets beside the table (t2), the instance array (u2).
-const INSTANCES_ROOT: RootShape = RootShape { constants: 8, srvs: 3, uavs: 3 };
+const INSTANCES_ROOT: RootShape = RootShape { constants: 12, srvs: 3, uavs: 3 };
 const TRIANGLES_ROOT: RootShape = RootShape { constants: 16, srvs: 3, uavs: 1 };
 const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
@@ -4677,7 +4705,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 const INSTANCES: &str = r"
 cbuffer C : register(b0) {
     uint count; uint entries; uint bias; uint max_dist_sq_bits;
-    uint cam_x_bits; uint cam_y_bits; uint cam_z_bits; uint unused;
+    uint cam_x_bits; uint cam_y_bits; uint cam_z_bits; uint fwd_valid;
+    uint fwd_x_bits; uint fwd_y_bits; uint fwd_z_bits; uint pad0;
 };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
@@ -4713,9 +4742,19 @@ void main(uint3 id : SV_DispatchThreadID) {
             float3 diff = pos - cam;
             // Works identically for both camera-relative TLASes (origin=0) and world-space TLASes (origin=cam),
             // and automatically preserves world-origin anchored chunks (terrain/sky).
-            float dist_sq = min(dot(diff, diff), dot(pos, pos));
+            float d_world = dot(diff, diff);
+            float d_rel = dot(pos, pos);
+            float dist_sq = min(d_world, d_rel);
             if (dist_sq > max_dist_sq) {
                 culled = true;
+            } else if (fwd_valid != 0u && dist_sq > 324.0) {
+                // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
+                // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
+                float3 fwd = float3(asfloat(fwd_x_bits), asfloat(fwd_y_bits), asfloat(fwd_z_bits));
+                float3 v = (d_world <= d_rel) ? diff : pos;
+                if (dot(v, fwd) < -0.35 * sqrt(dist_sq)) {
+                    culled = true;
+                }
             }
         }
     }

@@ -323,7 +323,7 @@ impl View {
             world_to_view[3][j] = -(position[0] * rotation[0][j] + position[1] * rotation[1][j] + position[2] * rotation[2][j]);
         }
         world_to_view[3][3] = 1.0;
-        crate::rt::set_camera_pos(position);
+        crate::rt::set_camera_view(position, [-inverse[2][0], -inverse[2][1], -inverse[2][2]]);
         Some(View { world_to_view, view_to_world: inverse, position, scale })
     }
 }
