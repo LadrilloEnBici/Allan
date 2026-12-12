@@ -1024,7 +1024,19 @@ fn drop_retired(objects: impl IntoIterator<Item = Retired>) {
     if batch.is_empty() {
         return;
     }
-    invalidate_target_views();
+    // Only invalidate cached RTV/DSV views when a non-buffer resource (texture)
+    // or unknown wrapper is retired; buffer retirements never hold RTV/DSV slots.
+    let may_hold_rtv = batch.iter().any(|object| {
+        if let Some(res) = object.0.downcast_ref::<ID3D12Resource>() {
+            // SAFETY: live D3D12 resource before drop.
+            unsafe { res.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER }
+        } else {
+            true
+        }
+    });
+    if may_hold_rtv {
+        invalidate_target_views();
+    }
     if crate::renderopt::release_held() {
         crate::renderopt::reap(batch.into_iter().filter_map(|object| object.0.downcast::<ID3D12Resource>().ok().map(|r| *r)));
         return;

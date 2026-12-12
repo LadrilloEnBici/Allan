@@ -85,7 +85,7 @@ fn name(m: u8) -> &'static str {
 fn parts() -> usize {
     static PARTS: OnceLock<usize> = OnceLock::new();
     *PARTS.get_or_init(|| {
-        let default = if std::thread::available_parallelism().map_or(8, |n| n.get()) <= 12 {
+        let default = if std::thread::available_parallelism().map_or(8, |n| n.get()) < 12 {
             2usize
         } else {
             3usize

@@ -1798,7 +1798,7 @@ fn streamline_frame(
     } else {
         sl_stretched(p, window, format)
     };
-    let stretch = size != window;
+    let stretch = size != window || crate::planes::color_adjust_active();
     let mut tagged = false;
     let ran = p.run(host, |list| {
         // SAFETY: an open list of ours; the title's picture read where its

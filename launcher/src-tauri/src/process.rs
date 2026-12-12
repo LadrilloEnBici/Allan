@@ -914,6 +914,7 @@ impl Runner {
             let result = runner.run(first, &config, &root, &mut output);
             if kind == Kind::Play && config.launch.auto_minimize {
                 if let Some(window) = output.app.get_webview_window("main") {
+                    let _ = window.show();
                     let _ = window.unminimize();
                     let _ = window.set_focus();
                 }
@@ -1046,6 +1047,22 @@ impl Runner {
             if minimize_window {
                 if let Some(window) = output.app.get_webview_window("main") {
                     let _ = window.minimize();
+                    let _ = window.hide();
+                }
+                #[cfg(windows)]
+                {
+                    #[link(name = "kernel32")]
+                    unsafe extern "system" {
+                        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+                        fn SetProcessWorkingSetSize(
+                            process: *mut std::ffi::c_void,
+                            min_size: usize,
+                            max_size: usize,
+                        ) -> i32;
+                    }
+                    unsafe {
+                        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                    }
                 }
             }
         } else if output.status.kind == Kind::Profile {
