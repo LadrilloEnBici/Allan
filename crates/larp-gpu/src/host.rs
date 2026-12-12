@@ -1017,51 +1017,18 @@ fn bury(finished: u64) {
 }
 
 /// Called after the submission tags for these objects have completed.
-/// Offloads COM drops (`D3DKMTDestroyAllocation`) onto a dedicated background
-/// reaper thread so `bury()` / `present()` never stall the submitting thread.
+/// (v33: reverted the v31 off-thread reaper and the v32 buffer-only RTV cache
+/// skip; asynchronous COM drops raced the driver and removed the device.)
 fn drop_retired(objects: impl IntoIterator<Item = Retired>) {
-    let batch: Vec<Retired> = objects.into_iter().collect();
-    if batch.is_empty() {
+    let mut objects = objects.into_iter().peekable();
+    if objects.peek().is_none() {
         return;
     }
-    // Only invalidate cached RTV/DSV views when a non-buffer resource (texture)
-    // or unknown wrapper is retired; buffer retirements never hold RTV/DSV slots.
-    let may_hold_rtv = batch.iter().any(|object| {
-        if let Some(res) = object.0.downcast_ref::<ID3D12Resource>() {
-            // SAFETY: live D3D12 resource before drop.
-            unsafe { res.GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER }
-        } else {
-            true
-        }
-    });
-    if may_hold_rtv {
-        invalidate_target_views();
-    }
+    invalidate_target_views();
     if crate::renderopt::release_held() {
-        crate::renderopt::reap(batch.into_iter().filter_map(|object| object.0.downcast::<ID3D12Resource>().ok().map(|r| *r)));
-        return;
-    }
-    static REAPER: OnceLock<Option<std::sync::mpsc::SyncSender<Vec<Retired>>>> = OnceLock::new();
-    let worker = REAPER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Retired>>(8);
-        std::thread::Builder::new()
-            .name("larp-retire-reaper".into())
-            .spawn(move || {
-                for items in rx {
-                    drop(items);
-                }
-            })
-            .ok()
-            .map(|_| tx)
-    });
-    match worker {
-        Some(tx) => match tx.try_send(batch) {
-            Ok(()) => {}
-            Err(std::sync::mpsc::TrySendError::Full(items) | std::sync::mpsc::TrySendError::Disconnected(items)) => {
-                drop(items);
-            }
-        },
-        None => drop(batch),
+        crate::renderopt::reap(objects.filter_map(|object| object.0.downcast::<ID3D12Resource>().ok().map(|r| *r)));
+    } else {
+        objects.for_each(drop);
     }
 }
 

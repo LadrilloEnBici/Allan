@@ -138,6 +138,11 @@ pub fn default_picture_values() -> Values {
         ("taa".into(), "1".into()),
         ("shadow_lift".into(), "8%".into()),
         ("texture_detail".into(), "1 level down".into()),
+        ("map_msaa".into(), "off".into()),
+        ("lens_flares_screen_res_div_exponent".into(), "2".into()),
+        ("ped_prop_max_texture_quality".into(), "low".into()),
+        ("decoration_resolution_shift".into(), "1".into()),
+        ("world_height_shadow_quality".into(), "1".into()),
     ])
 }
 

@@ -1791,14 +1791,15 @@ fn streamline_frame(
     let Some(p) = side.as_mut() else { return off(&mut earlier, &FAILED[Generator::Dlss.index()]) };
     // The HUD-less colour, at the back buffer's size: the title's picture
     // before its interface planes and our panel go over it (a copy where it
-    // has the window's size, drawn stretched where not). With it DLSS-G
-    // leaves the interface and the panel out of what it moves.
-    let hudless: Option<ID3D12Resource> = if size == window {
+    // has the window's size and no color adjust, drawn via `sl_stretched`
+    // render target otherwise). With it DLSS-G leaves the interface and the
+    // panel out of what it moves.
+    let stretch = size != window || crate::planes::color_adjust_active();
+    let hudless: Option<ID3D12Resource> = if !stretch {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
-    let stretch = size != window || crate::planes::color_adjust_active();
     let mut tagged = false;
     let ran = p.run(host, |list| {
         // SAFETY: an open list of ours; the title's picture read where its

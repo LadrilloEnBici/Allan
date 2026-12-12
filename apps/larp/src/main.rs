@@ -240,10 +240,14 @@ fn main() -> Result<()> {
             title_args,
         } => {
             // Mods load before the title is mapped and started, as LarpCity's do.
-            if execute {
+            let _sched_guard = if execute {
+                let guard = boost_process_scheduling();
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
-            }
+                Some(guard)
+            } else {
+                None
+            };
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
@@ -274,6 +278,88 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// Disables Windows 11 EcoQoS (`ProcessPowerThrottling`) and requests a 1 ms
+/// system timer tick (`timeBeginPeriod(1)`) while the title runs so worker
+/// threads and Reflex/fence waits are never stretched by power throttling or
+/// the default 15.6 ms timer quantum.
+struct ProcessSchedulingGuard {
+    #[cfg(windows)]
+    timer_active: bool,
+}
+
+#[cfg(windows)]
+impl Drop for ProcessSchedulingGuard {
+    fn drop(&mut self) {
+        if self.timer_active {
+            #[link(name = "winmm")]
+            unsafe extern "system" {
+                fn timeEndPeriod(uPeriod: u32) -> u32;
+            }
+            // SAFETY: paired with a successful `timeBeginPeriod(1)` in `boost_process_scheduling`.
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+fn boost_process_scheduling() -> ProcessSchedulingGuard {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct ProcessPowerThrottlingState {
+            version: u32,
+            control_mask: u32,
+            state_mask: u32,
+        }
+        const PROCESS_POWER_THROTTLING: u32 = 4;
+        const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+        const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn SetProcessInformation(
+                hProcess: *mut std::ffi::c_void,
+                ProcessInformationClass: u32,
+                ProcessInformation: *const std::ffi::c_void,
+                ProcessInformationSize: u32,
+            ) -> i32;
+        }
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+
+        let state = ProcessPowerThrottlingState {
+            version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            state_mask: 0,
+        };
+        // SAFETY: valid current-process handle and properly sized `PROCESS_POWER_THROTTLING_STATE`.
+        let eco_disabled = unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                PROCESS_POWER_THROTTLING,
+                (&raw const state).cast(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            ) != 0
+        };
+        // SAFETY: standard WinMM 1 ms multimedia timer request; released in `Drop`.
+        let timer_active = unsafe { timeBeginPeriod(1) == 0 };
+        tracing::info!(
+            eco_qos_disabled = eco_disabled,
+            timer_1ms = timer_active,
+            "process scheduling: Windows EcoQoS disabled & 1 ms timer requested"
+        );
+        ProcessSchedulingGuard { timer_active }
+    }
+    #[cfg(not(windows))]
+    {
+        ProcessSchedulingGuard {}
     }
 }
 

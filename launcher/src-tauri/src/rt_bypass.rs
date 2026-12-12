@@ -422,6 +422,11 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             ("water_simulation_quality", "low"),
             ("subsurface_scatter_quality", "low"),
             ("particle_quality", "low"),
+            ("map_msaa", "off"),
+            ("lens_flares_screen_res_div_exponent", "2"),
+            ("ped_prop_max_texture_quality", "low"),
+            ("decoration_resolution_shift", "1"),
+            ("world_height_shadow_quality", "1"),
         ] {
             upsert(k, v);
         }

@@ -486,7 +486,7 @@ fn write(store: &Store, mut files: Files) {
 pub(crate) struct FileId {
     path: Box<str>,
     path_hash: u64,
-    size: u64,
+    pub(super) size: u64,
     time: u64,
 }
 

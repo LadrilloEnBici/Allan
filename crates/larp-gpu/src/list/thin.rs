@@ -988,7 +988,11 @@ pub(crate) fn table_writing(i: u32) {
         return;
     }
     HELD.with_borrow_mut(|held| {
-        held.extend(LOCKS[table][..lanes()].iter().map(|s| s.0.write().unwrap_or_else(|e| e.into_inner())));
+        let shards = &LOCKS[table][..lanes()];
+        // Grow before taking the first lane so allocation never stalls
+        // readers behind a partially acquired table.
+        held.reserve(shards.len());
+        held.extend(shards.iter().map(|s| s.0.write().unwrap_or_else(|e| e.into_inner())));
     });
     LOCKED.set(LOCKED.get() | 1 << table);
 }

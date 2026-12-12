@@ -499,14 +499,14 @@ pub(crate) extern "system" fn statistics(
 
 /// Zero-overhead hitch profiler (inspired by `recompdev/tequila`): logs a
 /// structured breakdown only when an in-world frame exceeds `LARP_HITCH_MS`
-/// (default 65 ms; `0` disables). Normal frames pay only one `Instant::now()`.
+/// (default 120 ms; `0` disables). Normal frames pay only one `Instant::now()`.
 pub(crate) fn note_hitch(frame: u64) {
     static THRESHOLD_MS: OnceLock<u64> = OnceLock::new();
     let threshold_ms = *THRESHOLD_MS.get_or_init(|| {
         std::env::var("LARP_HITCH_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(65)
+            .unwrap_or(120)
     });
     if threshold_ms == 0 {
         return;

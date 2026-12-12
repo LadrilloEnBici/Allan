@@ -34,6 +34,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
+mod inflate_cache;
+mod prefetch;
 mod stats;
 mod store;
 
@@ -270,7 +272,10 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 // Files.
 
 struct File {
+    generation: u64,
     file: std::fs::File,
+    #[cfg(windows)]
+    mapping: prefetch::Mapping,
     /// Per-worker reopened handles so concurrent `seek_read` calls don't
     /// serialize on Windows' kernel `FILE_OBJECT` lock (#3951, ~4x faster).
     readers: Mutex<Vec<std::fs::File>>,
@@ -282,8 +287,12 @@ struct File {
 
 impl File {
     fn new(file: std::fs::File, id: Option<store::FileId>) -> Self {
+        static NEXT_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            generation: NEXT_OPEN.fetch_add(1, Ordering::Relaxed),
             file,
+            #[cfg(windows)]
+            mapping: prefetch::Mapping::default(),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id,
@@ -500,6 +509,16 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
+// On <=12T CPUs without E-cores, cap default streaming workers to 2 so a burst of
+// ordinary reads never crowds title recording and list translation during zoom/ADS.
+fn streaming_workers(base: usize, parallelism: usize) -> usize {
+    if parallelism <= 12 {
+        base.min(2)
+    } else {
+        base
+    }
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -533,11 +552,11 @@ fn scheduler() -> Option<&'static Scheduler> {
             .and_then(|n| n.trim().parse::<usize>().ok())
             .map_or_else(
                 || {
+                    let base = dstorage_workers_for(total_ram_gib(), parallelism);
                     if larp_gpu::cpus::auto() {
-                        larp_gpu::cpus::threads(larp_gpu::cpus::Pool::Storage)
-                            .min(dstorage_workers_for(total_ram_gib(), parallelism))
+                        larp_gpu::cpus::threads(larp_gpu::cpus::Pool::Storage).min(base)
                     } else {
-                        dstorage_workers_for(total_ram_gib(), parallelism)
+                        streaming_workers(base, parallelism)
                     }
                 },
                 |n| n.clamp(1, 64),
@@ -594,15 +613,22 @@ fn work(scheduler: &'static Scheduler) {
             windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
         );
     }
+    let prefetch = !std::env::var("LARP_DSTORAGE_PREFETCH")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
+        let next = if prefetch {
+            lanes.lanes[&job.lane].reads.front().map(|r| r.1.request)
+        } else {
+            None
+        };
         drop(lanes);
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
+        let result = execute(&job.request, job.into.as_ref(), next.as_ref());
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -943,6 +969,34 @@ impl QueuedRequest {
         Self { request }
     }
 
+    #[cfg(windows)]
+    fn prefetch_next(&self, next: &Request) {
+        let Some(file) = self.request.file_source() else {
+            return;
+        };
+        // The next request can already have completed. Only our own file is pinned.
+        if next.file_source() != Some(file)
+            || next.destination.is_null()
+            || (next.options == 0 && next.source_size > next.destination_size)
+        {
+            return;
+        }
+        // SAFETY: this queued request holds the file reference until release_file.
+        let entry = &unsafe { &*file }.state;
+        let Some(id) = entry.id.as_ref() else {
+            return;
+        };
+        if store::wanted(next, Some(id)).is_some() {
+            return;
+        }
+        entry
+            .mapping
+            .hint(&entry.file, id.size, next.offset, next.source_size);
+    }
+
+    #[cfg(not(windows))]
+    fn prefetch_next(&self, _next: &Request) {}
+
     /// Releases the held file reference early (outside the scheduler lock and
     /// before status completion is published).
     fn release_file(&mut self) {
@@ -1171,7 +1225,8 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
-fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+fn execute(queued: &QueuedRequest, into: Option<&Destination>, next: Option<&Request>) -> Result<Served, HRESULT> {
+    let request: &Request = &queued.request;
     let _zone = larp_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -1224,6 +1279,16 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
+    if let Some(result) = inflate_cache::serve(request) {
+        let data = result?;
+        stats::timed(Phase::Write, || {
+            into_destination(request, into, size, |out| {
+                out[..data.len()].copy_from_slice(&data);
+                Ok(data.len())
+            })
+        })?;
+        return Ok(Served::Decoded);
+    }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
@@ -1248,6 +1313,9 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         return Ok(Served::Stored);
     }
     let source = unpacked_source(request, bc)?;
+    if let Some(next) = next {
+        queued.prefetch_next(next);
+    }
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {

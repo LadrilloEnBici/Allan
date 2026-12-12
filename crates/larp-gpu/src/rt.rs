@@ -3934,8 +3934,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if descs.is_empty() {
         // A prepared instance array can still be visible to later title work.
         if !instances_prepared.arrays.is_empty() {
-            // SAFETY: an open list.
-            unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+            // SAFETY: an open list; only the instance array pool was written.
+            unsafe { l.list.ResourceBarrier(&[pool_uav_barrier(&ready.copies._pool)]) };
         }
         return passes;
     }
@@ -3952,7 +3952,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             if !instances_prepared.arrays.is_empty() {
                 // SAFETY: an open list with instance array writes to finish.
-                unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+                unsafe { l.list.ResourceBarrier(&[pool_uav_barrier(&ready.copies._pool)]) };
             }
             return passes;
         };
@@ -4191,7 +4191,7 @@ fn give_sizes(
     if let Some(post) = post {
         l.keep(&post.resource);
     }
-    let mut copied = false;
+    let mut copied: Vec<ID3D12Resource> = Vec::new();
     for (_, k, slot) in descs {
         let job = &jobs[*k];
         if job.posts.is_empty() {
@@ -4232,13 +4232,16 @@ fn give_sizes(
             // kept by its refresh).
             unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, 8 * u64::from(*slot), 8) };
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
-            copied = true;
+            if !copied.iter().any(|b| *b == copy.buffer) {
+                copied.push(copy.buffer.clone());
+            }
         }
     }
-    if copied {
-        // Preserve the ordering after GPU copies into title memory.
-        // SAFETY: an open list.
-        unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+    if !copied.is_empty() {
+        // Scoped UAV barriers for the exact destination buffers copied into title memory.
+        let barriers: Vec<_> = copied.iter().map(pool_uav_barrier).collect();
+        // SAFETY: an open list; buffers are kept alive by `copied` and the list.
+        unsafe { l.list.ResourceBarrier(&barriers) };
     }
 }
 
@@ -4747,13 +4750,20 @@ void main(uint3 id : SV_DispatchThreadID) {
             float dist_sq = min(d_world, d_rel);
             if (dist_sq > max_dist_sq) {
                 culled = true;
-            } else if (fwd_valid != 0u && dist_sq > 324.0) {
-                // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
-                // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
-                float3 fwd = float3(asfloat(fwd_x_bits), asfloat(fwd_y_bits), asfloat(fwd_z_bits));
-                float3 v = (d_world <= d_rel) ? diff : pos;
-                if (dot(v, fwd) < -0.35 * sqrt(dist_sq)) {
-                    culled = true;
+            } else {
+                if (fwd_valid != 0u && dist_sq > 324.0) {
+                    // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
+                    // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
+                    float3 fwd = float3(asfloat(fwd_x_bits), asfloat(fwd_y_bits), asfloat(fwd_z_bits));
+                    float3 v = (d_world <= d_rel) ? diff : pos;
+                    if (dot(v, fwd) < -0.35 * sqrt(dist_sq)) {
+                        culled = true;
+                    }
+                }
+                if (!culled && dist_sq > 400.0) {
+                    // Beyond 20m, force small props opaque (clearing FORCE_NON_OPAQUE) so
+                    // RT Cores resolve distant foliage/fences in hardware without Any-Hit shaders.
+                    d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
                 }
             }
         }
