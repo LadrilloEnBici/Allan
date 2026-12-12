@@ -97,6 +97,10 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Live SDR display gamma curve (`0..=30`, default `15` = 2.40 neutral) applied in `planes.rs`.
+    Gamma,
+    /// Live photographic shadow toe lift (`0.0..=0.30`, default `off`) applied in `planes.rs`.
+    ShadowLift,
 }
 
 impl Target {
@@ -132,6 +136,8 @@ impl Target {
             Target::DowngradeFp16Rt => Some("off"),
             Target::AsyncCompute => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::Gamma => Some("15"),
+            Target::ShadowLift => Some("off"),
         }
     }
 
@@ -166,7 +172,9 @@ impl Target {
             | Target::DowngradeFp16Rt
             | Target::AsyncCompute
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::Gamma
+            | Target::ShadowLift => false,
         }
     }
 }
@@ -735,11 +743,8 @@ pub const SETTINGS: &[Setting] = &[
         key: "gamma",
         page: Page::Picture,
         label: "Gamma",
-        about: "The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).",
-        // graphics.gamma: frame_render_settings_init_q at the renderer's
-        // start, and frame_settings_listener_gamma_q, a listener of the
-        // settings manager's, at every apply that changes it.
-        target: field(0x490, Kind::U32),
+        about: "Live GPU display gamma (15 = neutral 2.40; higher = brighter, lower = darker).",
+        target: Target::Gamma,
         choices: &[
             c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("5", 5.0), c("6", 6.0), c("7", 7.0),
             c("8", 8.0), c("9", 9.0), c("10", 10.0), c("11", 11.0), c("12", 12.0), c("13", 13.0), c("14", 14.0),
@@ -749,6 +754,25 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "shadow_lift",
+        page: Page::Picture,
+        label: "Shadow lift",
+        about: "Lifts crushed dark shadows on the 3D scene without washing out highlights or HUD.",
+        target: Target::ShadowLift,
+        choices: &[
+            c("off", 0.0),
+            c("4%", 0.04),
+            c("8%", 0.08),
+            c("12%", 0.12),
+            c("16%", 0.16),
+            c("20%", 0.20),
+            c("25%", 0.25),
+            c("30%", 0.30),
+        ],
+        when: When::Now,
+        env: Some("LARP_SHADOW_LIFT"),
     },
     Setting {
         key: "sync_interval",

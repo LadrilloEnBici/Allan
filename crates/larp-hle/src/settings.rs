@@ -283,6 +283,20 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         }
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::Gamma => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.0..=30.0).contains(v)),
+        Target::ShadowLift => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "0%" => Some(0.0),
+            s => {
+                let pct = s.ends_with('%');
+                let num = s.trim_end_matches('%').trim().parse::<f64>().ok();
+                num.map(|v| if pct || v > 1.0 { v / 100.0 } else { v })
+                    .filter(|v| (0.0..=0.35).contains(v))
+            }
+        },
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -356,6 +370,8 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Gamma => larp_gpu::planes::ask_gamma(value.map(|v| v.round().clamp(0.0, 30.0) as u32)),
+        Target::ShadowLift => larp_gpu::planes::ask_shadow_lift(value.unwrap_or(0.0) as f32),
         Target::DowngradeFp16Rt
         | Target::AsyncCompute
         | Target::SkipRtBuild
@@ -397,6 +413,20 @@ fn ours_status(target: Target) -> String {
         },
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::Gamma => format!(
+            "Active GPU gamma step {} ({:.2}γ, exp {:.2}).",
+            larp_gpu::planes::gamma_step(),
+            larp_gpu::planes::gamma_step() as f32 * 0.0533 + 1.6,
+            larp_gpu::planes::gamma_exponent()
+        ),
+        Target::ShadowLift => {
+            let l = larp_gpu::planes::shadow_lift();
+            if l > 0.0005 {
+                format!("Active shadow toe lift: {:.0}% (3D scene only).", l * 100.0)
+            } else {
+                "Off (stock shadow black level).".into()
+            }
+        }
         Target::AsyncCompute
         | Target::OffloadColdL0
         | Target::FramePacing
@@ -764,7 +794,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AsyncCompute
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::Gamma
+            | Target::ShadowLift => None,
         }
     }
 }
@@ -811,7 +843,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AsyncCompute
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::Gamma
+            | Target::ShadowLift => {}
         }
     }
 }

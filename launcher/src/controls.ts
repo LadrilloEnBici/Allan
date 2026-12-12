@@ -648,7 +648,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     id: 'gfx-display',
     title: 'Display & Output',
     subtitle: 'Console target, screen mode, resolution, tearing, VSync, frame cap, and HUD.',
-    keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'perfOverlay', 'hidePipelineBanner'],
+    keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'shadow_lift', 'perfOverlay', 'hidePipelineBanner'],
   },
   {
     id: 'gfx-vram',
@@ -802,7 +802,8 @@ export const friendlyDescriptions: Record<string, string> = {
   draw_scale: 'How far objects and grass are drawn. Below 100% cuts CPU draw calls in the city; changes apply live.',
   crowd_density: 'How many pedestrians spawn. Lower cuts CPU AI and draw load; changes apply live.',
   traffic_density: 'How many road and parked vehicles spawn. Lower cuts CPU simulation and draw load; changes apply live.',
-  gamma: 'Display brightness curve. Auto matches the console default (2.40).',
+  gamma: 'Live GPU display brightness curve. 15 (Auto) is neutral 2.40γ; higher brightens, lower darkens.',
+  shadow_lift: 'Lifts crushed dark shadows on the 3D scene without washing out highlights or HUD.',
 }
 
 export interface SegmentedOption {

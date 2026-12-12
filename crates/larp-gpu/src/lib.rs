@@ -136,7 +136,7 @@ mod pickwatch;
 mod texlevels;
 mod texture;
 mod titleviews;
-mod planes;
+pub mod planes;
 mod stall;
 pub mod streamed;
 pub mod tablefill;

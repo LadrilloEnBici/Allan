@@ -33,6 +33,8 @@ SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
+    float gamma_exp;
+    float shadow_lift;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -51,6 +53,18 @@ float3 linear_to_pq(float3 nits) {
 }
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
+    // flags & 4: SDR scene plane real-time gamma + photographic shadow toe lift (never applied to HUD/UI)
+    if ((flags & 4u) != 0u) {
+        float3 rgb = saturate(col.rgb);
+        if (shadow_lift > 0.0001) {
+            float3 inv = 1.0 - rgb;
+            rgb = saturate(rgb + shadow_lift * (inv * inv * inv));
+        }
+        if (abs(gamma_exp - 1.0) > 0.001) {
+            rgb = pow(max(rgb, 0.0), gamma_exp);
+        }
+        col.rgb = rgb;
+    }
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -67,6 +81,47 @@ float4 texel(Corner c) : SV_Target {
     return col;
 }
 "#;
+
+/// Live display gamma step (`0..=30`, default `15` = 2.40 neutral).
+static GAMMA_STEP: AtomicU32 = AtomicU32::new(15);
+/// Live shadow toe lift (`0.0..=0.35`, default `0.0` = off), stored as `f32::to_bits`.
+static SHADOW_LIFT: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the live display gamma step (`0..=30`, `None` resets to `15` = neutral).
+pub fn ask_gamma(step: Option<u32>) {
+    GAMMA_STEP.store(step.unwrap_or(15).min(30), Ordering::Relaxed);
+}
+
+/// Active display gamma step (`0..=30`, `15` = neutral).
+pub fn gamma_step() -> u32 {
+    GAMMA_STEP.load(Ordering::Relaxed).min(30)
+}
+
+/// Active GPU gamma exponent (`1.0` at step 15; `< 1.0` brighter for steps > 15; `> 1.0` darker for steps < 15).
+pub fn gamma_exponent() -> f32 {
+    let step = gamma_step();
+    if step == 15 {
+        1.0
+    } else {
+        (2.4 / (step as f32 * 0.0533 + 1.6)).clamp(0.5, 2.0)
+    }
+}
+
+/// Sets the live photographic shadow toe lift (`0.0..=0.35`, `0.0` = off).
+pub fn ask_shadow_lift(lift: f32) {
+    let clamped = if lift.is_finite() { lift.clamp(0.0, 0.35) } else { 0.0 };
+    SHADOW_LIFT.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+/// Active shadow toe lift (`0.0..=0.35`).
+pub fn shadow_lift() -> f32 {
+    f32::from_bits(SHADOW_LIFT.load(Ordering::Relaxed))
+}
+
+/// Whether the SDR scene plane needs the live GPU gamma / shadow-lift pass.
+pub fn color_adjust_active() -> bool {
+    !crate::hdr::hdr_active() && (gamma_step() != 15 || shadow_lift() > 0.0005)
+}
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
@@ -126,7 +181,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 2,
+                        Num32BitValues: 4,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -281,8 +336,22 @@ pub(crate) fn record(
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
-        let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
-        let constants = [crate::hdr::paper_white().to_bits(), flags];
+        let adjust = !hdr && !blend && color_adjust_active();
+        let flags: u32 = if hdr && blend {
+            2
+        } else if hdr {
+            1
+        } else if adjust {
+            4
+        } else {
+            0
+        };
+        let constants = [
+            crate::hdr::paper_white().to_bits(),
+            flags,
+            gamma_exponent().to_bits(),
+            shadow_lift().to_bits(),
+        ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
