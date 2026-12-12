@@ -101,6 +101,8 @@ pub enum Target {
     Gamma,
     /// Live photographic shadow toe lift (`0.0..=0.30`, default `off`) applied in `planes.rs`.
     ShadowLift,
+    /// Gameplay camera horizontal FOV at 16:9 in one view, degrees (`larp_hle::fov`).
+    Fov(FovView),
 }
 
 impl Target {
@@ -138,6 +140,7 @@ impl Target {
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
             Target::Gamma => Some("15"),
             Target::ShadowLift => Some("off"),
+            Target::Fov(_) => Some("the title's own"),
         }
     }
 
@@ -174,9 +177,36 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::Gamma
-            | Target::ShadowLift => false,
+            | Target::ShadowLift
+            | Target::Fov(_) => false,
         }
     }
+}
+
+/// The gameplay views that each have a field of view of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FovView {
+    ThirdOnFoot,
+    ThirdVehicle,
+    FirstOnFoot,
+    FirstVehicle,
+}
+
+/// Horizontal degrees at 16:9; `default` (the title's own, about 79) is the narrowest.
+const FOV: &[Choice] = &[
+    c("80", 80.0),
+    c("85", 85.0),
+    c("90", 90.0),
+    c("95", 95.0),
+    c("100", 100.0),
+    c("105", 105.0),
+    c("110", 110.0),
+    c("115", 115.0),
+    c("120", 120.0),
+];
+
+const fn fov(key: &'static str, label: &'static str, about: &'static str, view: FovView) -> Setting {
+    Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices: FOV, when: When::Now, env: None }
 }
 
 /// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]).
@@ -774,6 +804,10 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_SHADOW_LIFT"),
     },
+    fov("fov_third_on_foot", "FOV: 3rd person on foot", "Horizontal field of view at 16:9 (build 1.0.2.1; default ~79).", FovView::ThirdOnFoot),
+    fov("fov_third_vehicle", "FOV: 3rd person vehicle", "Horizontal field of view at 16:9 in vehicles (build 1.0.2.1).", FovView::ThirdVehicle),
+    fov("fov_first_on_foot", "FOV: 1st person on foot", "Horizontal field of view at 16:9 in first person on foot (1.0.2.1).", FovView::FirstOnFoot),
+    fov("fov_first_vehicle", "FOV: 1st person vehicle", "Horizontal field of view at 16:9 in first person in vehicles (1.0.2.1).", FovView::FirstVehicle),
     Setting {
         key: "sync_interval",
         page: Page::Picture,

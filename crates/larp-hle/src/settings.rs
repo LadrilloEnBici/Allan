@@ -297,6 +297,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                     .filter(|v| (0.0..=0.35).contains(v))
             }
         },
+        Target::Fov(_) => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -372,6 +377,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Gamma => larp_gpu::planes::ask_gamma(value.map(|v| v.round().clamp(0.0, 30.0) as u32)),
         Target::ShadowLift => larp_gpu::planes::ask_shadow_lift(value.unwrap_or(0.0) as f32),
+        Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::DowngradeFp16Rt
         | Target::AsyncCompute
         | Target::SkipRtBuild
@@ -436,6 +442,7 @@ fn ours_status(target: Target) -> String {
         | Target::FirstPerson
         | Target::ScreenEffect(_)
         | Target::DrawScale
+        | Target::Fov(_)
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -796,7 +803,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::Gamma
-            | Target::ShadowLift => None,
+            | Target::ShadowLift
+            | Target::Fov(_) => None,
         }
     }
 }
@@ -845,7 +853,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::Gamma
-            | Target::ShadowLift => {}
+            | Target::ShadowLift
+            | Target::Fov(_) => {}
         }
     }
 }

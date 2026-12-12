@@ -648,7 +648,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     id: 'gfx-display',
     title: 'Display & Output',
     subtitle: 'Console target, screen mode, resolution, tearing, VSync, frame cap, and HUD.',
-    keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'shadow_lift', 'perfOverlay', 'hidePipelineBanner'],
+    keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'shadow_lift', 'fov_third_on_foot', 'fov_third_vehicle', 'fov_first_on_foot', 'fov_first_vehicle', 'perfOverlay', 'hidePipelineBanner'],
   },
   {
     id: 'gfx-vram',
@@ -804,6 +804,10 @@ export const friendlyDescriptions: Record<string, string> = {
   traffic_density: 'How many road and parked vehicles spawn. Lower cuts CPU simulation and draw load; changes apply live.',
   gamma: 'Live GPU display brightness curve. 15 (Auto) is neutral 2.40γ; higher brightens, lower darkens.',
   shadow_lift: 'Lifts crushed dark shadows on the 3D scene without washing out highlights or HUD.',
+  fov_third_on_foot: 'Horizontal 16:9 field of view in third person on foot (80° to 120°; default ~79°).',
+  fov_third_vehicle: 'Horizontal 16:9 field of view in third person in vehicles (80° to 120°).',
+  fov_first_on_foot: 'Horizontal 16:9 field of view in first person on foot (80° to 120°).',
+  fov_first_vehicle: 'Horizontal 16:9 field of view in first person in vehicles (80° to 120°).',
 }
 
 export interface SegmentedOption {
