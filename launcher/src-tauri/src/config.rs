@@ -141,7 +141,7 @@ impl Default for LaunchOptions {
             neural_denoiser: false,
             vrs_mode: "off".into(),
             offload_cold_l0: true,
-            prioritize_ram: true,
+            prioritize_ram: false,
             frame_pacing: "stepped".into(),
             frame_pacing_offset_ms: 1.0,
             rt_half_rate: "off".into(),
@@ -363,7 +363,7 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "series-x" | "series-s" | "series-s-1660" | "series-s-bandaid"
+                "series-x" | "series-s" | "series-s-1660" | "series-s-1660-rt" | "series-s-bandaid"
             ),
             "Choose a console"
         );

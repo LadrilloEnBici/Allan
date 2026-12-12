@@ -280,11 +280,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Console Profile',
     description:
-      'Series S uses less VRAM and hits higher FPS more easily. Series S (1660 No-RT) runs Series S with hardware RT disabled (LARP_RT=off) for maximum native FPS on 6-8 GB cards (can be combined with RT Bypass GI). Bandaid CPU (S) runs Series S with CPU topology & SMT optimizations. Series X uses higher console presets.',
+      'Series S uses less VRAM and hits higher FPS. 1660 No-RT (S) runs Series S with hardware RT disabled (LARP_RT=off, pairs with RT Bypass). 1660 RT On (S) keeps the same lean Series S profile with hardware RT cleanly enabled (disables conflicting RT Bypass/Skip RT Build). Bandaid CPU (S) enables CPU topology & SMT optimizations. Series X uses higher console presets.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
-      ['series-s-1660', 'Series S (1660 No-RT)'],
+      ['series-s-1660', '1660 No-RT (S)'],
+      ['series-s-1660-rt', '1660 RT On (S)'],
       ['series-s-bandaid', 'Bandaid CPU (S)'],
       ['series-x', 'Series X'],
     ],

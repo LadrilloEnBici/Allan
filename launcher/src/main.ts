@@ -1076,6 +1076,7 @@ function isSeriesS(): boolean {
   return (
     config.launch.console === 'series-s' ||
     config.launch.console === 'series-s-1660' ||
+    config.launch.console === 'series-s-1660-rt' ||
     config.launch.console === 'series-s-bandaid'
   )
 }
@@ -1353,10 +1354,11 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Console profile',
-        'Series S (1660 No-RT) disables hardware RT (LARP_RT=off) for maximum native FPS on 6-8 GB GPUs. Bandaid CPU (S) enables CPU topology & SMT optimizations.',
+        '1660 No-RT (S) disables hardware RT (LARP_RT=off). 1660 RT On (S) keeps the same lean Series S profile with hardware RT cleanly enabled.',
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
           { value: 'series-s-1660', label: '1660 No-RT (S)' },
+          { value: 'series-s-1660-rt', label: '1660 RT On (S)' },
           { value: 'series-s-bandaid', label: 'Bandaid CPU (S)' },
           { value: 'series-x', label: 'Series X' },
         ]),
@@ -1413,11 +1415,13 @@ function renderPlaySummaryStrip(): string {
   const consoleLabel =
     config.launch.console === 'series-s-1660'
       ? '1660 No-RT (S)'
-      : config.launch.console === 'series-s-bandaid'
-        ? 'Bandaid CPU (S)'
-        : config.launch.console === 'series-x'
-          ? 'Series X'
-          : 'Series S'
+      : config.launch.console === 'series-s-1660-rt'
+        ? '1660 RT On (S)'
+        : config.launch.console === 'series-s-bandaid'
+          ? 'Bandaid CPU (S)'
+          : config.launch.console === 'series-x'
+            ? 'Series X'
+            : 'Series S'
 
   const res = config.launch.resolution
   const up = settingValue('upscaler')
@@ -4716,7 +4720,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v25</span>
+                <span class="rail-update-ver">v26</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

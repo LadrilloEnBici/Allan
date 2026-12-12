@@ -568,7 +568,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let bandaid_cpu = launch.console == "series-s-bandaid";
     let gtx1660_nort = launch.console == "series-s-1660";
-    let effective_console = if bandaid_cpu || gtx1660_nort {
+    let gtx1660_rt = launch.console == "series-s-1660-rt";
+    let effective_console = if bandaid_cpu || gtx1660_nort || gtx1660_rt {
         "series-s"
     } else {
         launch.console.as_str()
@@ -588,10 +589,22 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     //    skips all screen-space RTAS dispatches, so suppress Temporal RT Half-Rate.
     // 3. When Frame Generation is active, Streamline / XeSS / ANR runs its own
     //    frame pacer, so suppress Step Frame Pacing to prevent cadence fighting.
-    let effective_rt_half_rate = if launch.rt_bypass != "off" {
+    let effective_rt_bypass = if gtx1660_rt {
+        "off"
+    } else {
+        launch.rt_bypass.as_str()
+    };
+    let effective_rt_half_rate = if effective_rt_bypass != "off" {
         "off"
     } else {
         launch.rt_half_rate.as_str()
+    };
+    let effective_skip_rt_build = if gtx1660_nort {
+        true
+    } else if gtx1660_rt {
+        false
+    } else {
+        effective_rt_bypass != "off" && launch.skip_rt_build
     };
     let effective_frame_pacing = if fg_any_active {
         "off"
@@ -634,7 +647,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.perf_overlay { "1" } else { "0" },
         )
         .env("LARP_ULTRAWIDE", if effective_ultrawide { "1" } else { "0" })
-        .env("LARP_RT_BYPASS", &launch.rt_bypass)
+        .env("LARP_RT_BYPASS", effective_rt_bypass)
         .env(
             "LARP_RT_BYPASS_GI_INTENSITY",
             format!("{:.4}", launch.rt_bypass_gi_intensity),
@@ -645,7 +658,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         )
         .env(
             "LARP_SKIP_RT_BUILD",
-            if launch.rt_bypass != "off" && launch.skip_rt_build { "1" } else { "0" },
+            if effective_skip_rt_build { "1" } else { "0" },
         )
         .env(
             "LARP_NEURAL_DENOISER",

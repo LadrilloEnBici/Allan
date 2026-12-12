@@ -67,7 +67,7 @@ pub fn build_profile(base_config: &Config, hw: &Hardware, mode: Mode) -> (Config
     cfg.launch.rt_half_rate = "off".into();
     cfg.launch.rt_bypass = "off".into();
     cfg.launch.rt_max_dist = "off".into();
-    cfg.launch.prioritize_ram = true;
+    cfg.launch.prioritize_ram = false;
     cfg.launch.offload_cold_l0 = true;
     cfg.launch.subrender_workers = if hw.logical_cores >= 8 { 8 } else { 5 };
     cfg.launch.async_compute = false;
@@ -183,7 +183,11 @@ pub fn build_profile(base_config: &Config, hw: &Hardware, mode: Mode) -> (Config
             ("subsurface_scatter_quality", "low"),
             ("hair_simulation_quality", "low"),
             ("particle_quality", "low"),
-            ("small_cull_threshold", "1"),
+            ("decal_quality", "low"),
+            ("vehicle_hd_count", "1"),
+            ("lod_scale", "0.5"),
+            ("max_tex_upgrades_per_frame", "20"),
+            ("small_cull_threshold", "2"),
             ("draw_scale", if tight_6gb || tier_8gb { "80%" } else { "90%" }),
         ] {
             ini.insert(k.into(), v.into());

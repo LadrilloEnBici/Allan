@@ -389,6 +389,51 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
         }
         _ => {}
     }
+    // AURA (nogueiraaaabb v1.0.3) safe GTX 1660 / 6-8 GB performance tips
+    // applied automatically to both 1660 No-RT (S) and 1660 RT On (S).
+    if matches!(options.console.as_str(), "series-s-1660" | "series-s-1660-rt") {
+        let mut upsert = |k: &'static str, v: &'static str| {
+            if let Some(existing) = pairs.iter_mut().find(|(name, _)| *name == k) {
+                existing.1 = v.into();
+            } else {
+                pairs.push((k, v.into()));
+            }
+        };
+        for (k, v) in [
+            ("vehicle_hd_count", "1"),
+            ("decal_quality", "low"),
+            ("lod_scale", "0.5"),
+            ("max_tex_upgrades_per_frame", "20"),
+            ("small_cull_threshold", "2"),
+            ("ssro_sample_count", "1"),
+            ("tree_quality", "low"),
+            ("imposter_quality", "low"),
+            ("grass_lod", "0.25"),
+            ("bvh_quality", "low"),
+            ("shadow_grass_shadows", "low"),
+            ("shadow_long_shadows", "off"),
+            ("shadow_particle_shadows", "off"),
+            ("reflection_quality", "low"),
+            ("mirror_quality", "low"),
+            ("volumetrics_quality", "low"),
+            ("volumetrics_lighting_quality", "low"),
+            ("water_quality", "low"),
+            ("water_lighting_quality", "low"),
+            ("water_simulation_quality", "low"),
+            ("subsurface_scatter_quality", "low"),
+            ("particle_quality", "low"),
+        ] {
+            upsert(k, v);
+        }
+        if options.console == "series-s-1660-rt" {
+            // Keep GI high for zero RT shadow flickering, and ensure RT Bypass/Skip are off.
+            upsert("global_illumination_quality", "high");
+            upsert("rt_bypass", "off");
+            upsert("skip_rt_build", "off");
+        } else {
+            upsert("skip_rt_build", "on");
+        }
+    }
 
     let newline = if text.contains("\r\n") || text.is_empty() {
         "\r\n"
