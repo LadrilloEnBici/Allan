@@ -404,9 +404,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         }
         let (a, b) = (&ones[i], &ones[j]);
         let common = common[i][j];
-        if incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common)
-            || incompatible_hdr_float_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), common)
-        {
+        if incompatible_hdr_float_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), common) {
             return 0;
         }
         allowed_overlap(common, a.bytes, a.size, b.bytes, b.size)
@@ -632,6 +630,7 @@ fn alias_overlap_limit() -> bool {
 
 /// Quick format/dimension/flag check for the shoreline RGBA32F UAV and
 /// R11G11B10_FLOAT RT+UAV pair (VODKA v0.6.0 PR #443, rison1337).
+#[cfg(test)]
 fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
@@ -654,6 +653,7 @@ fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> 
 /// The shoreline pass writes an RGBA32F UAV and later samples it; a packed-float
 /// render target aliases part of it on console, which left a bright blue/green
 /// fringe along water shorelines on 8 GB D3D12 cards. Keep them disjoint.
+#[cfg(test)]
 fn incompatible_float_alias(
     (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
     (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),

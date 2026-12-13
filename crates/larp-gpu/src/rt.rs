@@ -190,11 +190,16 @@ fn pool_bytes() -> u64 {
     if off() {
         return 1 << 20;
     }
+    let default_mb = if crate::cardmem::figures().is_some_and(|f| f.system < (9 << 30)) {
+        256
+    } else {
+        POOL_MB
+    };
     let mb = std::env::var("LARP_RT_POSITIONS_MB")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&mb| (1..4096).contains(&mb))
-        .unwrap_or(POOL_MB);
+        .unwrap_or(default_mb);
     mb << 20
 }
 

@@ -195,6 +195,7 @@ pub fn switch_profile(
 }
 
 /// Manual one-click restore from the selected profile into active saves.
+#[allow(dead_code)]
 pub fn restore_now(base: &Path, data_dir: &Path, profile: &str) -> Result<String> {
     let prof = normalize_profile(profile);
     let stored = profile_dir(base, prof);

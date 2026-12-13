@@ -2000,6 +2000,7 @@ impl Shadow {
 
     /// Byte offset of `address` from the start of `self.buffer`, avoiding a COM
     /// virtual `GetGPUVirtualAddress()` call on hot bind paths.
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     #[inline]
     pub(crate) fn buffer_offset(&self, address: u64) -> u64 {
         address - self.start

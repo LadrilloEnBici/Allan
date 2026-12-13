@@ -280,6 +280,7 @@ pub(crate) fn on() -> bool {
 
 /// The DLSS render-to-output width ratio. Before the title sizes its targets,
 /// use the selected scale for samplers created during startup.
+#[allow(dead_code)]
 pub(crate) fn render_ratio() -> Option<f32> {
     let selected = selection();
     if upscaler_of(selected) != DLSS {

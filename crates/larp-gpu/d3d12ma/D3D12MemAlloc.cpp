@@ -4880,8 +4880,12 @@ bool BlockMetadata_TLSF::CreateAllocationRequest(
     else
         sizeForNextList += smallSizeStep;
 
-    UINT32 nextListIndex = 0;
-    UINT32 prevListIndex = 0;
+    // Clancy v1.8.4 (36f87af): both start past the last list, not at list 0.
+    // FindFreeBlock leaves an index alone when no list from its size up has a
+    // free block; starting at m_ListsCount lets a full heap reject in O(1)
+    // instead of walking every too-small free block.
+    UINT32 nextListIndex = m_ListsCount;
+    UINT32 prevListIndex = m_ListsCount;
     Block* nextListBlock = NULL;
     Block* prevListBlock = NULL;
 

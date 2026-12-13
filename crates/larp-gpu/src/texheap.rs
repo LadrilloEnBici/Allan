@@ -109,6 +109,7 @@ unsafe extern "C" {
     );
     fn larp_d3d12ma_cookie(res: *mut c_void) -> u64;
     #[cfg(test)]
+    #[allow(dead_code)]
     fn larp_d3d12ma_info_key_equal(a: *const D3D12_RESOURCE_DESC, b: *const D3D12_RESOURCE_DESC) -> i32;
 }
 
