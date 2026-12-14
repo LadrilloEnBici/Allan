@@ -88,22 +88,20 @@ fn backup_if_unmanaged(path: &Path, already_managed: bool) -> Result<()> {
 fn restore_or_remove(path: &Path) -> Result<()> {
     let bak = backup_path(path);
     if bak.is_file() {
-        if path.exists() {
-            if fs::remove_file(path).is_err() {
-                let aside = path.with_extension("allan-stale");
-                let _ = fs::remove_file(&aside);
-                let _ = fs::rename(path, &aside);
-            }
+        if path.exists() && fs::remove_file(path).is_err() {
+            let aside = path.with_extension("allan-stale");
+            let _ = fs::remove_file(&aside);
+            let _ = fs::rename(path, &aside);
         }
         fs::rename(&bak, path)
             .with_context(|| format!("Restoring {} from backup", path.display()))?;
-    } else if path.is_file() {
-        if let Err(err) = fs::remove_file(path) {
-            let aside = path.with_extension("allan-stale");
-            let _ = fs::remove_file(&aside);
-            fs::rename(path, &aside)
-                .with_context(|| format!("Removing staged {} ({err})", path.display()))?;
-        }
+    } else if path.is_file()
+        && let Err(err) = fs::remove_file(path)
+    {
+        let aside = path.with_extension("allan-stale");
+        let _ = fs::remove_file(&aside);
+        fs::rename(path, &aside)
+            .with_context(|| format!("Removing staged {} ({err})", path.display()))?;
     }
     Ok(())
 }

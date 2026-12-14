@@ -112,7 +112,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     } else {
         ""
     };
-    output.note(&format!(
+    output.note(format!(
         "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Open PC Setup -> Remove foreign shaders to clean it.",
         audit.foreign_files.len(),
     ));
@@ -195,14 +195,14 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
         }
         if section == "[overlay]" {
             overlay_end = Some(i + 1);
-            if let Some((key, value)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown") {
-                    if value.trim() == "1" {
-                        return None;
-                    }
-                    *line = "FirstLaunchMenuShown=1".to_owned();
-                    return Some(lines.join("\r\n") + "\r\n");
+            if let Some((key, value)) = trimmed.split_once('=')
+                && key.trim().eq_ignore_ascii_case("FirstLaunchMenuShown")
+            {
+                if value.trim() == "1" {
+                    return None;
                 }
+                *line = "FirstLaunchMenuShown=1".to_owned();
+                return Some(lines.join("\r\n") + "\r\n");
             }
         }
     }
@@ -449,9 +449,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         Some(paths.bindings.clone())
     } else {
         let candidate = paths.game_dir.join("bindings.ini");
-        if candidate.is_file() {
-            Some(candidate)
-        } else if crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok() {
+        if candidate.is_file()
+            || crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok()
+        {
             Some(candidate)
         } else {
             let fallback = paths.data_dir.join("bindings.ini");
@@ -505,10 +505,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             // Allan already configures the unlocker: keep its first-launch menu closed.
             let ini = root.join(MFG_UI_INI);
             let text = fs::read_to_string(&ini).unwrap_or_default();
-            if let Some(seen) = mfg_menu_marked_seen(&text) {
-                if let Err(error) = fs::write(&ini, seen) {
-                    eprintln!("could not write {}: {error}", ini.display());
-                }
+            if let Some(seen) = mfg_menu_marked_seen(&text)
+                && let Err(error) = fs::write(&ini, seen)
+            {
+                eprintln!("could not write {}: {error}", ini.display());
             }
         }
         if launch.xess_frame_generation != "off" {
@@ -912,12 +912,13 @@ impl Runner {
                 config.paths.larp_exe.display()
             ));
             let result = runner.run(first, &config, &root, &mut output);
-            if kind == Kind::Play && config.launch.auto_minimize {
-                if let Some(window) = output.app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
+            if kind == Kind::Play
+                && config.launch.auto_minimize
+                && let Some(window) = output.app.get_webview_window("main")
+            {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
             }
             let mut active = runner.active.lock().unwrap();
             output.status.active = false;
@@ -990,7 +991,7 @@ impl Runner {
             match crate::save_profiles::sync_before_play(root, data_dir, &config.launch.save_profile) {
                 Ok(Some(msg)) => output.note(&msg),
                 Ok(None) => {}
-                Err(err) => output.note(&format!("Savegame profile pre-launch sync warning: {err:#}")),
+                Err(err) => output.note(format!("Savegame profile pre-launch sync warning: {err:#}")),
             }
         }
         let report = self.execute(first, output, kind == Kind::Play && config.launch.auto_minimize)?;
@@ -998,7 +999,7 @@ impl Runner {
             match crate::save_profiles::sync_after_exit(root, data_dir, &config.launch.save_profile) {
                 Ok(Some(msg)) => output.note(&msg),
                 Ok(None) => {}
-                Err(err) => output.note(&format!("Savegame profile post-exit backup warning: {err:#}")),
+                Err(err) => output.note(format!("Savegame profile post-exit backup warning: {err:#}")),
             }
         }
         if kind == Kind::Profile

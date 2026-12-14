@@ -181,10 +181,10 @@ fn facts() -> Facts {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
                 facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                if desc.VendorId == 0x10de {
-                    if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
-                        facts.nvidia_driver = Some(nvidia_version(umd as u64));
-                    }
+                if desc.VendorId == 0x10de
+                    && let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID)
+                {
+                    facts.nvidia_driver = Some(nvidia_version(umd as u64));
                 }
             }
         }
@@ -926,7 +926,7 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
             found.push(SaveSource { data_dir: dir, label, slots, newest });
         }
     }
-    found.sort_by(|a, b| b.newest.cmp(&a.newest));
+    found.sort_by_key(|a| std::cmp::Reverse(a.newest));
     found
 }
 

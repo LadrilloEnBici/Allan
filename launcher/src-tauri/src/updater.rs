@@ -581,10 +581,12 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+type AppliedArchive = (Option<(String, Vec<u8>)>, bool);
+
 /// Extract validated payload entries from `archive_file` into `install_dir`.
 /// Returns any new launcher executable `(filename, bytes)` separately so the caller
 /// can perform self-replacement only after every non-launcher file (including `allan.exe`) succeeds.
-fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<(String, Vec<u8>)>, bool)> {
+fn apply_archive(archive_file: File, install_dir: &Path) -> Result<AppliedArchive> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut launcher_payload: Option<(String, Vec<u8>)> = None;
@@ -647,10 +649,10 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<(Stri
     // older releases are pruned once the new release is written.
     let mut new_shader_files = std::collections::HashSet::new();
     for (rel, bytes) in entries {
-        if let Ok(inner) = rel.strip_prefix("shader-replace") {
-            if let Some(name) = inner.file_name() {
-                new_shader_files.insert(name.to_ascii_lowercase());
-            }
+        if let Ok(inner) = rel.strip_prefix("shader-replace")
+            && let Some(name) = inner.file_name()
+        {
+            new_shader_files.insert(name.to_ascii_lowercase());
         }
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
@@ -709,10 +711,10 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
 
     // Migrate saved launcher-config.json from legacy larp.exe / vodka.exe -> allan.exe if applicable.
     if installed_core_exe {
-        if let Ok(mut cfg) = Config::load(base) {
-            if crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
-                let _ = cfg.save(base);
-            }
+        if let Ok(mut cfg) = Config::load(base)
+            && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
+        {
+            let _ = cfg.save(base);
         }
         if install_dir.join("allan.exe").is_file() {
             for legacy_name in ["larp.exe", "vodka.exe"] {

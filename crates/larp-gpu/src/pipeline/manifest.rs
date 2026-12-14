@@ -149,7 +149,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_POSITIONS",
     "LARP_RT_FAST_TRACE",
     "LARP_RT_COMPACT_REHYDRATED",
-    "LARP_VIRTUAL_REBAR",
     "LARP_VBAR_SCRATCH_MB",
 ];
 /// Nor do those with these prefixes.

@@ -1314,6 +1314,19 @@ impl HostHeap {
         write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
+    /// Lock-free read of the current raw-view alignment shift cached on the CPU
+    /// for host view-heap slot `index` (`0`, `4`, `8`, `12`, or `SHIFT_STRUCTURE`).
+    /// Used by `draw.rs` to pack 2-bit inline shifts into `SLOT_TABLES` (`t252`)
+    /// without touching GPU-mapped memory.
+    #[inline]
+    pub(crate) fn held_shift(&self, index: u32) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.shifts
+            .as_ref()
+            .and_then(|s| s.1.held.get(index as usize))
+            .map_or(0, |a| u32::from(a.load(Relaxed)))
+    }
+
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)

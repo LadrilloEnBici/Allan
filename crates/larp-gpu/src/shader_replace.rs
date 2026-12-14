@@ -754,7 +754,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return Some(path);
     }
     let file = file(hash, stage)?;
-    let with = match with_views(host, &file.views) {
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -767,9 +767,24 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
-    let undeclared = file.bindings.iter().find_map(|b| {
+    // Translated table-only shaders now carry raw-view alignment shifts inline
+    // in `SLOT_TABLES` (`t252`) and drop `SLOT_SHIFTS` (`t253`) from their own
+    // `root_srvs`. External pre-compiled replacement shaders still read `t253`
+    // directly with untagged table words (`inline_shifts = !t.replaced`), so
+    // restore `SLOT_SHIFTS` to their root signature when they bind it.
+    let binds_shifts = file.bindings.iter().any(|b| {
+        b.kind == 4
+            && !b.structure
+            && b.space == ROOT_CBV_SPACE
+            && b.lower == u32::from(SLOT_SHIFTS)
+            && b.upper == u32::from(SLOT_SHIFTS)
+    });
+    if binds_shifts && !with.root_srvs.contains(&SLOT_SHIFTS) {
+        with.root_srvs.push(SLOT_SHIFTS);
+    }
+    let undeclared = file.bindings.iter().find(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
-        (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)
+        unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))
     });
     if let Some(b) = undeclared {
         REFUSED.fetch_add(1, Relaxed);

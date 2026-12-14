@@ -106,4 +106,6 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EXACT",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_WAVE32_ALIKE",
+    "LARP_WAVE32_BATCH_READS",
 ];

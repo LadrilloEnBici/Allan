@@ -165,3 +165,20 @@ fn an_scc_join_around_a_group_barrier_in_several_waves_is_refused_not_widened() 
         }
     }
 }
+
+/// Table-listed buffer views carry their 2-bit alignment shift inline in
+/// `SLOT_TABLES` (`t252`), so translated table-only shaders drop `SLOT_SHIFTS`
+/// (`t253`) completely and still pass DXIL validation.
+#[test]
+fn table_buffer_shader_drops_slot_shifts_srv_and_validates() {
+    let shader = emitted(&[], 64, true).expect("simple table buffer shader translates");
+    assert!(
+        shader.root_srvs.contains(&super::SLOT_TABLES),
+        "table buffer shader should bind SLOT_TABLES"
+    );
+    assert!(
+        !shader.root_srvs.contains(&super::SLOT_SHIFTS),
+        "table-only buffer shader must extract shift inline without binding SLOT_SHIFTS (t253), got {:?}",
+        shader.root_srvs
+    );
+}

@@ -1725,15 +1725,57 @@ pub(super) fn branches_around(st: &Structured, needs: &[usize]) -> Option<Vec<us
     Some(out)
 }
 
-/// [`branches_around`] for the program being emitted: with `by_hash::ALIKE`, the branches
-/// at which lanes may part are those [`super::alike`] finds.
+/// Whether automatic single-wave (`group <= 64`) Wave64-to-Wave32 [`super::alike`]
+/// uniformity analysis is enabled (`LARP_WAVE32_ALIKE`, default on). Sound in
+/// single-wave groups because one console wave is the entire thread group.
+pub(super) fn wave32_alike_auto() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_WAVE32_ALIKE").ok().is_none_or(|v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+        })
+    })
+}
+
+/// Whether automatic Wave64-to-Wave32 `v_readlane_b32` barrier batching is
+/// enabled for all multi-half (`group > 32`) compute shaders without
+/// `own_barriers` (`LARP_WAVE32_BATCH_READS`, default on).
+pub(super) fn wave32_batch_reads_auto() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_WAVE32_BATCH_READS").ok().is_none_or(|v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+        })
+    })
+}
+
+/// Automatic LDS slot budget per console wave for batched `v_readlane_b32`
+/// exchanges. Caps total extra LDS at 256 dwords (1 KiB) and 32 slots/wave
+/// while staying at least 512 dwords below D3D12's 8192-dword groupshared limit
+/// so SM occupancy is never degraded.
+fn auto_batch_readlane_per(most: u32, group: u32, lds_dwords: u32) -> Option<u32> {
+    if most <= 1 || group <= 32 {
+        return None;
+    }
+    let waves = group.div_ceil(64);
+    let per = most.min(32).min(256 / waves.max(1));
+    let extra = per.checked_mul(waves)?;
+    (per > 1 && lds_dwords.saturating_add(extra) <= 7680).then_some(per)
+}
+
+/// [`branches_around`] for the program being emitted: with `by_hash::ALIKE` or
+/// automatic single-wave Wave64 `Alike` (`LARP_WAVE32_ALIKE`), the branches at
+/// which lanes may part are those [`super::alike`] finds.
 pub(super) fn branches_around_of(
     p: &Program,
     st: &Structured,
     res: &crate::resource::Resources,
     needs: &[usize],
+    single_wave: bool,
 ) -> Option<Vec<usize>> {
-    if super::by_hash::current_lowering().alike {
+    if super::by_hash::current_lowering().alike || (single_wave && wave32_alike_auto()) {
         return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs);
     }
     branches_around(st, needs)
@@ -3416,7 +3458,7 @@ impl<'a> Lower<'a> {
                         matches!(i.fields, Fields::Ds { .. })
                             && !(i.name().starts_with("ds_swizzle") || i.name().contains("permute"))
                     };
-                    if super::by_hash::current_lowering().alike {
+                    if super::by_hash::current_lowering().alike || (group <= 64 && wave32_alike_auto()) {
                         alike = super::alike::find(p, x.st, &x.res.waterfall.reads);
                     }
                     let every = match &alike {
@@ -3495,18 +3537,27 @@ impl<'a> Lower<'a> {
                                 if !own_barriers {
                                     s.lds_dwords += 2 * group.div_ceil(64);
                                 }
-                                // by hash: a dword for each lane read of the block that has
-                                // the most, per console wave
-                                if super::by_hash::current_lowering().batch && group > 32 {
-                                    let most = p
-                                        .blocks
-                                        .iter()
-                                        .map(|blk| blk.insts.iter().filter(|i| i.name() == "v_readlane_b32").count())
-                                        .max()
-                                        .unwrap_or(0) as u32;
-                                    if most > 1 {
-                                        batch_slots = Some((s.lds_dwords, most));
-                                        s.lds_dwords += most * group.div_ceil(64);
+                                // Batched `v_readlane_b32` barrier fusion: pack multiple reads of
+                                // the same lane in one block between a single pair of group barriers
+                                // instead of two barriers per instruction.
+                                if group > 32 && !own_barriers {
+                                    let explicit = super::by_hash::current_lowering().batch;
+                                    if explicit || wave32_batch_reads_auto() {
+                                        let most = p
+                                            .blocks
+                                            .iter()
+                                            .map(|blk| blk.insts.iter().filter(|i| i.name() == "v_readlane_b32").count())
+                                            .max()
+                                            .unwrap_or(0) as u32;
+                                        let per = if explicit {
+                                            (most > 1).then_some(most)
+                                        } else {
+                                            auto_batch_readlane_per(most, group, s.lds_dwords)
+                                        };
+                                        if let Some(per) = per {
+                                            batch_slots = Some((s.lds_dwords, per));
+                                            s.lds_dwords += per * group.div_ceil(64);
+                                        }
                                     }
                                 }
                             }
@@ -10155,7 +10206,11 @@ impl<'a> Lower<'a> {
         }
         if props != (11, 0) {
             self.note_slot(src);
-            return index;
+            return if self.through_tables(src, false) {
+                self.table_slot(index)
+            } else {
+                index
+            };
         }
         if self.through_tables(src, false) { self.in_heap(index).1 } else { index }
     }
@@ -10217,19 +10272,28 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Strips the inline 2-bit shift tag (bits 29..=30,
+    /// [`super::shader::TABLE_SHIFT_SHIFT`]) from a non-[`BYTES_IN_HEAP`]
+    /// [`super::shader::SLOT_TABLES`] word to recover its bare view-heap slot.
+    fn table_slot(&mut self, entry: V) -> V {
+        let mask = self.s.m.i32(super::shader::TABLE_SLOT_MASK);
+        self.s.m.bin(self.cur, Bin::And, entry, mask)
+    }
+
     /// A table list's word `entry` read either way, in the current block:
     /// whether its top bit says the bytes lie in the heap view
     /// ([`super::shader::CONSTANTS_IN_HEAP`],
     /// [`super::shader::BYTES_IN_HEAP`]); the heap slot of the raw view to
-    /// read them through, the heap view's then and else the word; and the
-    /// byte at which they begin in the heap view (the low 28 bits, in units
-    /// of 16 bytes), which means nothing otherwise.
+    /// read them through, the heap view's then and else the unshifted slot;
+    /// and the byte at which they begin in the heap view (the low 28 bits, in
+    /// units of 16 bytes), which means nothing otherwise.
     fn in_heap(&mut self, entry: V) -> (V, V, V) {
         let c = self.cur;
         let zero = self.s.m.i32(0);
         let in_heap = self.s.m.cmp(c, pred::SLT, entry, zero);
         let heap_view = self.s.m.i32(super::shader::heap_view_slot());
-        let slot = self.s.m.select(c, in_heap, heap_view, entry);
+        let plain = self.table_slot(entry);
+        let slot = self.s.m.select(c, in_heap, heap_view, plain);
         // (The shift drops the flag: offsets are below 2^32 bytes.)
         let four = self.s.m.i32(4);
         let offset = self.s.m.bin(c, Bin::Shl, entry, four);
@@ -10587,14 +10651,26 @@ impl<'a> Lower<'a> {
 
     /// [`Self::view_shift`] of `index`, the word of `src`: of a view read
     /// through a table's list, the offset of its bytes in the heap view
-    /// where the word names them there ([`Self::in_heap`]), as the raw
-    /// handle of [`Self::listed`] is then the heap view's.
+    /// where the word names them there ([`Self::in_heap`]), or otherwise the
+    /// inline 2-bit alignment shift packed in bits `29..=30` of the
+    /// [`super::shader::SLOT_TABLES`] word (zero `SLOT_SHIFTS` load!). For
+    /// mixed table + `ResourceHeap` phis/selects, masks out the inline tag
+    /// bits before querying [`Self::shift_at`].
     fn listed_shift(&mut self, src: &Source, index: V) -> V {
         if !self.through_tables(src, false) {
             return self.shift_at(index);
         }
         let (in_heap, _, offset) = self.in_heap(index);
-        let shift = self.shift_at(index);
+        if self.through_tables(src, true) {
+            let c = self.cur;
+            let s27 = self.s.m.i32(super::shader::TABLE_SHIFT_SHIFT - 2);
+            let shifted = self.s.m.bin(c, Bin::LShr, index, s27);
+            let mask = self.s.m.i32(0xC);
+            let shift = self.s.m.bin(c, Bin::And, shifted, mask);
+            return self.s.m.select(c, in_heap, offset, shift);
+        }
+        let plain = self.table_slot(index);
+        let shift = self.shift_at(plain);
         self.s.m.select(self.cur, in_heap, offset, shift)
     }
 
@@ -17029,5 +17105,20 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+
+    #[test]
+    fn auto_batch_readlane_budget_caps_lds_and_occupancy() {
+        use super::auto_batch_readlane_per;
+        assert_eq!(auto_batch_readlane_per(1, 64, 0), None);
+        assert_eq!(auto_batch_readlane_per(8, 32, 0), None);
+        assert_eq!(auto_batch_readlane_per(8, 64, 0), Some(8));
+        assert_eq!(auto_batch_readlane_per(48, 64, 0), Some(32));
+        assert_eq!(auto_batch_readlane_per(48, 512, 0), Some(32));
+        // 1024-thread group = 16 console waves => 256 / 16 = 16 slots/wave (<= 1 KiB LDS).
+        assert_eq!(auto_batch_readlane_per(48, 1024, 0), Some(16));
+        // Respects the 7680-dword cap so halves + gone_slot stay well below 8192 dwords.
+        assert_eq!(auto_batch_readlane_per(8, 64, 7672), Some(8));
+        assert_eq!(auto_batch_readlane_per(8, 64, 7673), None);
     }
 }

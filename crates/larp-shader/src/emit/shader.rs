@@ -103,6 +103,19 @@ pub const CONSTANTS_IN_HEAP: u32 = 1 << 31;
 /// [`super::HostShader::slot_views`].
 pub const BYTES_IN_HEAP: u32 = CONSTANTS_IN_HEAP;
 
+/// Bit offset of the inline 2-bit raw-view alignment shift (`shift / 4`,
+/// values 0..=3 for 0/4/8/12 bytes) packed into non-[`BYTES_IN_HEAP`] dwords
+/// of [`SLOT_TABLES`] (`t252`) for translated shaders. Since host view-heap
+/// slot indices stay below [`SLOT_STRIDES_COUNT`] (`2^21`), bits 29..=30 are
+/// otherwise unused when bit 31 is clear, allowing table-listed buffer reads
+/// to compute their raw-view shift in 2 ALU ops without loading [`SLOT_SHIFTS`]
+/// (`t253`).
+pub const TABLE_SHIFT_SHIFT: u32 = 29;
+
+/// Mask recovering the bare host view-heap slot index from a non-
+/// [`BYTES_IN_HEAP`] dword of [`SLOT_TABLES`] (`t252`).
+pub const TABLE_SLOT_MASK: u32 = (1 << TABLE_SHIFT_SHIFT) - 1;
+
 /// The most bytes the view at [`heap_view_slot`] may show: a list's dword
 /// names an offset in 28 bits of 16 bytes ([`CONSTANTS_IN_HEAP`]), and the
 /// translation keeps the byte offset of every raw load below 2^31 - 64.

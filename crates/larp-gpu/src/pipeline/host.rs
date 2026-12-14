@@ -876,6 +876,7 @@ impl HostPipeline {
                     translation(s, q, fallback).is_some_and(|tr| tr.host.root_srvs.contains(&slot))
                 })
         };
+        let sys_srv_flags = sys_srv_descriptor_flags(crate::vbar::enabled(host));
         let mut shared_sys_srvs: Vec<(u8, u32)> = Vec::new();
 
         // The root signature the translated shaders' bindings define.
@@ -1008,7 +1009,7 @@ impl HostPipeline {
                                 Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                                     ShaderRegister: u32::from(slot),
                                     RegisterSpace: ROOT_CBV_SPACE,
-                                    Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                                    Flags: sys_srv_flags,
                                 },
                             },
                             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -1019,8 +1020,12 @@ impl HostPipeline {
                         D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
                     } else if kind == D3D12_ROOT_PARAMETER_TYPE_SRV {
                         if is_shared_sys_srv(slot) {
-                            // CPU-written asynchronously while GPU executes.
-                            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+                            // Under Virtual-ReBAR, `t253`/`t254`/`t255` live in
+                            // GDDR6 `DEFAULT` heaps synced strictly before
+                            // `ExecuteCommandLists`, unlocking Turing's hardware
+                            // Uniform Datapath (`ULDG` / `UR0..UR63`). Without
+                            // Virtual-ReBAR they are CPU-written directly in place.
+                            sys_srv_flags
                         } else if larp_shader::emit::sites::is_rtas_slot(slot) || !any_stage_stores {
                             D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
                         } else {
@@ -2213,5 +2218,31 @@ mod tests {
         let after_null_layout = state.describe().to_owned();
         assert_ne!(after_null_layout, after_unknown);
         assert_eq!(after_null_layout, state.describe_legacy());
+    }
+
+    #[test]
+    fn sys_srv_flags_promote_to_static_while_set_under_virtual_rebar() {
+        assert_eq!(
+            super::sys_srv_descriptor_flags(true),
+            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+        );
+        assert_eq!(
+            super::sys_srv_descriptor_flags(false),
+            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+        );
+    }
+}
+
+/// Root descriptor flags for system SRV metadata tables (`SLOT_SHIFTS` `t253`,
+/// `SLOT_MEMORY` `t254`, `SLOT_STRIDES` `t255`). Under Virtual-ReBAR these live
+/// in GDDR6 `DEFAULT` heaps synced strictly before `ExecuteCommandLists`, so
+/// marking them `DATA_STATIC_WHILE_SET_AT_EXECUTE` lets Turing/Ampere/Ada
+/// compilers promote loads onto the hardware Uniform Datapath (`ULDG`).
+#[inline]
+const fn sys_srv_descriptor_flags(vbar_enabled: bool) -> D3D12_ROOT_DESCRIPTOR_FLAGS {
+    if vbar_enabled {
+        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+    } else {
+        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
     }
 }

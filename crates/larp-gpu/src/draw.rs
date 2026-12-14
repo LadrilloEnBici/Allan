@@ -1134,9 +1134,11 @@ struct Built {
     /// ([`State::stage_lists`]).
     bytes: Vec<u32>,
     /// Where its words lie: the scratch chunk (its buffer, as a number) and
-    /// the byte offset there.
+    /// the byte offset there, plus whether the GPU scratch copy carries inline
+    /// 2-bit alignment shift tags (`!t.replaced`). `words` itself stays untagged.
     chunk: usize,
     offset: u64,
+    inline_shifts: bool,
     /// A transient table's, for a build from the list of the fill before
     /// at this root slot ([`State::stand`]): whether a list stood here when
     /// the fill now bound was bound ([`State::set_table`]), the layout the
@@ -1300,6 +1302,7 @@ impl Built {
     fn reuse(&mut self) {
         self.made = false;
         self.prior = false;
+        self.inline_shifts = false;
         self.owed = 0;
         self.lasts_mask = 0;
         reuse_built_vec(&mut self.entries);
@@ -5950,7 +5953,6 @@ impl State {
                 }
             }
             let _ = list;
-            return;
         }
         #[cfg(feature = "diagnostics")]
         for u in used {
@@ -5998,7 +6000,6 @@ impl State {
                 }
             }
             let _ = list;
-            return;
         }
         // (The plan's entries read through tables.)
         #[cfg(feature = "diagnostics")]
@@ -6101,6 +6102,7 @@ impl State {
         if !t.host.half_views.is_empty() {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
+        let inline_shifts = !t.replaced;
         let mut last_own_cache_key: Option<(usize, u64, usize)> = None;
         for table_plan in &plan.tables {
             let slot = table_plan.slot;
@@ -6177,6 +6179,7 @@ impl State {
             let table_plan_ptr = std::ptr::from_ref(table_plan) as usize;
             if let Some(built) = self.built_mut_opt(compute, at)
                 && built.made
+                && built.inline_shifts == inline_shifts
                 && built.part == part
                 && built.list == list_id
                 && built.live == live_serial
@@ -6271,7 +6274,7 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
-            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, inline_shifts, &mut built);
             // Extract standing-list metadata directly from `built` before
             // putting it back, avoiding a redundant third `built_ref` lookup.
             let len = built.words.len();
@@ -6381,7 +6384,7 @@ impl State {
         }
         // The stage's own lists, together.
         if !words.is_empty() {
-            let (chunk, offset) = self.put(list, heap_key, host, words)?;
+            let (chunk, offset) = self.put(list, heap_key, host, words, inline_shifts)?;
             for p in starts.iter_mut() {
                 if let Source::Own(start) = p.source {
                     (p.chunk, p.offset) = (chunk, offset + start as u64 * 4);
@@ -6424,12 +6427,12 @@ impl State {
                         // SAFETY: room for `away` words at `to`, of the list's
                         // scratch memory, which nothing else writes; `at` and
                         // the list's length are within it.
-                        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.add(at), p.len) };
+                        unsafe { write_table_words(host, from, to.add(at), inline_shifts) };
                     }
                     (p.chunk, p.offset) = (chunk, offset + at as u64 * 4);
                     if let Source::Table(table) = p.source {
                         let built = self.built_mut(compute, table);
-                        (built.chunk, built.offset) = (p.chunk, p.offset);
+                        (built.chunk, built.offset, built.inline_shifts) = (p.chunk, p.offset, inline_shifts);
                         crate::tablefill::add(crate::tablefill::N::Copied, 1);
                     }
                     at += p.len;
@@ -6496,6 +6499,7 @@ impl State {
         (table, first, described): (u64, u32, Described),
         now: Counts,
         reads: Reads<'_>,
+        inline_shifts: bool,
         built: &mut Built,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
@@ -6626,8 +6630,9 @@ impl State {
                 built.entries[i] = walked(e, &entry);
             }
             built.owe();
-            if changed {
-                (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
+            if changed || built.inline_shifts != inline_shifts {
+                (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words, inline_shifts)?;
+                built.inline_shifts = inline_shifts;
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
@@ -6673,15 +6678,24 @@ impl State {
                 *e = walked(*e, &entry);
             }
             built.owe();
-            if changed {
-                let Some(place) = self.put(list, heap_key, host, &built.words) else {
+            if changed || built.inline_shifts != inline_shifts {
+                let Some(place) = self.put(list, heap_key, host, &built.words, inline_shifts) else {
                     built.made = false;
                     return None;
                 };
                 (built.chunk, built.offset) = place;
+                built.inline_shifts = inline_shifts;
             }
             built.counts = now;
             return Some(());
+        }
+        if built.inline_shifts != inline_shifts {
+            let Some(place) = self.put(list, heap_key, host, &built.words, inline_shifts) else {
+                built.made = false;
+                return None;
+            };
+            (built.chunk, built.offset) = place;
+            built.inline_shifts = inline_shifts;
         }
         if built.counts != now {
             // What lasted until a count that moved is owed again: bits
@@ -6973,18 +6987,21 @@ impl State {
     }
 
     /// `words` written into `list`'s scratch memory ([`State::place`]):
-    /// their chunk and byte offset.
+    /// their chunk and byte offset. When `inline_shifts` is true (translated
+    /// shaders, `!t.replaced`), non-`BYTES_IN_HEAP` slot words carry their
+    /// 2-bit raw-view alignment shift in bits `29..=30`.
     fn put(
         &mut self,
         list: &HostList,
         heap_key: usize,
         host: &crate::descriptor::host::HostHeap,
         words: &[u32],
+        inline_shifts: bool,
     ) -> Option<(usize, u64)> {
         let (chunk, offset, to) = self.place(list, heap_key, host, words.len())?;
         // SAFETY: room for these words of the list's scratch memory, which
         // nothing else writes.
-        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len()) };
+        unsafe { write_table_words(host, words, to, inline_shifts) };
         Some((chunk, offset))
     }
 
@@ -9044,5 +9061,71 @@ mod lasts_tests {
         }
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
+    }
+
+    #[test]
+    fn inline_table_shift_tagging_preserves_slot_and_heap_bit() {
+        use larp_shader::emit::{
+            BYTES_IN_HEAP, SHIFT_STRUCTURE, SLOT_STRIDES_COUNT, TABLE_SHIFT_SHIFT, TABLE_SLOT_MASK,
+        };
+        let slots = [0u32, 1, 42, 65_535, SLOT_STRIDES_COUNT - 1];
+        for slot in slots {
+            for shift in [0u32, 4, 8, 12] {
+                let tagged = super::tag_table_word(slot, shift);
+                assert_eq!(tagged & BYTES_IN_HEAP, 0, "tag must never set bit 31");
+                assert!((tagged as i32) >= 0, "tagged slot must stay non-negative for in_heap SLT");
+                assert_eq!(tagged & TABLE_SLOT_MASK, slot, "mask must recover exact heap slot");
+                assert_eq!((tagged >> (TABLE_SHIFT_SHIFT - 2)) & 0xC, shift, "inline shift decode");
+            }
+            // Ray-tracing structure marker must never be tagged into SLOT_TABLES.
+            assert_eq!(super::tag_table_word(slot, SHIFT_STRUCTURE), slot);
+        }
+        // BYTES_IN_HEAP / CONSTANTS_IN_HEAP entries must remain completely untouched.
+        let heap_word = BYTES_IN_HEAP | 0x0ABC_DEF0;
+        for shift in [0u32, 4, 8, 12] {
+            assert_eq!(super::tag_table_word(heap_word, shift), heap_word);
+        }
+    }
+}
+
+/// Packs a raw view's 16-byte alignment shift (`4`, `8`, or `12`) into bits
+/// `29..=30` of a non-`BYTES_IN_HEAP` `SLOT_TABLES` (`t252`) entry so
+/// translated shaders extract the shift in 2 ALU ops without loading
+/// `SLOT_SHIFTS` (`t253`). Leaves `BYTES_IN_HEAP` (`bit 31 = 1`), zero-shift
+/// views, and `SHIFT_STRUCTURE` (`0x80`) untouched.
+#[inline]
+fn tag_table_word(word: u32, shift: u32) -> u32 {
+    if word & larp_shader::emit::CONSTANTS_IN_HEAP == 0 && shift != 0 && (shift & !0xC) == 0 {
+        word | ((shift >> 2) << larp_shader::emit::TABLE_SHIFT_SHIFT)
+    } else {
+        word
+    }
+}
+
+/// Writes `words` into list scratch memory `to`, optionally tagging each
+/// non-`BYTES_IN_HEAP` heap slot word with its 2-bit raw-view alignment shift.
+///
+/// # Safety
+/// `to` must point to writable scratch memory with room for `words.len()` `u32`s.
+#[inline]
+unsafe fn write_table_words(
+    host: &crate::descriptor::host::HostHeap,
+    words: &[u32],
+    to: *mut u32,
+    inline_shifts: bool,
+) {
+    if !inline_shifts {
+        // SAFETY: caller guarantees room for `words.len()` u32s at `to`.
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len()) };
+        return;
+    }
+    for (i, &w) in words.iter().enumerate() {
+        let out = if w & larp_shader::emit::CONSTANTS_IN_HEAP == 0 {
+            tag_table_word(w, host.held_shift(w))
+        } else {
+            w
+        };
+        // SAFETY: caller guarantees room for `words.len()` u32s at `to`.
+        unsafe { to.add(i).write(out) };
     }
 }
