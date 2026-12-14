@@ -83,6 +83,7 @@ mod drivercache;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
+pub use indirect::set_output_size;
 pub mod hdr;
 pub mod linalg;
 pub mod neural_denoiser;

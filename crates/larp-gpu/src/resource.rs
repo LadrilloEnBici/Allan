@@ -1205,6 +1205,9 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    /// Placed in the alias pool's heap (`crate::poolheap::in_heap`): its
+    /// memory may hold what another member wrote ([`HostTexture::pooled`]).
+    pooled: bool,
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -1636,6 +1639,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     }
     let mut host = HostTexture::new(texture, layout);
     host.filled = fills(&r.desc);
+    host.pooled = crate::poolheap::in_heap(&host.texture);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
         add(N::Made, 1);
@@ -1932,6 +1936,7 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            pooled: false,
         }
     }
 
@@ -1953,6 +1958,13 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_sub(own.bytes, Relaxed);
         own.bytes = 0;
         own
+    }
+
+    /// Whether it lies in the alias pool's heap, where what another member
+    /// last wrote is in its memory until it is written (`crate::barriers`
+    /// gives a texture zeros where the title reads it unwritten).
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
     }
 
     /// The state it rests in, if it is a texture of the layer's own
@@ -2028,6 +2040,31 @@ impl HostTexture {
     pub(crate) fn shape(&self) -> [u32; 3] {
         self.shape
     }
+}
+
+/// The flattened subresource indices named by barrier range `sub` for a
+/// texture of `shape` (`[mips, slices, planes]`).
+pub(crate) fn subresources_named(sub: [u32; 6], shape: [u32; 3]) -> Vec<u32> {
+    let [mips, slices, planes] = shape;
+    let total = mips.saturating_mul(slices).saturating_mul(planes);
+    if sub[1] == 0 {
+        if sub[0] == u32::MAX {
+            return (0..total).collect();
+        }
+        return if sub[0] < total { vec![sub[0]] } else { Vec::new() };
+    }
+    let mut out = Vec::new();
+    for plane in sub[4]..(sub[4].saturating_add(sub[5])).min(planes) {
+        for slice in sub[2]..(sub[2].saturating_add(sub[3])).min(slices) {
+            for mip in sub[0]..(sub[0].saturating_add(sub[1])).min(mips) {
+                out.push(mip + slice * mips + plane * mips * slices);
+            }
+        }
+    }
+    out
+}
+
+impl HostTexture {
 
     /// The formats outside its family it was made castable to
     /// ([`HostTexture::casts`]).

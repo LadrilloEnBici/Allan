@@ -375,7 +375,86 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, SOURCE)
+    if parts() == SPLIT {
+        return make_from(device, SOURCE);
+    }
+    let source = SOURCE.replace(SPLIT_LINE, &format!("static const uint SPLIT = {};", parts()));
+    debug_assert_ne!(source, SOURCE);
+    make_from(device, &source)
+}
+
+/// The source's line that sets its parts, [`SPLIT`] of them.
+const SPLIT_LINE: &str = "static const uint SPLIT = 2;";
+
+/// Whether dynamic indirect dispatch parts are enabled (`LARP_INDIRECT_PARTS`,
+/// on by default; `0`/`off` forces 2 parts). Ported from Clancy `fdd6c9d` / `a0f12ef`.
+fn indirect_parts_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_INDIRECT_PARTS")
+            .ok()
+            .is_none_or(|v| {
+                let v = v.trim();
+                v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+            })
+    })
+}
+
+static OUTPUT_SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// Records the title's output resolution for dynamic indirect dispatch part sizing.
+pub fn set_output_size(size: (u32, u32)) {
+    let _ = OUTPUT_SIZE.set(size);
+}
+
+/// The parts [`bound_split`] makes of a dispatch now: with `LARP_INDIRECT_PARTS` as many as
+/// the title's output size needs ([`parts_for`]), else [`SPLIT`]. Fixed for the run (the clamp
+/// is compiled with it). Each part is an execution of its own, even an empty one: 8 at a 2560x1440
+/// output cost 3 ms at the 99th percentile frame against 2.
+pub(crate) fn parts() -> u32 {
+    if !indirect_parts_on() {
+        return SPLIT;
+    }
+    static PARTS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PARTS.get_or_init(|| {
+        let output = OUTPUT_SIZE.get().copied();
+        let parts = parts_for(output);
+        tracing::info!(
+            parts,
+            ?output,
+            "indirect dispatches in parts: as many as the output size needs (LARP_INDIRECT_PARTS)"
+        );
+        parts
+    })
+}
+
+/// The parts the title's final gather of indirect light needs over an output of `size`: it asks
+/// 8 groups for each 16x16 tile, [`PART`] groups a part; at least [`SPLIT`], at most
+/// [`PARTS_MOST`], and that where the size is not known.
+fn parts_for(size: Option<(u32, u32)>) -> u32 {
+    let Some((width, height)) = size else {
+        return PARTS_MOST;
+    };
+    let groups = 8 * u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
+    u32::try_from(groups.div_ceil(u64::from(PART))).map_or(PARTS_MOST, |n| n.clamp(SPLIT, PARTS_MOST))
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_follow_the_output_size() {
+        assert!(SOURCE.contains(SPLIT_LINE), "the parts line LARP_INDIRECT_PARTS replaces");
+        assert_eq!(parts_for(Some((1920, 1080))), 2);
+        assert_eq!(parts_for(Some((2560, 1080))), 2);
+        assert_eq!(parts_for(Some((2560, 1440))), 2);
+        assert_eq!(parts_for(Some((3440, 1440))), 3);
+        assert_eq!(parts_for(Some((3840, 2160))), 4);
+        assert_eq!(parts_for(Some((5120, 2880))), 8);
+        assert_eq!(parts_for(Some((7680, 4320))), 8);
+        assert_eq!(parts_for(None), 8);
+    }
 }
 
 /// The clamp compiled from `source`.
@@ -473,6 +552,9 @@ fn validate_layout(
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
 pub(crate) const SPLIT: u32 = 2;
+/// The maximum parts with `LARP_INDIRECT_PARTS` ([`parts`]): 524,280 groups, a
+/// final gather up to 5120x2880; under the clamp's 2^20 groups.
+pub(crate) const PARTS_MOST: u32 = 8;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -491,7 +573,7 @@ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Optio
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
-    let bytes = u64::from(SPLIT) * PART_BYTES;
+    let bytes = u64::from(parts()) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
 }

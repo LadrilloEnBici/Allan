@@ -388,6 +388,70 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     )
 }
 
+/// Optional adaptive even frame pacing (`LARP_EVEN_PACE=1`; off by default so
+/// it does not interfere with XeSS/DLSS frame generation). Adapted from AURA `69daa8b`.
+const PACE_FRAMES: usize = 32;
+const PACE_MOST: Duration = Duration::from_micros(66_667);
+
+struct EvenPace {
+    last: Option<Instant>,
+    lengths: [u32; PACE_FRAMES],
+    n: usize,
+    at: usize,
+}
+
+static EVEN_PACE: Mutex<EvenPace> =
+    Mutex::new(EvenPace { last: None, lengths: [0; PACE_FRAMES], n: 0, at: 0 });
+
+fn even_pace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_EVEN_PACE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// The steady length of `lengths` (microseconds): its 45th percentile, a little under the
+/// median, so the rate stays near what the card makes while short frames are evened.
+fn steady_length(lengths: &[u32]) -> u32 {
+    let mut sorted = lengths.to_vec();
+    sorted.sort_unstable();
+    sorted[(sorted.len() * 45 / 100).min(sorted.len() - 1)]
+}
+
+fn even_hold(interval: Duration) -> Duration {
+    if !even_pace_on() {
+        return Duration::ZERO;
+    }
+    let pace = EVEN_PACE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(last) = pace.last else { return Duration::ZERO };
+    if pace.n < PACE_FRAMES / 2 {
+        return Duration::ZERO;
+    }
+    let steady = Duration::from_micros(u64::from(steady_length(&pace.lengths[..pace.n])));
+    let target = steady.clamp(interval, PACE_MOST.max(interval));
+    target.saturating_sub(last.elapsed())
+}
+
+fn frame_began() {
+    if !even_pace_on() {
+        return;
+    }
+    let now = Instant::now();
+    let mut pace = EVEN_PACE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(last) = pace.last {
+        let us = now.duration_since(last).as_micros().min(u128::from(u32::MAX)) as u32;
+        if us < 1_000_000 {
+            let at = pace.at;
+            pace.lengths[at] = us;
+            pace.at = (at + 1) % PACE_FRAMES;
+            pace.n = (pace.n + 1).min(PACE_FRAMES);
+        }
+    }
+    pace.last = Some(now);
+}
+
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
 /// the title passes. Ticks are absolute (start plus whole intervals), so
@@ -433,6 +497,9 @@ pub(crate) extern "system" fn wait(
             wait = paced;
         }
     }
+    if origin && limit >= clock_interval() {
+        wait = wait.max(even_hold(clock_interval()));
+    }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     let hr = if wait > limit {
         sleep_then_spin(limit);
@@ -456,6 +523,9 @@ pub(crate) extern "system" fn wait(
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
+        if hr == S_OK {
+            frame_began();
+        }
         // Tokens count frames (consecutive), not ticks.
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
         // The title's frame as it begins one: the origin event's new token.

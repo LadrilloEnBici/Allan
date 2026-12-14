@@ -4630,6 +4630,23 @@ pub(crate) fn zeros() -> Option<u64> {
         .map(|z| z.1)
 }
 
+/// The bytes of [`copy_zeros`] (Clancy `524e4fe`).
+pub(crate) const COPY_ZEROS_BYTES: u64 = 4 << 20;
+
+/// A buffer of [`COPY_ZEROS_BYTES`] zeros that pooled textures are given zeros
+/// from by copies (`crate::barriers`), a band of rows at a time; `None` if it
+/// could not be made.
+pub(crate) fn copy_zeros() -> Option<&'static ID3D12Resource> {
+    static ZEROS: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
+    ZEROS
+        .get_or_init(|| {
+            let (buffer, _) = host()?.shared_buffer(crate::hostmem::Pool::Copies, COPY_ZEROS_BYTES)?;
+            crate::host::name(&buffer, || "zeros copied into pooled textures".into());
+            Some(buffer)
+        })
+        .as_ref()
+}
+
 /// Diagnostics: asks in the first 64 KiB outside any buffer, by where in
 /// our code they were made (`std::panic::Location` of the caller of
 /// `find`; s1's backtraces had no symbols): the first of each
