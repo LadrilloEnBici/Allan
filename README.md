@@ -1,98 +1,72 @@
 # Allan
 
-**Allan** is an independent Windows x64 compatibility layer (`allan.exe`) and Tauri v2 launcher (`Allan Launcher`) for running Xbox Series titles natively via Direct3D 12 — built on the [**VODKA** (`skuza-oss/vodka` v0.5.0)](https://github.com/skuza-oss/vodka) and **`larp`** ([larpcity/larp](https://github.com/larpcity/larp)) foundation, and engineered specifically for **8 GB VRAM survival**, **lower shader register (VGPR) pressure**, **ultrawide DLSS/XeSS scaling**, and a **clean high-contrast launcher UX**.
+**Allan** is an independent Windows x64 compatibility layer (`allan.exe`) and Material Design 3 Tauri v2 launcher (`Allan Launcher`) for running Xbox Series titles natively via Direct3D 12 — built on the [**VODKA**](https://github.com/skuza-oss/vodka) and [**`larp`**](https://github.com/larpcity/larp) foundation, and engineered with exclusive low-level GPU, shader-compiler, VRAM, and UI innovations tailored for **8 GB & non-ReBAR GPUs**, **high-efficiency DXIL execution**, and a **clean modern desktop & in-game experience**.
 
-**[Latest Release (`allan_win64.zip`)](https://github.com/LadrilloEnBici/Allan/releases/latest)** · **[Changelog](CHANGELOG.md)** · **[Issues & Feedback](https://github.com/LadrilloEnBici/Allan/issues)**
+**[Latest Release (`allan_win64.zip`)](https://github.com/LadrilloEnBici/Allan/releases/latest)** · **[Changelog](CHANGELOG.md)** · **[Technical Notes](MANU.md)** · **[Issues & Feedback](https://github.com/LadrilloEnBici/Allan/issues)**
 
 > **Legal & Hygiene Notice:** This repository and its releases contain **no original game files, game code, game assets, saves, caches, or proprietary SDK binaries** (NVIDIA DLSS/Streamline, AMD FSR, Intel XeSS, MFG-Unlocker). Supply your own copy of the Xbox Series title and install external runtimes on demand (SHA-256 verified) under their respective license terms. Allan is independent of the game's developer and publisher.
 
 ---
 
-## Highlights & Features
+## Allan Exclusive Features
 
-### Performance, CPU Scheduling & Shader Compiler
-- **City CPU Overhaul (Upstream `v0.5.0` Waves 1–8 & Phases 1–4):** Multi-threaded deferred command lists, batch-stealing & priority-promoted `thin::submitted`, lock-free `HostHeap::make_from` / `resource::hosted` / `DONE_WAITERS`, `WaitOnAddress` fence waits, zero-copy standing descriptor tables, `byte_views` SRV cache (~2,500 SRVs/frame), `HostList` MRU/dirty-mask tracking, minimal-span `SetRoot32BitConstants`, sharded barrier-aware heap-feed coalescing, O(1) wave-batched `mips_send`, 128-byte unrolled AVX2 `safecopy`, 6-core scheduler pack (title thread priority cap on ≤12T CPUs, ToolHelp32 D3D background compiler throttling, 4-class DirectStorage priority), and `NtQuery` overlay telemetry.
-- **Lower Shader VGPR / Register Pressure (`larp-shader`):**
-  - **Pure Code Sinking (`sink_pure_to_use`):** Sinks pure single-lane ALU/address ops down the dominator tree to the lowest common dominator of their uses — strictly loop-safe and register-pressure-guarded (keeps `Op::Extract` next to wide 4-VGPR loads and never forces 2+ dead operands live-out).
-  - **Register-Aware Loop Hoisting (`hoist_loop_invariant`):** Stops hoisting zero-cost / hardware-folded ops (`Bitcast`, `Extract`, immediate-constant integer offsets/masks/shifts) out of loops unless they feed a non-trivial hoisted op.
-  - Combined with upstream `fold_simple_diamonds`, 4-lane descriptor loads, CFG simplification (`#3758`), RTX 50 white cutscenes fix (`narrow_raw_loads` PR `#142`), and comment-insensitive shader cache hashing.
-- **Faster Shader & PSO Compilation:** Uses `logical_cores - 1` startup compile workers (dynamically throttled on low Windows commit headroom via `#129`, override via `LARP_PIPELINE_WORKERS`), plus per-driver Windows PSO cache folders (`blobs-win-<vendor>-<device>-<umd>`).
-- **World & Performance Live Sliders:** Adjust **Draw Distance**, **Crowd Density**, and **Traffic Density** live under **Settings → Graphics** to reduce city CPU load without restarting.
-- **Bandaid CPU (S) Profile:** Optional Series S profile with SMT primary-core CPU-set placement, topology-sized worker counts, no dynamic wake-boost preemption, used-only pipeline warm-up & preload, 256 MB arena retention, and 80 ms audio lead.
+### Low-Level GPU & Memory Architecture
+- **Virtual-ReBAR GDDR6 Shadow Engine (`vbar.rs`):** Brings Resizeable-BAR-class GDDR6 bandwidth to non-ReBAR GPUs (such as RTX 20 and GTX 16 cards) via two mechanisms:
+  - Dual-backed `UPLOAD` + `DEFAULT` GDDR6 list scratch chunks (capped via `LARP_VBAR_SCRATCH_MB`) enabling GPU-side `fill_late` directly from VRAM instead of stalling over PCIe.
+  - Lock-free 4 KiB dirty-page GDDR6 shadow buffers for `t253`, `t254`, `t255`, and `LIVE_SLAB` so hot descriptor and indirection reads stay in local VRAM.
+- **Zero-Indirection Descriptor Tables (Inline 2-Bit `shift` Tagging in `t252`):** Packs raw-view byte-alignment shifts (`0 / 4 / 8 / 12`) directly into unused bits `29..=30` of `SLOT_TABLES` (`t252`). Table-only translated shaders eliminate per-buffer `rawBufferLoad(t253)` indirections and shrink their root signatures, while automatically preserving `t253` compatibility for external `shader-replace` `.dxil` packs.
+- **Turing / Ampere / Ada Uniform Datapath Unlock:** Promotes `t253`, `t254`, and `t255` root SRVs to `D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE` when backed by Virtual-ReBAR, allowing NVIDIA's hardware uniform datapath (`ULDG` / `UR0..UR63`) to hoist scalar metadata out of VGPRs.
+- **Asynchronous World BLAS Compaction:** Compacts static rehydrated world BLASes asynchronously in `SLABS` (`PREFER_FAST_TRACE` + `ALLOW_COMPACTION` + `FORCE_OPAQUE`), trimming RT VRAM usage and improving BVH traversal throughput without blocking the render thread.
+- **TLAS Rear-Cone & Distance Culling:** Filters small off-camera props behind the view cone and distant geometry beyond configurable RT radius limits (`rt_max_dist`) before TLAS submission.
 
-### Multi-Engine Upscaling & Frame Generation
-- **Native Intel XeSS 3.0.2 (SR & FG 2×–4×):** Full native XeSS Super Resolution and XeSS Frame Generation (works on NVIDIA GPUs as well as Intel/AMD) with 1-click SHA-256 verified **Install XeSS** in Play, Settings, and Runtimes.
-- **NVIDIA DLSS Super Resolution & Streamline Frame Generation (2×–4×):** 4-buffer Streamline swap chain (`LARP_SL_BUFFERS=4`), proxied direct queue + DXGI factory, `VALID_UNTIL_PRESENT` tagging, validated camera/projection constants, Alt-Tab / map auto re-arm, **NVIDIA Reflex**, and built-in [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) for RTX 20/30/40 GPUs.
-- **AMD FSR (SR & FG)** + optional experimental bridges (**Apex ANR FG Beta**, **DLSS INT8**) neatly tucked into a collapsible card with automatic anti-conflict guards.
-- **Upscaler Modes:** `Native / DLAA` (Series X), `Ultra Quality`, `Quality`, `Balanced`, `Performance`, `Ultra Performance`, plus configurable **DLSS Render Preset** (default `K`) and **RCAS / CAS** sharpening.
+### DXIL Shader Compiler (`larp-shader`)
+- **Native SM 6.2 `half` (`f16`) DXIL Pipeline:** Emits native 16-bit IEEE half-precision instructions (`HFMA2` double-rate throughput on Turing/Ampere/Ada/RDNA) alongside branchless, unpoisoned `RayQuery` `fast-math` lowering.
+- **Generalized Wave64 → Wave32 `Alike` & Automatic Barrier Fusion:** Automatically proves single-wave uniformity (`group <= 64`, `LARP_WAVE32_ALIKE`) with VOP2 FP16/dot in-place accumulator safety, and fuses adjacent `v_readlane_b32` cross-lane reads into batched LDS transfers (`LARP_WAVE32_BATCH_READS`, bounded by a 1 KiB LDS cap) to cut shader barriers.
+- **VGPR / Register Pressure Reduction:**
+  - **Pure Code Sinking (`sink_pure_to_use`):** Sinks pure single-lane ALU/address computations down the dominator tree to the lowest common dominator of their uses with strict loop and register-pressure guards.
+  - **Register-Aware Loop Hoisting (`hoist_loop_invariant`):** Avoids hoisting zero-cost / hardware-folded ops (`Bitcast`, `Extract`, immediate offsets/masks/shifts) out of loops unless they feed a non-trivial hoisted expression.
 
-### 8 GB VRAM & System RAM Stability
-- **VRAM Guard (`Off` / `8 GB Balanced` / `8 GB Aggressive`):** Caps `--card-budget` (6,700 / 6,400 MB), tunes kept mips & texture blocks, adds hysteresis-guarded **Dynamic Auto-Mip Clamping**, emergency kept-mip purge, and fence-safe **Async D3D12MA Defragmentation**.
-- **Cold L0 Buffer Offload (`LARP_OFFLOAD_COLD_L0=1`):** Demotes cold read-only static buffers from VRAM back to system RAM (`L0`) at ≥85% VRAM while respecting D3D12 placed-resource rules (no illegal `SetResidencyPriority` on placed mip/streamed textures, eliminating `0x887A0001` crashes on Alt-Tab / 85% VRAM).
-- **Prioritize RAM Over Page File (`LARP_RAM_PRIORITY=1`, default On):** Sets explicit `ProcessMemoryPriority = MEMORY_PRIORITY_NORMAL (5)` and raises a safe, non-hard-locked **soft** working-set floor via `SetProcessWorkingSetSizeEx(..., flags = 0)` scaled to free physical RAM (always leaves ≥4 GiB free for Windows/DWM/drivers; no admin rights required, no OOM risk), and keeps system-RAM shadow caches warm for 30 s when ≥8 GiB RAM is free.
-- **Safe 8 GB Default Profile:** Fresh installs seed a tested, flicker/flare-free Series S 8 GB baseline (`upscaler = dlss`, `upscaler_mode = quality`, `dlss_preset = K`, `ray_reconstruction = off`, `frame_generation = 3x`, `reflex = on`, `texture_detail = 2 levels down`, `vram_guard = balanced`, `offload_cold_l0 = on`, `prioritize_ram = on`, all experimental GPU overrides off) without overwriting existing user configs.
-
-### Ultrawide, Custom Loading Screens & Launcher UX
-- **DLSS-Scaled 21:9 & 32:9 Ultrawide Resolutions:** Built-in [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) with native `21:9` (`3440×1440`, `2560×1080`, `2224×936`, `1920×816`, `1712×720`) and `32:9` (`5120×1440`, `3840×1080`, `2560×720`) presets, DPI-aware `auto_res`, automatic `LARP_ULTRAWIDE=1`, and live internal DLSS/FSR/XeSS render resolution readouts.
-- **Custom Loading Screens Slideshow (`loading/`):** Drop `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, or `.tif` images into a `loading/` folder beside `allan.exe` (or pick any folder in **Settings → Game & Paths → Custom Loading Screens Folder**) to loop cover-fitted artwork during startup across 16:9 / 21:9 / 32:9 SDR & HDR screens — instantly freed with zero overhead the moment the 3D world renders.
-- **Elevated Vice City + Allan Launcher UI (`Allan Launcher v14.exe`):**
-  - High-contrast Vice City + Allan palette synced live to the in-game `F9`/`F10` overlays, **Press Start 2P** 8-bit section headers, and **Barlow** body typography.
-  - **Play Active Profile Summary Strip** (clickable Profile, Output → Render scaling, Upscaling & FG, VRAM Guard chips), **Global Settings Search (`Ctrl+K`)**, tab modified counters, semantic badges (`EXPERIMENTAL` / `LOCKED` / `N MODIFIED`), collapsible Experimental cards, **Allow Tearing** toggle, **20 FPS Cap**, **Smart Shader Cache Folder** auto-discovery, **PC Setup** diagnostics, **DualSense** adaptive triggers/haptics/lightbar, native **1:1 PC M&K** controls, and **GitHub Releases auto-updater** (`LadrilloEnBici/Allan`).
-- **Experimental GPU Lab (Off by Default):** Optional **RT Bypass** (`Hemispheric` / native 4-level D3D12 **Radiance Cascades 2.5D**), **Hardware VRS** (`1×2` / `2×2`), **Step Frame Pacing**, **Temporal RT Trace Rate**, and **SM 6.10 `dx::linalg` INT8 Neural Denoiser** (`Agility SDK 1.621.0`).
+### Material Design 3 Desktop Launcher & TrueType SDF In-Game Overlay
+- **Material Design 3 Dark Tonal Launcher (`Allan Launcher v43.exe`):** Single-layer M3 Dark Tonal architecture with crisp typography using offline-bundled SIL OFL **Plus Jakarta Sans** and **JetBrains Mono**, preserving Allan's signature coral, sky-blue, Vice-magenta, and plum-violet visual identity.
+- **Embedded TrueType + SDF In-Game Overlay (`F9` / `F10`):** Renders crisp 65-level anti-aliased TrueType glyphs via Windows GDI (`GetGlyphOutlineW(GGO_GRAY8_BITMAP)`) with zero per-frame GPU atlas cost, SDF anti-aliased rounded active row pills, rounded tonal `F10` tab pills, `LIVE` / `RESTART` status chips, pill choice editors, M3 progress meters, and rounded-top `F9` frametime graphs.
+- **Real-Time GPU Gamma & Shadow Lift (with FG Parity):** Adjust dark shadow visibility and gamma live on the 3D scene plane — mirrored identically onto Streamline Frame Generation hudless planes without washing out menus or HUD elements.
+- **Hardware Auto-Config & Tailored Series S Profiles:** One-click **`Balanced`** and **`High FPS`** auto-configuration tuned to your detected GPU, VRAM, and CPU cores, alongside dedicated **`1660 RT On (S)`** (default baseline) and **`1660 No-RT (S)`** presets.
+- **Console Mode, Savegame Profiles & Custom Loading Screens:**
+  - **Launcher Console Mode** releases WebView2 VRAM/RAM while the game is running.
+  - **Savegame Profiles (`default`, `profile-2`, `profile-3`)** with automatic save backups.
+  - **Immediate Dismissible Loading Screens (`loading/`):** Cover-fitted `.png`/`.jpg`/`.bmp`/`.gif`/`.tif` slideshow across 16:9, 21:9, and 32:9 SDR/HDR displays (dismissible with `Esc` / `F8`) and instantly freed when the 3D world renders.
 
 ---
 
-## Performance & Benchmarks
+## Core Engine, Upscaling & Stability Features
 
-### Real-World Gameplay (`v0.5.0-allan.14`)
+### 8 GB VRAM & System RAM Engineering
+- **VRAM Guard (`Off` / `8 GB Balanced` / `8 GB Aggressive`):** Caps `--card-budget`, tunes retained mips and texture blocks, applies hysteresis-guarded Dynamic Auto-Mip Clamping, and runs emergency kept-mip purges.
+- **Anti-Thrash D3D12MA Defragmentation:** Cooldown and 1 MiB minimum-move threshold eliminate gratuitous GPU queue syncs during normal play, paired with O(1) full-heap rejection and immediate staged-view release.
+- **Lazy 256 MiB RT `positions` Pool (`LARP_RT_POSITIONS=auto`):** Keeps RT scratch footprint lean on `<9 GiB` GPUs and avoids allocating RT pools when RT is disabled.
+- **Cold L0 Buffer Offload (`LARP_OFFLOAD_COLD_L0=1`):** Demotes cold read-only static buffers to system RAM (`L0`) at ≥85% VRAM while respecting D3D12 placed-resource rules (preventing `0x887A0001` crashes on Alt-Tab).
+- **Soft RAM Priority (`LARP_RAM_PRIORITY=1`):** Sets `MEMORY_PRIORITY_NORMAL` and raises a safe non-hard-locked soft working-set floor (always keeping ≥4 GiB free for Windows/drivers; no admin rights required).
+- **RT-ON Sparse Buffer Stability & Off-Thread COM Reaper:** Disables deferred sparse unmap hazards under RT (`LARP_RT_DEFER_UNMAP=never`) and retires D3D12 COM objects off the render critical path.
 
-Measured on an **8 GB mid-range RTX 20-series ultrawide setup**:
+### Multi-Engine Upscaling, Frame Generation & Visual Fidelity
+- **NVIDIA DLSS SR / RR & 4-Buffer Streamline FG (2×–4×):** Proxied direct queue + DXGI factory (`LARP_SL_BUFFERS=4`), `VALID_UNTIL_PRESENT` tagging, validated camera/projection constants, Alt-Tab auto re-arm, **NVIDIA Reflex**, configurable **DLSS Preset** (default `K`), and optional [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker) for RTX 20/30/40 GPUs.
+- **Native Intel XeSS 3.0.2 (SR & FG 2×–4×):** Works on NVIDIA, Intel, and AMD GPUs with 1-click SHA-256 verified installation and an optional 30 FPS console-cap bridge toggle.
+- **AMD FSR (SR & FG)** + collapsible experimental bridges (**Apex ANR FG Beta**, **DLSS INT8**) with automatic anti-conflict guards, plus **RCAS / CAS** sharpening.
+- **Sharp Textures & Clean Rendering:** Restored signed 1.4 secondary `MipLODBias` & sampler sanitization for crisp roads/signs under DLSS/FSR/XeSS, NVIDIA pink/purple & GI indirect shadow flicker fixes, shoreline/water halo/mirror-makeup/red-smoke/RR-moire fixes, scoped card copy & narrowed depth-twin barriers, plus optional **Half-Rate 3D Volumetrics** and **Half-Res UI** opt-in.
 
-| Parameter | Configuration / Result |
-| --- | --- |
-| **Hardware** | AMD Ryzen 5 5600XT (6C/12T) · NVIDIA GeForce RTX 2060 SUPER **8 GB** · 32 GB RAM · 2560×1080 @ 75 Hz FreeSync |
-| **Preset** | Xbox Series S · **2560×1080 (21:9 Ultrawide)** · **DLSS Quality** (Preset K, `1712×720` internal) · Hardware RT **On** · Native (FG Off) |
-| **Free Roam** | **`24 FPS` average** (`14 FPS` dips in heavy city streaming spots) |
-
-> With Frame Generation enabled (2×–3× DLSS FG or native Intel XeSS 3.0.2 FG) and **World & Performance** sliders tuned for 6-core CPUs, frame delivery scales smoothly toward 60–75 Hz FreeSync displays.
-
-### Synthetic Engine & Shader Microbenchmarks (`v0.5.0-allan.14`, `--release`)
-
-Reproducible release microbenchmarks measured on **AMD Ryzen 5 5600XT (6C/12T), Windows 11 x64**:
-
-#### DXIL Shader Translator (`larp-shader`)
-```powershell
-cargo test --release -p larp-shader --lib benchmark_ -- --ignored --nocapture
-```
-
-| Benchmark | Workload | Result | Notes |
-| --- | --- | ---: | --- |
-| **`gfx10::decode + ir::build`** | 200 × 2,000-inst console shaders | **`481.82 ms`** | `2.41 ms / shader` |
-| **`bitcode opt + usage + DXIL write`** | 2,000 complex modules (`2.93 MB` DXIL) | **`1,074.20 ms`** | `0.54 ms / module` (includes VGPR Sinking + Register-Aware LICM) |
-| **`Large shader full pipeline`** | 200 large shaders (`op + opt + write + MD5`, `1.08 MB`) | **`857.92 ms`** | `4.29 ms / shader` |
-| **`DXIL container MD5 hash`** | 100 × 512 KiB containers | **`127.49 ms`** | **`8.90×`** faster than baseline (`1,134.78 ms`) |
-| **`halves` register analysis** | `read_only_as_halves` / `computed_with` (`2,040 × 256`) | **`0.13 ms` / `0.03 ms`** | **`11.1×`** / **`30.6×`** faster than baseline |
-
-#### GPU Compatibility Layer CPU Hot Paths (`larp-gpu`)
-```powershell
-cargo test --release -p larp-gpu --lib benchmark_ -- --ignored --nocapture
-```
-
-| Benchmark | Workload | Baseline | **Allan `v0.5.0-allan.14`** | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| **`rt::indexed_table`** (sorted cursor) | 4,096 jobs / 2,048 tables | `14.21 ms` | **`0.02 ms`** | **`700.2×`** |
-| **`slotfree`** deferred descriptor release | 2,800 defers + 8,400 queued / frame | `6.921 ms` | **`0.049 ms`** | **`139.8×`** |
-| **`regions::owned`** early-out seqlock | 8 threads × 1,000,000 probes | `385.38 ms` | **`8.23 ms`** | **`46.8×`** |
-| **`finals`** per-class seqlock probe | 8 threads × 1,000,000 probes | `313.40 ms` | **`17.98 ms`** | **`17.4×`** |
-| **`heapfeed::outside`** range filter | 2,000,000 upload announcements | `196.44 ms` | **`81.60 ms`** | **`2.41×`** |
+### CPU Scheduling, Ultrawide, Controls & GPU Lab
+- **High-Throughput CPU Pipeline:** Multi-threaded deferred command lists, sharded `WaitOnAddress` waits, upload drain cursor, bitmask vertex buffers, 64 KiB upload pools, AVX2 `MOVNTDQA` streaming mip reads, 3-part `sendprep` early GPU dispatch on 12-thread CPUs, EcoQoS/1 ms timer precision, `async_compute`, optional **AURA Even Frame Pacing**, and **Bandaid CPU (S)** SMT primary-core scheduling.
+- **Built-in Ultrawide (`21:9` & `32:9`):** Powered by [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) with native `21:9` (`3440×1440`, `2560×1080`, `2224×936`, `1920×816`, `1712×720`) and `32:9` (`5120×1440`, `3840×1080`, `2560×720`) presets, DPI-aware `auto_res`, and live internal upscaler resolution readouts.
+- **Controls & Live Tuning:** Native **1:1 PC Mouse & Keyboard**, **DualSense** haptics/adaptive triggers/lightbar, live **FOV**, **Draw Distance**, **Crowd Density**, **Traffic Density**, **Global Settings Search (`Ctrl+K`)**, **PC Setup** diagnostics, and **GitHub Releases auto-updater**.
+- **Experimental GPU Lab (Off by Default):** Optional **RT Bypass** (`Hemispheric` / native 4-level D3D12 **Radiance Cascades 2.5D**), **Hardware VRS** (`1×2` / `2×2`), **Temporal RT Trace Rate**, and **SM 6.10 `dx::linalg` INT8 Neural Denoiser** (`Agility SDK 1.621.0`).
 
 ---
 
 ## Requirements
 
-- **GPU:** NVIDIA GeForce RTX (DX12 Shader Model 6.6, Resource Binding Tier 3, Wave32, DXR for hardware ray tracing; 8 GB+ VRAM recommended with Series S + VRAM Guard).
+- **GPU:** Direct3D 12 GPU with Shader Model 6.6+, Resource Binding Tier 3, Wave32, and DXR for hardware ray tracing (NVIDIA GeForce RTX / GTX 16 with `1660 No-RT` profile; 8 GB+ VRAM recommended with Series S + VRAM Guard).
 - **OS & CPU:** Windows 10 or 11 x64, x86-64-v3 CPU (AVX2), 16 GB+ RAM (32 GB recommended; ensure RAM + pagefile ≥ 40 GB total).
-- **Runtimes:** Microsoft Direct3D 12 Agility SDK 1.621.0 + optional DLSS, Streamline, MFG-Unlocker, Intel XeSS 3.0.2, AMD FSR, and SDL3 (all 1-click downloadable with pinned SHA-256 verification inside the launcher or `scripts\get-runtimes.ps1`).
+- **Runtimes:** Microsoft Direct3D 12 Agility SDK 1.621.0 + optional DLSS, Streamline, MFG-Unlocker, Intel XeSS 3.0.2, AMD FSR, and SDL3 — all 1-click downloadable with pinned SHA-256 verification inside the launcher or `scripts\get-runtimes.ps1`.
 - **Launcher:** Microsoft Edge WebView2 (pre-installed on Windows 11).
 
 ---
@@ -101,10 +75,10 @@ cargo test --release -p larp-gpu --lib benchmark_ -- --ignored --nocapture
 
 1. Download `allan_win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases/latest) and verify the hash (`Get-FileHash -Algorithm SHA256 .\allan_win64.zip`).
 2. Extract to a writable folder outside your game directory.
-3. Open **`Allan Launcher v14.exe`** beside **`allan.exe`**:
-   - Point **Game Folder** to your title directory (and optionally point **Shader Cache Folder** to an existing cache or **Custom Loading Screens Folder** to your `loading/` images).
+3. Open **`Allan Launcher v43.exe`** beside **`allan.exe`**:
+   - Point **Game Folder** to your title directory (and optionally select a shared **Shader Cache Folder** or **Custom Loading Screens Folder**).
    - Install verified runtimes in **Runtimes** (D3D12 Agility SDK, DLSS, Streamline, MFG-Unlocker, Intel XeSS 3.0.2, SDL3).
-   - Run **PC Setup** once for recommended Windows/NVIDIA checks.
+   - Run **PC Setup** once for recommended Windows/NVIDIA checks, or click **Auto-Config** (`Balanced` / `High FPS`) to tune settings for your hardware.
    - Click **Prepare Shaders** to pre-warm the shader cache, then click **Play**.
 
 ### Command Line Example
@@ -127,7 +101,7 @@ Offline shader pre-warming:
 
 ### In-Game Hotkeys & Controls
 - Set the in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** so PC key-cap prompts and bindings match out of the box.
-- **Hotkeys:** `F5` Force On-Foot · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center · `[` / `]` live Aim Sensitivity · `F9` performance overlay (`Off → Simple → Full`) · `F10` Allan live settings & Controls · `F11` MFG-Unlocker menu · `Alt+Enter` borderless fullscreen toggle.
+- **Hotkeys:** `F5` Force On-Foot · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center / dismiss loading screen · `[` / `]` live Aim Sensitivity · `F9` performance overlay (`Off → Simple → Full`) · `F10` Allan live settings & Controls · `F11` MFG-Unlocker menu · `Alt+Enter` borderless fullscreen toggle.
 - **Mods:** Drop `.dll` / `.asi` mods in a `mods\` folder beside `allan.exe` (`LARP_NO_MODS=1` disables).
 
 ---
@@ -140,17 +114,21 @@ Requires Rust (`rust-toolchain.toml`), Visual Studio Build Tools (C++ x64 worklo
 .\scripts\build-release.ps1
 ```
 
-This compiles `allan.exe` with **Fat LTO** (`codegen-units = 1`, `-C target-cpu=x86-64-v3`), compiles replacement shaders, builds `Allan Launcher v14.exe`, verifies embedded build IDs, and outputs `dist\allan_win64.zip` + `dist\SHA256SUMS.txt`. See [MANU.md](MANU.md) for additional technical notes.
+This compiles `allan.exe` with **Fat LTO** (`codegen-units = 1`, `-C target-cpu=x86-64-v3`), compiles replacement shaders, builds `Allan Launcher v43.exe`, verifies embedded build IDs, and outputs `dist\allan_win64.zip` + `dist\SHA256SUMS.txt`. See [MANU.md](MANU.md) for additional technical notes.
 
 ---
 
 ## License & Credits
 
-**Allan** is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). All upstream notices and attributions are preserved:
+**Allan** is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). All upstream notices, forks, and open-source attributions are preserved with gratitude:
 
-- **[VODKA](https://github.com/skuza-oss/vodka)** (`skuza-oss/vodka` `v0.5.0`, GPL-3.0-or-later) — direct upstream base including the Waves 1–8 / Phases 1–4 CPU performance pack, native Intel XeSS 3.0.2 integration, Streamline 4-buffer overhaul, World & Performance sliders, DualSense support, Tauri v2 launcher architecture, and visual/stability fixes.
-- **[larpcity/larp](https://github.com/larpcity/larp)**, **[CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)**, **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)**, and **[ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp)** (GPL-3.0-or-later) — core Xbox Series translation layer and dozens of ported CPU/GPU/shader/correctness fixes.
-- **[dasidk/bandaid](https://github.com/dasidk/bandaid)** (GPL-3.0-or-later) — opt-in CPU topology sizing, SMT primary-core placement, no-boost, and used-only pipeline warm-up ported into Allan's `Bandaid CPU (S)` profile.
-- **[VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)** by outcome — built-in ultrawide / custom resolution & HUD scaling (`crates/larp-ultrawide`).
-- **[Universal MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)** & **[Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2)** — optional external runtimes downloaded on demand with pinned SHA-256 verification (never bundled).
-- **[VIctory](https://github.com/Marvisak/VIctory)**, **[XCL](https://github.com/ivall/xcl)**, **Darner**, **OceanDrive**, **GIMZZY**, **DropItLikeItsHot**, **MiniXS**, and **Boxon** — foundational Xbox Series HLE/D3D12/audio/M&K/post-FX work upstreamed across the ecosystem.
+- **[VODKA](https://github.com/skuza-oss/vodka)** (`skuza-oss/vodka` `v0.5.0`–`v0.6.3`, GPL-3.0-or-later) — direct upstream base including the City CPU performance overhaul, native Intel XeSS 3.0.2 integration, Streamline 4-buffer FG overhaul, NVIDIA pink/purple & GI shadow flicker fixes (`#729` / `#1123`), shoreline/residency/streaming fixes, DualSense support, warm pipeline manifest, and Tauri v2 launcher architecture.
+- **[larpcity/larp](https://github.com/larpcity/larp)**, **[CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)**, and **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** (GPL-3.0-or-later) — core Xbox Series translation layer, AVX2 `MOVNTDQA` mip reads (`#6555`), sampler sanitization (`#6531`), mirror makeup fix (`#3260` / `#3261`), live FOV controls, and foundational shader/runtime work.
+- **[Legend](https://github.com/fixafail/Legend)** (`fixafail/Legend` `v0.2.1`–`v0.3.0`, GPL-3.0-or-later) — CPU hot-path upgrades (sharded `WaitOnAddress`, upload drain cursor, bitmask vertex buffers, 64 KiB upload pools) and signed 1.4 secondary `MipLODBias` texture sharpness restoration.
+- **[Clancy](https://github.com/ka1qux/clancy-larp)** (`ka1qux/clancy-larp` `v1.7.1`–`v1.8.4`, GPL-3.0-or-later) — 8 GB alias-pool initialization fix, immediate staged-view release, O(1) D3D12MA full-heap rejection, and NVIDIA shader/RT/stability fixes.
+- **[AURA](https://github.com/nogueiraaaabb/aura)**, **Darner**, **Tequila**, **Whiskey**, **SHADDER**, and **MiniXS / JLVI** — even frame pacing, low-commit HUD & warm-manifest preservation, streaming/hitch fixes, half-res UI opt-in, `<9 GiB` 256 MiB RT pool sizing, and RT-ON sparse buffer stability (`LARP_RT_DEFER_UNMAP=never`).
+- **[Bandaid](https://github.com/dasidk/bandaid)** (`dasidk/bandaid`, GPL-3.0-or-later) — opt-in CPU topology sizing, SMT primary-core placement, no-boost preemption avoidance, and used-only pipeline warm-up ported into Allan's `Bandaid CPU (S)` profile.
+- **[VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)** by outcome — built-in `21:9` / `32:9` ultrawide resolution & HUD scaling (`crates/larp-ultrawide`).
+- **[Universal MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)**, **[Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2)**, and **Apex ANR** — optional external runtimes downloaded on demand with pinned SHA-256 verification (never bundled).
+- **[VIctory](https://github.com/Marvisak/VIctory)**, **[XCL](https://github.com/ivall/xcl)**, **OceanDrive**, **GIMZZY**, **DropItLikeItsHot**, and **Boxon** — foundational Xbox Series HLE, D3D12, audio, M&K, and post-FX work across the ecosystem.
+- **Typography (SIL Open Font License 1.1):** **[Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans)** (Tokotype) and **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)** (JetBrains), bundled offline for the Material Design 3 launcher and TrueType in-game overlay.
