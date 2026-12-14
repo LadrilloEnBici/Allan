@@ -255,17 +255,39 @@ struct Ready {
     copies: Copies,
 }
 
+/// Whether the triangle-positions pool and `TRIANGLES`/`COPY` passes are active
+/// (`LARP_RT_POSITIONS=auto|1|0`, default `auto`). Only optional `shader-replace`
+/// shaders declaring `positions` in `.views` read this pool; when none are loaded,
+/// skipping it frees 150-256 MiB of VRAM and eliminates per-BLAS compute passes
+/// and pool UAV barriers with zero visual change.
+fn positions_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_RT_POSITIONS").ok().as_deref().map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => false,
+            Some(v) if v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") => true,
+            _ => crate::shader_replace::needs_rt_positions(),
+        };
+        if !on {
+            tracing::info!(
+                "host ray tracing: lazy positions pool disabled (no shader-replace reads positions; LARP_RT_POSITIONS=1 forces on)"
+            );
+        }
+        on
+    })
+}
+
 /// The positions' pool and passes.
 struct Copies {
-    /// The pool, held for the process's life (the passes and binds use `gpu`): a reserved
-    /// buffer mapped where its ranges lie ([`Range`]), or one made whole.
+    /// The pool (or a 64 KiB dummy UAV when lazy positions are off), held for the
+    /// process's life.
     _pool: ID3D12Resource,
     gpu: u64,
-    /// Our pass that writes a bottom level's copy ([`TRIANGLES`]).
-    triangles: Pass,
-    /// Our pass that copies a range of the pool to another ([`COPY`]).
-    copy: Pass,
-    /// [`INSTANCES`], which also writes the instance array.
+    /// Our pass that writes a bottom level's copy ([`TRIANGLES`]); `None` when lazy positions are off.
+    triangles: Option<Pass>,
+    /// Our pass that copies a range of the pool to another ([`COPY`]); `None` when lazy positions are off.
+    copy: Option<Pass>,
+    /// [`INSTANCES`], which translates TLAS instance addresses (and optionally writes the instance array).
     instances: Pass,
 }
 
@@ -369,8 +391,10 @@ fn make_ready() -> Option<Ready> {
         );
         return None;
     };
-    if !off() {
+    if !off() && positions_enabled() {
         tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
+    } else if !off() {
+        tracing::info!("host ray tracing: on (zero-overhead lazy positions pool)");
     }
     let dwords = COUNTS_DWORDS;
     let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
@@ -402,9 +426,18 @@ fn make_ready() -> Option<Ready> {
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
-    let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
-    let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
+    if !positions_enabled() {
+        const DUMMY_BYTES: u64 = 64 << 10;
+        let pool = buffer(DUMMY_BYTES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing positions dummy")?;
+        crate::host::name(&pool, || "host ray tracing: dummy positions UAV".into());
+        // SAFETY: a live buffer.
+        let gpu = unsafe { pool.GetGPUVirtualAddress() };
+        *ranges() = None;
+        return Some(Copies { _pool: pool, gpu, triangles: None, copy: None, instances });
+    }
+    let triangles = Some(pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?);
+    let copy = Some(pass(device, "copies of positions", COPY, &COPY_ROOT)?);
     const WHAT: &str = "ray tracing positions' pool";
     let sparse = if off() {
         None
@@ -2294,6 +2327,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 struct Job {
     dest: u64,
     top: bool,
+    rehydrate: bool,
     flags: u32,
     count: u32,
     /// Bottom level: the geometry descriptions (host addresses).
@@ -2548,6 +2582,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
+            job.rehydrate = true;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2700,9 +2735,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             l4.ResourceBarrier(&copy_barriers);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
-        if let (Some(f), Some(r)) = (&from_range, &range) {
+        if let (Some(f), Some(r), Some(copy_pass)) = (&from_range, &range, &ready.copies.copy) {
             let copies = &ready.copies;
-            copies.copy.bind(l);
+            copy_pass.bind(l);
             let quads = (f.len / 16) as u32;
             let groups = quads.div_ceil(64).clamp(1, MOST_GROUPS);
             // SAFETY: an open list; the pool lives as long as the process, both ranges while
@@ -2779,6 +2814,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     let mut job = Job {
         dest,
         top,
+        rehydrate: false,
         flags,
         count,
         geometries: Vec::new(),
@@ -2870,7 +2906,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
+    let inputs = host_inputs(job.top, job.rehydrate, job.flags & !0x20, job.count, &geometries, instances);
     // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
     unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
 }
@@ -3017,27 +3053,36 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
 }
 
 /// Keep the traversal preference consistent between sizing, builds and updates.
-/// Default promotes TLAS (`top`) only: forcing `PREFER_FAST_TRACE` on static BLASes
-/// inflates their size by ~1.47x on NVIDIA, causing BLAS copies into the title's fixed
-/// pool slots to be refused and leaving holes in RT shadows (issue #66). Set
-/// `LARP_RT_FAST_TRACE=all` to opt back into BLAS promotion or `0`/`off` to disable.
-fn fast_trace_flags(top: bool, flags: u32) -> u32 {
+/// Default (`TlasAndRehydrated`) promotes TLAS (`top`) and static rehydrated world BLASes
+/// (`rehydrate`, which live in Allan's own dynamic `SLABS` and are immune to issue #66's
+/// fixed title arena slots) to `PREFER_FAST_TRACE` for better SAH trees on Turing RT cores.
+/// Set `LARP_RT_FAST_TRACE=tlas` for TLAS only, `all` for all static BLASes, or `0`/`off`.
+fn fast_trace_flags(top: bool, rehydrate: bool, flags: u32) -> u32 {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mode {
         Off,
         TlasOnly,
+        TlasAndRehydrated,
         All,
     }
     static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
-    let mode = *MODE.get_or_init(|| match std::env::var("LARP_RT_FAST_TRACE").ok().as_deref().map(str::trim) {
-        Some("0" | "off") => Mode::Off,
-        Some("all" | "blas") => Mode::All,
-        _ => Mode::TlasOnly,
+    let mode = *MODE.get_or_init(|| {
+        let m = match std::env::var("LARP_RT_FAST_TRACE").ok().as_deref().map(str::trim) {
+            Some("0" | "off") => Mode::Off,
+            Some("tlas") => Mode::TlasOnly,
+            Some("all" | "blas") => Mode::All,
+            _ => Mode::TlasAndRehydrated,
+        };
+        if m == Mode::TlasAndRehydrated {
+            tracing::info!("host ray tracing: PREFER_FAST_TRACE active for TLAS and rehydrated world BLASes");
+        }
+        m
     });
     let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
     let promote = match mode {
         Mode::Off => false,
         Mode::TlasOnly => top,
+        Mode::TlasAndRehydrated => top || (rehydrate && flags & allow_update == 0),
         Mode::All => top || flags & allow_update == 0,
     };
     if promote {
@@ -3080,6 +3125,7 @@ mod compaction_tests {
 /// for a bottom level. The prebuild and the build make theirs here.
 fn host_inputs(
     top: bool,
+    rehydrate: bool,
     flags: u32,
     count: u32,
     geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC],
@@ -3091,7 +3137,7 @@ fn host_inputs(
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
         },
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, flags) as i32),
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, rehydrate, flags) as i32),
         NumDescs: if top { count } else { geometries.len() as u32 },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: if top {
@@ -3141,7 +3187,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             }
         }
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
+        let inputs = host_inputs(h.top, false, h.flags, h.count, &geometries, instances);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
         unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
@@ -3556,16 +3602,21 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
     let mut table_upload = None;
     let mut bound_table = None;
+    let pos_on = positions_enabled();
     for (k, job) in jobs.iter_mut().enumerate() {
-        // (an empty top level has its array too: a list recorded while it was empty binds it, and
-        // may run after a build with instances)
-        if job.top {
+        // (an empty top level has its array too when positions are enabled)
+        if job.top && pos_on {
             job.array = instance_array(job);
         }
         let Some((source, bias)) = job.instances else { continue };
-        let Some(array) = job.array.clone() else {
-            // No room for its instance array: the top level gets no host structure.
-            continue;
+        let array = if pos_on {
+            let Some(a) = job.array.clone() else {
+                // No room for its instance array: the top level gets no host structure.
+                continue;
+            };
+            Some(a)
+        } else {
+            None
         };
         let Some(out) = buffer(u64::from(job.count) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
         else {
@@ -3575,15 +3626,23 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let Some(addresses) = instance_table(&mut table_upload, &live, |live| upload_instance_table(l, live)) else {
             continue;
         };
-        let (first, synchronize) = instances_prepared.push(array.at, passes);
+        let (first, synchronize) = match &array {
+            Some(a) => instances_prepared.push(a.at, passes),
+            None => instances_prepared.push_no_array(passes),
+        };
         if first {
             ready.copies.instances.bind(l);
             l.keep(&ready.counts);
         }
-        l.hold(Box::new(array.clone()));
+        if let Some(a) = &array {
+            l.hold(Box::new(a.clone()));
+        }
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, &live.table, &live.offsets);
-        let array_gpu = ready.copies.gpu + array.at;
+        let (array_gpu, write_array) = match &array {
+            Some(a) => (ready.copies.gpu + a.at, 1u32),
+            None => (ready.copies.gpu, 0u32),
+        };
         // SAFETY: a live buffer.
         let out_gpu = unsafe { out.GetGPUVirtualAddress() };
         // SAFETY: an open list, live buffers.
@@ -3613,7 +3672,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 fwd[0].to_bits(),
                 fwd[1].to_bits(),
                 fwd[2].to_bits(),
-                0,
+                write_array,
             ];
             l.list.SetComputeRoot32BitConstants(0, 12, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
@@ -3725,7 +3784,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 flags &= !ALLOW_COMPACTION;
             }
             let instance_descs = instances.map_or(0, |t| t.0);
-            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
+            let inputs = host_inputs(job.top, job.rehydrate, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
             let compactable = flags & ALLOW_COMPACTION != 0;
             // (buffer, address, the structure's range of a slab) it is built into. One the
@@ -3817,6 +3876,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // build: positions of before, bounded by that copy's own counts.
             let range = if job.top {
                 job.array.clone()
+            } else if !pos_on {
+                None
             } else {
                 let (len, triangles) = copy_len(&job.geometries);
                 let own = m
@@ -4035,6 +4096,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
 /// different pool allocations. The diagnostic count uses an atomic add.
 #[derive(Default)]
 struct InstanceBatch {
+    bound: bool,
     arrays: std::collections::HashSet<u64>,
 }
 
@@ -4048,7 +4110,8 @@ enum InstanceWait {
 impl InstanceBatch {
     /// Whether to bind the pass and whether to order preceding GPU work.
     fn push(&mut self, at: u64, already_ordered: bool) -> (bool, InstanceWait) {
-        let first = self.arrays.is_empty();
+        let first = !self.bound;
+        self.bound = true;
         let repeated = !self.arrays.insert(at);
         let wait = if first && !already_ordered {
             InstanceWait::PriorWork
@@ -4058,6 +4121,18 @@ impl InstanceBatch {
             self.arrays.clear();
             self.arrays.insert(at);
             InstanceWait::SameArray
+        } else {
+            InstanceWait::None
+        };
+        (first, wait)
+    }
+
+    /// Lazy positions pool off: no instance array is written, so no SameArray barrier is ever needed.
+    fn push_no_array(&mut self, already_ordered: bool) -> (bool, InstanceWait) {
+        let first = !self.bound;
+        self.bound = true;
+        let wait = if first && !already_ordered {
+            InstanceWait::PriorWork
         } else {
             InstanceWait::None
         };
@@ -4320,9 +4395,10 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
 /// one dispatch a geometry, from the geometry descriptions as the build takes them (the
 /// decoded indices and positions in place of the console's formats).
 fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
+    let Some(triangles_pass) = &copies.triangles else { return };
     l.used_pipeline_static("[layer: position copies]");
     crate::cardzones::own(l, "layer: position copies for the builds");
-    copies.triangles.bind(l);
+    triangles_pass.bind(l);
     let align = |a: u64| (a & !15, (a & 15) as u32);
     let mut previous_views = None;
     for (k, range) in writes {
@@ -4714,7 +4790,7 @@ const INSTANCES: &str = r"
 cbuffer C : register(b0) {
     uint count; uint entries; uint bias; uint max_dist_sq_bits;
     uint cam_x_bits; uint cam_y_bits; uint cam_z_bits; uint fwd_valid;
-    uint fwd_x_bits; uint fwd_y_bits; uint fwd_z_bits; uint pad0;
+    uint fwd_x_bits; uint fwd_y_bits; uint fwd_z_bits; uint write_array;
 };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
@@ -4792,7 +4868,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         if (found) {
             d3.zw = found_gpu;
-            copy = copies.Load(4u * lo);
+            if (write_array != 0u) copy = copies.Load(4u * lo);
         } else {
             d3.x &= 0x00FFFFFFu;
             d3.zw = uint2(0u, 0u);
@@ -4804,7 +4880,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store4(64u * i + 16u, d1);
     outb.Store4(64u * i + 32u, d2);
     outb.Store4(64u * i + 48u, d3);
-    arrayb.Store(4u * i, copy);
+    if (write_array != 0u) arrayb.Store(4u * i, copy);
 }
 ";
 

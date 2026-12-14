@@ -230,6 +230,16 @@ fn files() -> &'static HashMap<ReplacementKey, File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
+/// Whether any active replacement shader declares `positions` in its `.views`
+/// (`crate::rt` uses this to skip allocating the 256 MiB triangle-positions pool
+/// and running `TRIANGLES`/`COPY` compute passes when nothing reads them).
+pub(crate) fn needs_rt_positions() -> bool {
+    FOLDER
+        .get()
+        .and_then(|f| f.as_ref().ok())
+        .is_some_and(|map| map.values().any(reads_positions))
+}
+
 /// A deterministic digest of every active shader replacement (bytes, `.views`,
 /// and `.interface`), for the pipeline warm manifest (`pipeline::manifest`).
 pub(crate) fn identity() -> [u8; 32] {

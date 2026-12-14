@@ -202,8 +202,9 @@ fn build() -> &'static [u8; 32] {
             }
             hash.update(&[0]);
         }
-        // And which clean-up passes ran over the translated code.
+        // And which clean-up passes ran over the translated code (plus host native SM 6.2 f16 state).
         hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
+        hash.update(&[u8::from(larp_shader::emit::native_f16_live())]);
         *hash.finalize().as_bytes()
     })
 }

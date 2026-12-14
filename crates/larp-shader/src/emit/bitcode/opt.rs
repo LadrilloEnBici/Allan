@@ -107,6 +107,9 @@ pub(crate) struct Usage {
     pub rovs: bool,
     /// A 64-bit integer, as a result or an operand.
     pub int64: bool,
+    /// Native 16-bit shader types (`half` or `i16`), requiring DXIL
+    /// `UseNativeLowPrecision` (`1 << 23`) and SFI0 `0x4_0000`.
+    pub native_16bit: bool,
     /// A typed load of several components from a UAV.
     pub typed_uav_loads: bool,
     /// A handle from the view heap.
@@ -159,7 +162,7 @@ impl KeyCtx<'_> {
     fn bin_commutes(&self, op: Bin, ty: Ty) -> bool {
         matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
             && (matches!(self.types[ty.0 as usize], TypeDef::Int(_))
-                || (self.fast_fp && matches!(self.types[ty.0 as usize], TypeDef::Float)))
+                || (self.fast_fp && matches!(self.types[ty.0 as usize], TypeDef::Float | TypeDef::Half)))
     }
 
     #[inline]
@@ -181,7 +184,8 @@ impl KeyCtx<'_> {
         ) || (self.fast_fp
             && matches!(
                 (name, args.len(), opcode),
-                ("dx.op.binary.f32", 3, Some(35 | 36)) | ("dx.op.tertiary.f32", 4, Some(46))
+                ("dx.op.binary.f32" | "dx.op.binary.f16", 3, Some(35 | 36))
+                    | ("dx.op.tertiary.f32" | "dx.op.tertiary.f16", 4, Some(46))
             ))
     }
 }
@@ -1534,6 +1538,52 @@ impl Module {
         self.unary_arg(v, "dx.op.legacyF32ToF16", 130)
     }
 
+    /// Unwraps `zext(bitcast(h: half to i16) to i32)` back to `h: half`.
+    fn packed_native_half(&self, v: V) -> Option<V> {
+        let v = self.and_mask(v, 0xffff).unwrap_or(v);
+        let &Op::Cast(Cast::ZExt, i16_val) = self.op_of(v)? else {
+            return None;
+        };
+        if self.types[self.type_of(i16_val).0 as usize] != TypeDef::Int(16) {
+            return None;
+        }
+        let &Op::Cast(Cast::Bitcast, h) = self.op_of(i16_val)? else {
+            return None;
+        };
+        (self.types[self.type_of(h).0 as usize] == TypeDef::Half).then_some(h)
+    }
+
+    /// Extracts the native `half` value carried in the low 16 bits of an `i32`
+    /// (peeling `and 0xFFFF`, `lshr 16`, `shl 16`, and `or` of non-overlapping halves).
+    fn native_half_source(&self, bits: V) -> Option<V> {
+        let bits = self.and_mask(bits, 0xffff).unwrap_or(bits);
+        if let Some(&Op::Bin(Bin::LShr, packed, shift)) = self.op_of(bits)
+            && self.int_value(shift) == Some(16)
+        {
+            let high = |v| match self.op_of(v) {
+                Some(&Op::Bin(Bin::Shl, x, n)) if self.int_value(n) == Some(16) => {
+                    self.packed_native_half(x)
+                }
+                _ => None,
+            };
+            return match self.op_of(packed) {
+                Some(&Op::Bin(Bin::Or, a, b)) => [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
+                    (self.unsigned_max(b, 32, 6) <= 0xffff)
+                        .then(|| high(a))
+                        .flatten()
+                }),
+                _ => high(packed),
+            };
+        }
+        if let Some(&Op::Bin(Bin::Or, a, b)) = self.op_of(bits) {
+            return [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
+                self.packed_native_half(a)
+                    .filter(|_| self.low_bits_zero(b, 16, 6))
+            });
+        }
+        self.packed_native_half(bits)
+    }
+
     /// The widening conversion consumes only the low half of its operand.
     fn widened_half_source(&self, bits: V) -> Option<V> {
         let bits = self.and_mask(bits, 0xffff).unwrap_or(bits);
@@ -1720,9 +1770,45 @@ impl Module {
             return self.replace_with_umin(i, x, 64, changed);
         }
         let v = V::Inst(i);
+        // Native SM 6.2 half pack/unpack elision: collapse bitcast(trunc(packed_i32 to i16) to half)
+        // directly back to the producing `half` SSA value so chains of v_pk_*_f16 / v_*_f16 stay
+        // in 16-bit Turing registers (enabling HFMA2 packing with zero unpack/repack overhead).
+        if self.types[self.insts[i as usize].ty.0 as usize] == TypeDef::Half {
+            match self.insts[i as usize].op {
+                Op::Cast(Cast::Bitcast, i16_val) => {
+                    if let Some(&Op::Cast(Cast::Trunc, i32_val)) = self.op_of(i16_val)
+                        && self.types[self.type_of(i32_val).0 as usize] == TypeDef::Int(32)
+                    {
+                        if let Some(h) = self.native_half_source(i32_val) {
+                            return Some(h);
+                        }
+                        if self.fast_fp
+                            && let Some(f) = self.widened_half_source(i32_val)
+                        {
+                            self.insts[i as usize].op = Op::Cast(Cast::FpTrunc, f);
+                            *changed = true;
+                            return None;
+                        }
+                    }
+                }
+                Op::Cast(Cast::FpTrunc, f) => {
+                    if let Some(&Op::Cast(Cast::FpExt, h)) = self.op_of(f)
+                        && self.types[self.type_of(h).0 as usize] == TypeDef::Half
+                    {
+                        return Some(h);
+                    }
+                }
+                _ => {}
+            }
+        }
         if self.fast_fp
             && let Some(bits) = self.unary_arg(v, "dx.op.legacyF16ToF32", 131)
         {
+            if let Some(h) = self.native_half_source(bits) {
+                self.insts[i as usize].op = Op::Cast(Cast::FpExt, h);
+                *changed = true;
+                return None;
+            }
             return self.widened_half_source(bits);
         }
         if let Some(bits) = self.unary_arg(v, "dx.op.unaryBits.i32", 31) {
@@ -5839,6 +5925,7 @@ impl Module {
             }
         }
         let mut fmad_decl: Option<(u32, V)> = None;
+        let mut fmad16_decl: Option<(u32, V)> = None;
         let num_blocks = self.blocks.len();
         for b in 0..num_blocks {
             if !reached[b] {
@@ -5846,8 +5933,10 @@ impl Module {
             }
             for pos in 0..self.blocks[b].body.len() {
                 let i = self.blocks[b].body[pos];
+                let is_half = matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Half);
                 if strict_fp[i as usize]
-                    || !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float)
+                    || (!is_half
+                        && !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float))
                 {
                     continue;
                 }
@@ -5874,7 +5963,7 @@ impl Module {
                             None
                         }
                     }
-                    Op::Bin(Bin::Sub, a, b_op) => {
+                    Op::Bin(Bin::Sub, a, b_op) if !is_half => {
                         let single_mul = |v: V| -> Option<(V, V)> {
                             let V::Inst(mi) = v else { return None };
                             if uses[mi as usize] != 1
@@ -5907,17 +5996,31 @@ impl Module {
                     _ => None,
                 };
                 if let Some((x, y, z)) = fmad_operands {
-                    let (fmad_fn, k46) = *fmad_decl.get_or_insert_with(|| {
-                        let f32t = self.float();
-                        let i32t = self.int(32);
-                        let sig = self.func_ty(f32t, vec![i32t, f32t, f32t, f32t]);
-                        let V::Func(f) =
-                            self.function("dx.op.tertiary.f32", sig, Some(Attr::ReadNone), false)
-                        else {
-                            unreachable!()
-                        };
-                        (f, self.i32(46))
-                    });
+                    let (fmad_fn, k46) = if is_half {
+                        *fmad16_decl.get_or_insert_with(|| {
+                            let f16t = self.half();
+                            let i32t = self.int(32);
+                            let sig = self.func_ty(f16t, vec![i32t, f16t, f16t, f16t]);
+                            let V::Func(f) =
+                                self.function("dx.op.tertiary.f16", sig, Some(Attr::ReadNone), false)
+                            else {
+                                unreachable!()
+                            };
+                            (f, self.i32(46))
+                        })
+                    } else {
+                        *fmad_decl.get_or_insert_with(|| {
+                            let f32t = self.float();
+                            let i32t = self.int(32);
+                            let sig = self.func_ty(f32t, vec![i32t, f32t, f32t, f32t]);
+                            let V::Func(f) =
+                                self.function("dx.op.tertiary.f32", sig, Some(Attr::ReadNone), false)
+                            else {
+                                unreachable!()
+                            };
+                            (f, self.i32(46))
+                        })
+                    };
                     self.insts[i as usize].op = Op::Call(fmad_fn, vec![k46, x, y, z]);
                 }
             }
@@ -8119,6 +8222,7 @@ impl Module {
         let mut u = Usage::default();
         let reached = self.reached();
         let wide = |ty: Ty| self.types[ty.0 as usize] == TypeDef::Int(64);
+        let narrow16 = |ty: Ty| matches!(self.types[ty.0 as usize], TypeDef::Half | TypeDef::Int(16));
         let mut call_kind = Vec::with_capacity(self.funcs.len());
         let mut annotate_id = None;
         for (idx, f) in self.funcs.iter().enumerate() {
@@ -8171,7 +8275,12 @@ impl Module {
             for &i in blk.phis.iter().chain(&blk.body) {
                 let inst = &self.insts[i as usize];
                 u.int64 |= wide(inst.ty);
-                for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                u.native_16bit |= narrow16(inst.ty);
+                for_each_operand(&inst.op, |v| {
+                    let ty = self.type_of(v);
+                    u.int64 |= wide(ty);
+                    u.native_16bit |= narrow16(ty);
+                });
                 let Op::Call(f, args) = &inst.op else {
                     continue;
                 };

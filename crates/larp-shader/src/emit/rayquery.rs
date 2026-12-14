@@ -124,22 +124,44 @@ impl<'a> Lower<'a> {
         let gate = self.begin_guarded(guard);
         let c = self.cur;
         let valid = self.ray_valid(tmin, tmax, origin, direction);
-        let (trace, walk, done, join) =
-            (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
-        self.s.m.terminate(c, Term::CondBr(valid, trace, join));
-        let flags = self.s.m.i32(site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES);
-        let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
-        let mask = self.s.m.i32(site.mask);
-        let mut args = vec![rq, handle, flags, mask];
-        args.extend(origin);
-        args.push(tmin);
-        args.extend(direction);
-        args.push(tmax);
-        self.s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, void, 179, &args);
-        self.s.m.terminate(trace, Term::Br(walk));
-        // Every candidate is an opaque triangle: nothing to decide between the steps.
-        let more = self.s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
-        self.s.m.terminate(walk, Term::CondBr(more, walk, done));
+        let flags_val = site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+        let flags = self.s.m.i32(flags_val);
+        // When RAY_FLAG_FORCE_OPAQUE (0x01) + SKIP_PROCEDURAL_PRIMITIVES (0x200) are both
+        // statically set, D3D12 guarantees Proceed() finishes in a single call and never yields
+        // a candidate. Emitting straight-line code eliminates the loop back-edge and avoids
+        // live-range VGPR spilling around TraceRayInline on NVIDIA Turing.
+        let force_opaque = site.flags & 0x01 != 0;
+        let (rq, done, join) = if force_opaque {
+            let trace = self.s.m.new_block();
+            let join = self.s.m.new_block();
+            self.s.m.terminate(c, Term::CondBr(valid, trace, join));
+            let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
+            let mask = self.s.m.i32(site.mask);
+            let mut args = vec![rq, handle, flags, mask];
+            args.extend(origin);
+            args.push(tmin);
+            args.extend(direction);
+            args.push(tmax);
+            self.s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, void, 179, &args);
+            let _ = self.s.op(trace, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
+            (rq, trace, join)
+        } else {
+            let (trace, walk, done, join) =
+                (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+            self.s.m.terminate(c, Term::CondBr(valid, trace, join));
+            let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
+            let mask = self.s.m.i32(site.mask);
+            let mut args = vec![rq, handle, flags, mask];
+            args.extend(origin);
+            args.push(tmin);
+            args.extend(direction);
+            args.push(tmax);
+            self.s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, void, 179, &args);
+            self.s.m.terminate(trace, Term::Br(walk));
+            let more = self.s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
+            self.s.m.terminate(walk, Term::CondBr(more, walk, done));
+            (rq, done, join)
+        };
         let status = self.s.op(done, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 184, &[rq]);
         // (COMMITTED_TRIANGLE_HIT)
         let one = self.s.m.i32(1);
@@ -196,15 +218,28 @@ impl<'a> Lower<'a> {
         })
     }
 
-    /// Whether the ray is valid: every input ordered, t min <= t max (in `self.cur`).
+    /// Whether the ray is valid: every input ordered (not NaN), `t min <= t max` (in `self.cur`).
+    /// Uses bit-exact integer NaN detection (`umax(bitcast(v) & 0x7FFF_FFFF) <= 0x7F80_0000`)
+    /// instead of `fcmp ord` so `Module::strict_fp_insts()` does not poison the entire ray
+    /// generation backward cone across all RT shaders (unlocking `fast` + `FFMA` contraction
+    /// while remaining 100% IEEE-exact and immune to `nnan` elimination).
     fn ray_valid(&mut self, tmin: V, tmax: V, origin: [V; 3], direction: [V; 3]) -> V {
         let c = self.cur;
-        let mut valid = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+        let i32t = self.s.t.i32;
+        let abs_mask = self.s.m.i32(0x7FFF_FFFF);
+        let inf_bits = self.s.m.i32(0x7F80_0000);
+        let mut max_abs: Option<V> = None;
         for &v in origin.iter().chain(&direction) {
-            let ordered = self.s.m.cmp(c, pred::ORD, v, v);
-            valid = self.s.m.bin(c, Bin::And, valid, ordered);
+            let bits = self.s.m.cast(c, Cast::Bitcast, v, i32t);
+            let mag = self.s.m.bin(c, Bin::And, bits, abs_mask);
+            max_abs = Some(match max_abs {
+                None => mag,
+                Some(acc) => self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[acc, mag]), // UMax
+            });
         }
-        valid
+        let ordered = self.s.m.cmp(c, pred::IULE, max_abs.unwrap(), inf_bits);
+        let range_ok = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+        self.s.m.bin(c, Bin::And, range_ok, ordered)
     }
 
     /// The root parameter slot and table dword of the structure view the scalar load at

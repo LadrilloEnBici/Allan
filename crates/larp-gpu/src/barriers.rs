@@ -487,9 +487,12 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
     use windows::core::Interface;
     let resource = texture.texture.as_raw();
     let (common, write) = (LAYOUT_COMMON, LAYOUT_DEPTH_STENCIL_WRITE);
+    // A depth-stencil texture is only ever accessed by shading, depth-stencil, or copy stages;
+    // narrowing from SYNC_ALL avoids draining unrelated render-target and RTAS-build work.
+    const DEPTH_USERS: u32 = SYNC_ALL_SHADING | SYNC_DEPTH_STENCIL | SYNC_COPY;
     [
         Texture {
-            sync: [SYNC_ALL, SYNC_DEPTH_STENCIL],
+            sync: [DEPTH_USERS, SYNC_DEPTH_STENCIL],
             access: [ACCESS_COMMON, ACCESS_DEPTH_STENCIL_WRITE],
             layout: [common, write],
             resource,
@@ -497,7 +500,7 @@ pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture;
             flags: 0,
         },
         Texture {
-            sync: [SYNC_DEPTH_STENCIL, SYNC_ALL],
+            sync: [SYNC_DEPTH_STENCIL, DEPTH_USERS],
             access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON],
             layout: [write, common],
             resource,

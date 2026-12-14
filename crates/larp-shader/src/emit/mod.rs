@@ -197,6 +197,34 @@ const FAST_MUL_LEGACY: u32 = 256;
 /// emulations.
 pub(crate) const FAST_FP: u32 = 512;
 
+/// Emit Shader Model 6.2 native 16-bit `half` (`f16`) DXIL arithmetic for
+/// RDNA2 `v_*_f16` / `v_pk_*_f16` chains (2x FP16 throughput via Turing `HFMA2`
+/// and half VGPR register pressure), automatically gated on host
+/// `D3D12_OPTIONS4::Native16BitShaderOpsSupported` and `LARP_NATIVE_F16`.
+pub(crate) const NATIVE_F16: u32 = 16384;
+
+static NATIVE_F16_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Records whether the host D3D12 device supports Shader Model 6.2 native
+/// 16-bit shader ops (`D3D12_FEATURE_DATA_D3D12_OPTIONS4::Native16BitShaderOpsSupported`).
+pub fn set_native_f16_supported(supported: bool) {
+    NATIVE_F16_HOST.store(supported, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether SM 6.2 native `half` (`f16`) lowering is active this run.
+pub fn native_f16_live() -> bool {
+    static ENV_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let env_on = *ENV_ON.get_or_init(|| {
+        std::env::var("LARP_NATIVE_F16").ok().is_none_or(|v| {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false")
+        })
+    });
+    env_on
+        && NATIVE_F16_HOST.load(std::sync::atomic::Ordering::Relaxed)
+        && shader_opt() & (FAST_FP | NATIVE_F16) == (FAST_FP | NATIVE_F16)
+}
+
 /// The lowering and clean-up passes that run before DXIL is written.
 /// `LARP_SHADER_OPT`:
 /// - unset: every pass.
@@ -237,7 +265,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    let all = bitcode::opt::ALL | FAST_MUL_LEGACY | FAST_FP;
+    let all = bitcode::opt::ALL | FAST_MUL_LEGACY | FAST_FP | NATIVE_F16;
     parsed.map_or(all, |n| n & all)
 }
 

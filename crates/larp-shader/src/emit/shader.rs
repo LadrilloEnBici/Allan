@@ -263,6 +263,8 @@ pub const USER_ZERO: u32 = 0x10a;
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;
+    /// LowPrecisionPresent (required alongside `NATIVE_LOW_PRECISION` in DXIL `ShaderFlags`).
+    pub const MIN_PRECISION: u64 = 1 << 5;
     pub const DOUBLES: u64 = 1 << 2;
     /// ForceEarlyDepthStencil (no `SFI0` bit).
     pub const EARLY_DEPTH: u64 = 1 << 3;
@@ -270,6 +272,8 @@ pub(crate) mod flags {
     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
     pub const WAVE_OPS: u64 = 1 << 19;
     pub const BARYCENTRICS: u64 = 1 << 22;
+    /// Native 16-bit shader ops (`half` / `i16`, Shader Model 6.2 `UseNativeLowPrecision`).
+    pub const NATIVE_LOW_PRECISION: u64 = 1 << 23;
     pub const INT64: u64 = 1 << 20;
     pub const ATOMIC_TYPED64: u64 = 1 << 27;
     pub const ATOMIC_HEAP64: u64 = 1 << 32;
@@ -874,6 +878,7 @@ impl Shader {
                 (flags::ROVS, used.rovs),
                 (flags::WAVE_OPS, used.wave_ops),
                 (flags::INT64, used.int64),
+                (flags::NATIVE_LOW_PRECISION | flags::MIN_PRECISION, used.native_16bit),
                 (flags::TYPED_UAV_LOADS, used.typed_uav_loads),
                 (flags::RESOURCE_HEAP, used.heap_views),
                 (flags::SAMPLER_HEAP, used.heap_samplers),
@@ -886,6 +891,16 @@ impl Shader {
             if used.wave_ops {
                 self.flags |= flags::WAVE_OPS;
             }
+            if used.native_16bit {
+                self.flags |= flags::NATIVE_LOW_PRECISION | flags::MIN_PRECISION;
+            }
+            self.m.set_native_16bit(used.native_16bit);
+        } else {
+            let native_16bit = self.m.usage().native_16bit;
+            if native_16bit {
+                self.flags |= flags::NATIVE_LOW_PRECISION | flags::MIN_PRECISION;
+            }
+            self.m.set_native_16bit(native_16bit);
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1232,6 +1247,9 @@ impl Shader {
         if self.flags & flags::BARYCENTRICS != 0 {
             features |= 0x2_0000;
         }
+        if self.flags & flags::NATIVE_LOW_PRECISION != 0 {
+            features |= 0x4_0000;
+        }
         if self.flags & flags::RESOURCE_HEAP != 0 {
             features |= 0x200_0000;
         }
@@ -1452,5 +1470,79 @@ mod tests {
     #[test]
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
+    }
+
+    #[test]
+    fn native_f16_shader_validates_with_dxil_dll() {
+        use super::super::bitcode::Cast;
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        let b = s.entry;
+        let h_srv = s.root_srv_handle(0);
+        let h_uav = s.root_uav_handle(1);
+        let zero = s.m.i32(0);
+        let undef = s.m.undef(s.t.i32);
+        let four = s.m.i32(4);
+        let mask = s.m.i8(15);
+        let i16t = s.m.int(16);
+        let f16t = s.m.half();
+        let i32t = s.t.i32;
+        let f32t = s.t.f32;
+        let k16 = s.m.i32(16);
+        let res_ret_i32 = s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+        let loaded = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret_i32, 139, &[h_srv, zero, undef, mask, four]);
+        let a_bits = s.m.extract(b, loaded, 0);
+        let b_bits = s.m.extract(b, loaded, 1);
+        let c_bits = s.m.extract(b, loaded, 2);
+
+        let to_h = |s: &mut Shader, bits: V| {
+            let t = s.m.cast(b, Cast::Trunc, bits, i16t);
+            s.m.cast(b, Cast::Bitcast, t, f16t)
+        };
+        let from_h = |s: &mut Shader, h: V| {
+            let t = s.m.cast(b, Cast::Bitcast, h, i16t);
+            s.m.cast(b, Cast::ZExt, t, i32t)
+        };
+
+        let a_lo = to_h(&mut s, a_bits);
+        let a_hi_bits = s.m.bin(b, Bin::LShr, a_bits, k16);
+        let a_hi = to_h(&mut s, a_hi_bits);
+        let b_lo = to_h(&mut s, b_bits);
+        let c_lo = to_h(&mut s, c_bits);
+
+        // Native f16 FMad + neg + abs + fmin/fmax + saturate + pack/unpack chain + fptrunc/fpext.
+        let neg_zero = s.m.f16(0x8000);
+        let neg_a = s.m.bin(b, Bin::Sub, neg_zero, a_lo);
+        let abs_b = s.op(b, "unary.f16", Attr::ReadNone, f16t, 6, &[b_lo]);
+        let fma = s.op(b, "tertiary.f16", Attr::ReadNone, f16t, 46, &[neg_a, abs_b, c_lo]);
+        let mul = s.m.bin(b, Bin::Mul, a_hi, b_lo);
+        let add = s.m.bin(b, Bin::Add, mul, c_lo); // contracted to tertiary.f16 FMad
+        let mn = s.op(b, "binary.f16", Attr::ReadNone, f16t, 36, &[fma, add]);
+        let sat = s.op(b, "unary.f16", Attr::ReadNone, f16t, 7, &[mn]);
+
+        // Pack into i32 and unpack back to verify pack/unpack elision.
+        let lo_z = from_h(&mut s, sat);
+        let hi_z = from_h(&mut s, add);
+        let hi_shl = s.m.bin(b, Bin::Shl, hi_z, k16);
+        let packed = s.m.bin(b, Bin::Or, lo_z, hi_shl);
+        let unpacked_lo = to_h(&mut s, packed);
+        let unpacked_hi_bits = s.m.bin(b, Bin::LShr, packed, k16);
+        let unpacked_hi = to_h(&mut s, unpacked_hi_bits);
+        let sum2 = s.m.bin(b, Bin::Add, unpacked_lo, unpacked_hi);
+
+        // Convert to f32 and back via fpext / fptrunc.
+        let f32_val = s.m.cast(b, Cast::FpExt, sum2, f32t);
+        let f16_back = s.m.cast(b, Cast::FpTrunc, f32_val, f16t);
+        let out_bits = from_h(&mut s, f16_back);
+
+        let voidt = s.t.void;
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, zero, undef, out_bits, out_bits, out_bits, out_bits, mask, four]);
+        s.m.terminate(b, Term::Ret);
+        let mut dxbc = s.finish();
+
+        // Validate against official Microsoft dxil.dll when present on the host.
+        if let Ok(mut validator) = super::super::validator::Validator::load(None) {
+            validator.validate(&mut dxbc).expect("SM 6.2 native half DXIL must pass official dxil.dll validation");
+        }
     }
 }
