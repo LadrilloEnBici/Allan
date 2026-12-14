@@ -95,7 +95,7 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1166,10 +1166,12 @@ fn live_table_layout(table_words: usize, offset_words: usize) -> (u64, u64) {
 const LIVE_SLAB_MIN: u64 = 2 << 20;
 
 /// Append-only CPU-visible GPU slab for [`Live`] table/offset snapshots (#1444).
-/// Placed in CPU-visible VRAM (`card_mapped_buffer`) when available so `INSTANCES`
-/// binary-searches `table` in VRAM instead of across PCIe, with upload-buffer fallback.
+/// Placed in CPU-visible VRAM (`card_mapped_buffer`) when ReBAR is available,
+/// or Virtual-ReBAR GDDR6 (`crate::vbar::DirtyTable`) on non-ReBAR GPUs so
+/// `INSTANCES` binary-searches `table` in GDDR6 instead of across PCIe.
 struct LiveSlab {
     resource: Option<ID3D12Resource>,
+    vbar: Option<Arc<crate::vbar::DirtyTable>>,
     data: *mut u8,
     gpu: u64,
     cap: u64,
@@ -1181,6 +1183,9 @@ unsafe impl Sync for LiveSlab {}
 
 impl Drop for LiveSlab {
     fn drop(&mut self) {
+        if let Some(vbar) = self.vbar.take() {
+            crate::host::retire(vbar);
+        }
         if let Some(resource) = self.resource.take() {
             crate::host::retire(resource);
         }
@@ -1221,13 +1226,30 @@ fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
         None => {
             let host = host()?;
             let cap = total.max(LIVE_SLAB_MIN);
-            let (resource, data) = host
-                .card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap)
-                .or_else(|| host.upload_buffer(crate::hostmem::Pool::RayTracing, cap))?;
-            crate::host::name(&resource, || "host ray tracing: live bottom-level table slab".into());
-            // SAFETY: a live buffer.
-            let gpu = unsafe { resource.GetGPUVirtualAddress() };
-            let slab = Arc::new(LiveSlab { resource: Some(resource), data, gpu, cap });
+            let slab = if let Some((resource, data)) = host.card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap) {
+                crate::host::name(&resource, || "host ray tracing: live bottom-level table slab".into());
+                // SAFETY: a live buffer.
+                let gpu = unsafe { resource.GetGPUVirtualAddress() };
+                Arc::new(LiveSlab { resource: Some(resource), vbar: None, data, gpu, cap })
+            } else if crate::vbar::enabled(host)
+                && let Some(dirty) = crate::vbar::DirtyTable::new(
+                    host,
+                    crate::hostmem::Pool::RayTracing,
+                    cap,
+                    "live bottom-level table slab",
+                )
+            {
+                let resource = dirty.vram().clone();
+                let data = dirty.data();
+                let gpu = dirty.vram_gpu();
+                Arc::new(LiveSlab { resource: Some(resource), vbar: Some(dirty), data, gpu, cap })
+            } else {
+                let (resource, data) = host.upload_buffer(crate::hostmem::Pool::RayTracing, cap)?;
+                crate::host::name(&resource, || "host ray tracing: live bottom-level table slab".into());
+                // SAFETY: a live buffer.
+                let gpu = unsafe { resource.GetGPUVirtualAddress() };
+                Arc::new(LiveSlab { resource: Some(resource), vbar: None, data, gpu, cap })
+            };
             let old = {
                 let mut cur = LIVE_SLAB.lock().unwrap_or_else(|e| e.into_inner());
                 cur.replace(LiveSlabCursor { slab: slab.clone(), used: total })
@@ -1250,6 +1272,9 @@ fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
         } else {
             std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), offsets_ptr, offsets.len() * 4);
         }
+    }
+    if let Some(vbar) = &slab.vbar {
+        vbar.mark_range(slice_at as usize, total as usize);
     }
     let base_gpu = slab.gpu + slice_at;
     Some(LiveGpu { slab, table_gpu: base_gpu, offsets_gpu: base_gpu + offsets_at })
@@ -2583,6 +2608,12 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
             job.rehydrate = true;
+            // Static rehydrated world BLASes live in Allan's dynamic `SLABS`:
+            // opt into `ALLOW_COMPACTION` so background `COMPACT` copies shrink
+            // their BVH footprint by ~40-45% for higher GPU L2 hit rate & lower VRAM.
+            if compact_rehydrated_enabled() && !job.top && job.flags & 0x1 == 0 {
+                job.flags |= ALLOW_COMPACTION;
+            }
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -3119,6 +3150,268 @@ mod compaction_tests {
         // A fresh full build without the flag is not compactable, whatever stood there before.
         assert!(!compactable_after_build(0, false, true));
     }
+
+    #[test]
+    fn rehydrated_compaction_filter_requires_meaningful_savings() {
+        use super::worth_compacting;
+        // Below minimum size threshold (4 KiB): skip.
+        assert!(!worth_compacting(2048, 1024));
+        // Typical ~45% NVIDIA Turing BLAS compaction: compact.
+        assert!(worth_compacting(65_536, 36_864));
+        // Marginal (<10% saved): skip to avoid churn.
+        assert!(!worth_compacting(65_536, 61_440));
+        // Zero or non-shrinking size: never compact.
+        assert!(!worth_compacting(65_536, 0));
+        assert!(!worth_compacting(65_536, 65_536));
+        assert!(!worth_compacting(65_536, 70_000));
+    }
+}
+
+/// Whether static rehydrated world BLASes in `SLABS` are automatically compacted
+/// asynchronously after their build completes (`LARP_RT_COMPACT_REHYDRATED`, default on).
+fn compact_rehydrated_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_RT_COMPACT_REHYDRATED").ok().as_deref().map(str::trim),
+            Some(v)
+                if v.eq_ignore_ascii_case("0")
+                    || v.eq_ignore_ascii_case("off")
+                    || v.eq_ignore_ascii_case("false")
+                    || v.eq_ignore_ascii_case("no")
+        );
+        if on {
+            tracing::info!(
+                "host ray tracing: async world BLAS compaction active (LARP_RT_COMPACT_REHYDRATED=0 disables)"
+            );
+        }
+        on
+    })
+}
+
+/// Minimum uncompacted BLAS size eligible for background compaction (4 KiB).
+const COMPACT_MIN_BYTES: u64 = 4096;
+/// Maximum BLASes compacted per `record_jobs` call to avoid GPU burst hitches.
+const MAX_COMPACT_PER_CALL: usize = 32;
+/// Maximum pending entries scanned per `record_jobs` call.
+const MAX_COMPACT_SCAN: usize = 64;
+/// Frames to wait after the build before reading post-build compacted size,
+/// guaranteeing the build submission has retired on GPU.
+const COMPACT_FRAME_DELAY: u64 = 2;
+/// Drop stale entries whose post-build size never arrived after this many frames.
+const COMPACT_STALE_FRAMES: u64 = 240;
+
+fn worth_compacting(original: u64, compacted_aligned: u64) -> bool {
+    original >= COMPACT_MIN_BYTES
+        && compacted_aligned >= 256
+        && compacted_aligned < original
+        && (original - compacted_aligned) >= 1024
+        && compacted_aligned.saturating_mul(10) <= original.saturating_mul(9)
+}
+
+struct PendingCompact {
+    dest: u64,
+    gpu: u64,
+    size: u64,
+    built_frame: u64,
+    post: (Arc<PostBuild>, u32),
+}
+
+static PENDING_COMPACT: Mutex<VecDeque<PendingCompact>> = Mutex::new(VecDeque::new());
+static PENDING_COMPACT_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static AUTO_COMPACT_LOGGED: std::sync::Once = std::sync::Once::new();
+
+fn enqueue_rehydrated_compacts(items: Vec<PendingCompact>) {
+    if items.is_empty() {
+        return;
+    }
+    let mut q = PENDING_COMPACT.lock().unwrap_or_else(|e| e.into_inner());
+    q.extend(items);
+    PENDING_COMPACT_LEN.store(q.len(), Ordering::Release);
+}
+
+/// Asynchronously compacts previously rehydrated world BLASes whose GPU post-build
+/// compacted size has already landed, moving them into smaller `SLABS` leases
+/// right before any TLAS build on `l` reads [`live()`].
+fn compact_rehydrated_pending(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
+    if PENDING_COMPACT_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let now = crate::frame::current();
+    let mut candidates: Vec<(PendingCompact, u64)> = Vec::new();
+    {
+        let mut q = PENDING_COMPACT.lock().unwrap_or_else(|e| e.into_inner());
+        let to_scan = q.len().min(MAX_COMPACT_SCAN);
+        for _ in 0..to_scan {
+            if candidates.len() >= MAX_COMPACT_PER_CALL {
+                break;
+            }
+            let Some(entry) = q.pop_front() else { break };
+            if now < entry.built_frame.saturating_add(COMPACT_FRAME_DELAY) {
+                q.push_back(entry);
+                continue;
+            }
+            let raw = Structure::qword(&entry.post);
+            if raw == 0 {
+                if now <= entry.built_frame.saturating_add(COMPACT_STALE_FRAMES) {
+                    q.push_back(entry);
+                }
+                continue;
+            }
+            let aligned = raw.max(256).next_multiple_of(256);
+            if worth_compacting(entry.size, aligned) {
+                candidates.push((entry, aligned));
+            }
+        }
+        PENDING_COMPACT_LEN.store(q.len(), Ordering::Release);
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    // Check live map entries and allocate smaller `SLABS` leases without nesting
+    // `MAP` and `SLABS` locks.
+    let mut ready_ops: Vec<(PendingCompact, u64, Arc<Lease>)> = Vec::new();
+    for (entry, aligned) in candidates {
+        let still_eligible = map_read().as_ref().is_some_and(|m| {
+            m.get(&entry.dest).is_some_and(|s| {
+                !s.top && s.gpu == entry.gpu && s.compactable && s.lease.is_some() && aligned < s.size
+            })
+        });
+        if !still_eligible {
+            continue;
+        }
+        let Some(new_lease) = Lease::take(aligned).map(Arc::new) else {
+            break;
+        };
+        ready_ops.push((entry, aligned, new_lease));
+    }
+    if ready_ops.is_empty() {
+        return;
+    }
+    // Atomically swap verified entries in `MAP`, keeping `old_lease` alive until
+    // the GPU copy + any earlier TLAS finishes (so `Lease::drop` never runs under `MAP`).
+    struct ConfirmedCompact {
+        old_resource: ID3D12Resource,
+        old_gpu: u64,
+        old_lease: Arc<Lease>,
+        new_lease: Arc<Lease>,
+        old_size: u64,
+        new_size: u64,
+    }
+    let mut confirmed: Vec<ConfirmedCompact> = Vec::with_capacity(ready_ops.len());
+    let mut unused_leases: Vec<Arc<Lease>> = Vec::new();
+    {
+        let mut m = map();
+        let Some(m) = m.as_mut() else {
+            drop(m);
+            drop(ready_ops);
+            return;
+        };
+        for (entry, aligned, new_lease) in ready_ops {
+            let Some(prev) = m.get(&entry.dest) else {
+                unused_leases.push(new_lease);
+                continue;
+            };
+            if prev.top
+                || prev.gpu != entry.gpu
+                || !prev.compactable
+                || aligned >= prev.size
+                || prev.lease.is_none()
+            {
+                unused_leases.push(new_lease);
+                continue;
+            }
+            let old_resource = prev.resource.clone();
+            let old_gpu = prev.gpu;
+            let old_size = prev.size;
+            let old_lease = prev.lease.clone().unwrap();
+            let replacement = Structure {
+                resource: new_lease.resource.clone(),
+                gpu: new_lease.gpu,
+                size: aligned,
+                lease: Some(new_lease.clone()),
+                span: None,
+                top: false,
+                updatable: prev.updatable,
+                build_flags: prev.build_flags & !ALLOW_COMPACTION,
+                geom_sig: prev.geom_sig,
+                holds: prev.holds.clone(),
+                range: prev.range.clone(),
+                ranges: prev.ranges.clone(),
+                compactable: false,
+                compacted: None,
+                updated: None,
+            };
+            put(m, entry.dest, replacement);
+            confirmed.push(ConfirmedCompact {
+                old_resource,
+                old_gpu,
+                old_lease,
+                new_lease,
+                old_size,
+                new_size: aligned,
+            });
+        }
+    }
+    drop(unused_leases);
+    if confirmed.is_empty() {
+        return;
+    }
+    // Deduplicate scoped UAV barriers across shared slab buffers.
+    let mut seen_before: crate::host::FastSet<usize> = crate::host::FastSet::default();
+    let mut before_barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(confirmed.len() * 2);
+    let mut seen_after: crate::host::FastSet<usize> = crate::host::FastSet::default();
+    let mut after_barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(confirmed.len());
+    for op in &confirmed {
+        if seen_before.insert(op.old_resource.as_raw() as usize) {
+            before_barriers.push(pool_uav_barrier(&op.old_resource));
+        }
+        if seen_before.insert(op.new_lease.resource.as_raw() as usize) {
+            before_barriers.push(pool_uav_barrier(&op.new_lease.resource));
+        }
+        if seen_after.insert(op.new_lease.resource.as_raw() as usize) {
+            after_barriers.push(pool_uav_barrier(&op.new_lease.resource));
+        }
+    }
+    l.note_rt_write();
+    // SAFETY: an open list; all source/destination slab resources and leases are
+    // held alive by `l` below until this submission finishes.
+    unsafe {
+        if !before_barriers.is_empty() {
+            l4.ResourceBarrier(&before_barriers);
+        }
+        for op in &confirmed {
+            l4.CopyRaytracingAccelerationStructure(
+                op.new_lease.gpu,
+                op.old_gpu,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+            );
+        }
+        if !after_barriers.is_empty() {
+            l4.ResourceBarrier(&after_barriers);
+        }
+    }
+    let mut saved_from = 0u64;
+    let mut saved_to = 0u64;
+    let count = confirmed.len() as u64;
+    for op in confirmed {
+        saved_from += op.old_size;
+        saved_to += op.new_size;
+        l.keep(&op.old_resource);
+        l.keep(&op.new_lease.resource);
+        l.hold(Box::new([op.old_lease, op.new_lease]));
+    }
+    C[C_COMPACTED].fetch_add(count, Ordering::Relaxed);
+    C[C_COMPACTED_FROM].fetch_add(saved_from, Ordering::Relaxed);
+    C[C_COMPACTED_TO].fetch_add(saved_to, Ordering::Relaxed);
+    AUTO_COMPACT_LOGGED.call_once(|| {
+        tracing::info!(
+            batch = count,
+            from_kb = saved_from / 1024,
+            to_kb = saved_to / 1024,
+            "host ray tracing: async world BLAS compaction active (first batch compacted)"
+        );
+    });
 }
 
 /// D3D12 inputs of a structure: `count` instances at `instances` for a top level, `geometries`
@@ -3520,6 +3813,8 @@ mod indexed_table_tests {
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
+    // Compact ready static world BLASes BEFORE any TLAS build in this call reads `live()`.
+    compact_rehydrated_pending(l, &l4);
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
         return false;
@@ -3731,6 +4026,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
+    // Static rehydrated world BLASes built with `ALLOW_COMPACTION` to compact asynchronously
+    // once their GPU post-build size lands.
+    let mut new_compacts: Vec<PendingCompact> = Vec::new();
+    let built_frame = crate::frame::current();
     {
         let mut table_cursor = 0;
         for (k, job) in jobs.iter_mut().enumerate() {
@@ -3919,6 +4218,22 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 (slot, None, false)
             };
             let stored_compactable = compactable_after_build(flags, updating, prev_compactable);
+            if rehydrate
+                && !job.top
+                && !updating
+                && stored_compactable
+                && size >= COMPACT_MIN_BYTES
+                && lease.is_some()
+                && let Some(post_slot) = compacted.clone()
+            {
+                new_compacts.push(PendingCompact {
+                    dest: job.dest,
+                    gpu,
+                    size,
+                    built_frame,
+                    post: post_slot,
+                });
+            }
             put(
                 m,
                 job.dest,
@@ -4084,6 +4399,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
+    enqueue_rehydrated_compacts(new_compacts);
     give_sizes(l, post.as_ref(), &jobs, &descs);
     if let Some(scratch) = &scratch {
         l.keep(scratch);

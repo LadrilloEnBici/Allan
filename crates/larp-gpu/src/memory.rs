@@ -61,8 +61,12 @@ const PAGE: u64 = 1 << 16;
 const SECTION: u64 = crate::pieces::LARGE;
 
 struct Memory {
-    /// Buffer, its mapping, its GPU address.
+    /// Buffer (card-mapped, Virtual-ReBAR GDDR6 mirror, or shared), its CPU
+    /// write mapping, its GPU address.
     directory: (ID3D12Resource, *mut u32, u64),
+    /// Optional Virtual-ReBAR dirty-page mirror keeping the upload staging
+    /// buffer alive and syncing modified 4 KiB pages into GDDR6.
+    directory_vbar: Option<Arc<crate::vbar::DirtyTable>>,
     /// What the CPU wrote to the directory, two dwords a page: read here,
     /// not through the mapping (shaders never write the directory, and a
     /// directory in the card's memory is slow to read from the CPU).
@@ -175,7 +179,7 @@ impl Memory {
         // there: every access of a shader that walks a structure reads it
         // first, and the next node's address waits for the read. In the
         // PC's memory each was a trip over the bus.
-        let directory = match host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4) {
+        let (directory, directory_vbar) = match host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4) {
             Some((buffer, data)) => {
                 crate::host::name(&buffer, || "title memory by address: directory, in the card's memory".into());
                 // SAFETY: a fresh mapping of that many bytes.
@@ -183,13 +187,25 @@ impl Memory {
                 // SAFETY: a live buffer.
                 let gpu = unsafe { buffer.GetGPUVirtualAddress() };
                 tracing::debug!("title memory by address: the directory is in the card's memory");
-                (buffer, data.cast::<u32>(), gpu)
+                ((buffer, data.cast::<u32>(), gpu), None)
             }
             None => {
-                tracing::debug!(
-                    "title memory by address: the host maps no buffer in the card's memory; the directory is in the PC's"
-                );
-                make(dwords, "directory")?
+                if crate::vbar::enabled(host)
+                    && let Some(table) = crate::vbar::DirtyTable::new(
+                        host,
+                        crate::hostmem::Pool::Bind,
+                        dwords * 4,
+                        "title memory by address: directory",
+                    )
+                {
+                    tracing::debug!("title memory by address: the directory uses Virtual-ReBAR GDDR6 shadow");
+                    ((table.vram().clone(), table.data().cast::<u32>(), table.vram_gpu()), Some(table))
+                } else {
+                    tracing::debug!(
+                        "title memory by address: the host maps no buffer in the card's memory; the directory is in the PC's"
+                    );
+                    (make(dwords, "directory")?, None)
+                }
             }
         };
         #[cfg(feature = "diagnostics")]
@@ -205,6 +221,7 @@ impl Memory {
         let faults = make(fault_dwords, "faults")?;
         Some(Memory {
             directory,
+            directory_vbar,
             entries: vec![0; dwords as usize],
             faults,
             copies: Vec::new(),
@@ -345,6 +362,9 @@ impl Memory {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             entry.write_volatile(n);
         }
+        if let Some(vbar) = &self.directory_vbar {
+            vbar.mark_range(at * 4, 8);
+        }
     }
 
     /// Empties directory entry `page`: the number first, so that a shader
@@ -359,6 +379,9 @@ impl Memory {
             entry.write_volatile(0);
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             entry.add(1).write_volatile(0);
+        }
+        if let Some(vbar) = &self.directory_vbar {
+            vbar.mark_range(at * 4, 8);
         }
     }
 

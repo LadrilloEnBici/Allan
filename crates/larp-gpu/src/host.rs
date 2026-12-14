@@ -375,10 +375,12 @@ pub(crate) enum CopyClass {
     Taken = 2,
     /// Pieces' bytes (`crate::pieces`, [`Host::pieces_send`]).
     Pieces = 3,
+    /// Virtual-ReBAR list scratch chunks (`crate::vbar`, [`Host::vbar_scratch_send`]).
+    Scratch = 4,
 }
 
 /// How many [`CopyClass`]es there are.
-const COPY_CLASSES: usize = 4;
+const COPY_CLASSES: usize = 5;
 
 /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
 /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
@@ -503,10 +505,17 @@ pub(crate) fn copy_line(frames: f64) {
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
-    let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
+    let [h, o, t, w, s] = [
+        CopyClass::Heap,
+        CopyClass::Object,
+        CopyClass::Taken,
+        CopyClass::Pieces,
+        CopyClass::Scratch,
+    ]
+    .map(class);
     tracing::debug!(
         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
-         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
+         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}), of vbar scratch {:.1} ({:.2}); {:.1} lists, {:.1} fence \
          signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
         h.0,
         h.1,
@@ -516,6 +525,8 @@ pub(crate) fn copy_line(frames: f64) {
         t.1,
         w.0,
         w.1,
+        s.0,
+        s.1,
         n(c[COPY_LIST_COUNT]),
         n(c[COPY_SIGNAL_COUNT]),
         n(waits[0]),
@@ -2762,20 +2773,56 @@ impl Drop for Counted {
     }
 }
 
-/// A chunk of upload memory for lists' scratch data: the buffer, its
-/// mapping and its host GPU address.
+/// A chunk of scratch memory for lists: GPU-read `buffer` (native `GPU_UPLOAD`,
+/// Virtual-ReBAR `DEFAULT` GDDR6 mirror, or plain `UPLOAD`), optional `UPLOAD`
+/// `staging` when Virtual-ReBAR mirrors it into GDDR6, CPU write pointer `data`,
+/// and `buffer`'s host GPU address.
 struct Chunk {
     buffer: ID3D12Resource,
+    staging: Option<ID3D12Resource>,
     data: usize,
     gpu: u64,
-    /// In a GPU upload heap ([`SCRATCH_ON_CARD`]): the card may copy into it
-    /// ([`fill_late`]); an upload heap's buffer may only be read.
+    /// Exact high-water bytes written into this chunk by its current list.
+    used: u64,
+    /// GDDR6 mirror bytes accounted in `VBAR_CHUNKS_BYTES` (0 if non-vbar).
+    vbar_bytes: u64,
+    /// In device-local memory (native `GPU_UPLOAD` or Virtual-ReBAR `DEFAULT`):
+    /// the card may copy into `buffer` ([`fill_late`]); a plain upload heap
+    /// buffer may only be read.
     card: bool,
 }
 
-// SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
+// SAFETY: D3D12 resources (free-threaded) and persistent upload mapping,
 // written only by the list that holds the chunk.
 unsafe impl Send for Chunk {}
+
+/// Live bytes of Virtual-ReBAR GDDR6 scratch chunk mirrors (in use + spare).
+static VBAR_CHUNKS_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Idle spare bytes of Virtual-ReBAR GDDR6 scratch chunk mirrors.
+static VBAR_SPARE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        if self.vbar_bytes != 0 {
+            VBAR_CHUNKS_BYTES.fetch_sub(self.vbar_bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+fn try_reserve_vbar_chunk(size: u64) -> bool {
+    let cap = crate::vbar::scratch_vram_cap();
+    let mut cur = VBAR_CHUNKS_BYTES.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = cur.checked_add(size) else { return false };
+        if next > cap {
+            return false;
+        }
+        match VBAR_CHUNKS_BYTES.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
 
 /// Upload chunks handed out front to back: the chunks (each with its
 /// bytes), the one in use and the bytes used in it.
@@ -2880,29 +2927,73 @@ static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
-    if let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
-    {
+    if let Some(mut chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size) {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
+        if chunk.vbar_bytes != 0 {
+            VBAR_SPARE_BYTES.fetch_sub(chunk.vbar_bytes, Ordering::Relaxed);
+        }
+        chunk.used = 0;
         return Some(chunk);
     }
-    let (buffer, data) = scratch_buffer(host, size)?;
+    if let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size) {
+        crate::made::at("card-mapped buffer", size);
+        SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
+        SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
+        name(&buffer, || "list scratch".into());
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        ALIVE[1].fetch_add(1, Ordering::Relaxed);
+        ALIVE[2].fetch_add(size, Ordering::Relaxed);
+        return Some(Chunk {
+            buffer,
+            staging: None,
+            data: data as usize,
+            gpu,
+            used: 0,
+            vbar_bytes: 0,
+            card: true,
+        });
+    }
+    if crate::vbar::enabled(host) && try_reserve_vbar_chunk(size) {
+        if let Some((upload, data)) = host.upload_buffer(Pool::Bind, size)
+            && let Some(vram) = host.card_readonly_buffer(Pool::Bind, size)
+        {
+            name(&upload, || "list scratch vbar staging".into());
+            name(&vram, || "list scratch vbar GDDR6".into());
+            // SAFETY: a live buffer.
+            let gpu = unsafe { vram.GetGPUVirtualAddress() };
+            SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
+            SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
+            ALIVE[1].fetch_add(1, Ordering::Relaxed);
+            ALIVE[2].fetch_add(size, Ordering::Relaxed);
+            return Some(Chunk {
+                buffer: vram,
+                staging: Some(upload),
+                data: data as usize,
+                gpu,
+                used: 0,
+                vbar_bytes: size,
+                card: true,
+            });
+        }
+        VBAR_CHUNKS_BYTES.fetch_sub(size, Ordering::Relaxed);
+    }
+    let (buffer, data) = host.upload_buffer(Pool::Bind, size)?;
     name(&buffer, || "list scratch".into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    // SAFETY: as above; a plain query.
-    let card = unsafe {
-        let mut heap = D3D12_HEAP_PROPERTIES::default();
-        buffer.GetHeapProperties(Some(&mut heap), None).is_ok() && heap.Type.0 == 5 // GPU_UPLOAD
-    };
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
     Some(Chunk {
         buffer,
+        staging: None,
         data: data as usize,
         gpu,
-        card,
+        used: 0,
+        vbar_bytes: 0,
+        card: false,
     })
 }
 
@@ -2913,14 +3004,28 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     if chunks.is_empty() {
         return;
     }
+    let vbar_spare_cap = crate::vbar::scratch_spare_cap();
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-        for (chunk, size) in chunks {
+        for (mut chunk, size) in chunks {
+            chunk.used = 0;
+            let keep_vbar = chunk.vbar_bytes == 0
+                || VBAR_SPARE_BYTES.load(Ordering::Relaxed).saturating_add(chunk.vbar_bytes) <= vbar_spare_cap;
+            if !keep_vbar {
+                ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+                ALIVE[2].fetch_sub(size, Ordering::Relaxed);
+                freed.push(chunk);
+                continue;
+            }
+            let vb = chunk.vbar_bytes;
             match spare.give(chunk, size, SPARE_MOST) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
+                    if vb != 0 {
+                        VBAR_SPARE_BYTES.fetch_add(vb, Ordering::Relaxed);
+                    }
                 }
                 Some(chunk) => {
                     ALIVE[1].fetch_sub(1, Ordering::Relaxed);
@@ -7202,6 +7307,144 @@ impl Host {
         keep_small(number, (lease, list), held);
     }
 
+    /// Syncs dirty 4 KiB pages of Virtual-ReBAR GDDR6 tables (`SLOT_SHIFTS` `t253`,
+    /// `SLOT_STRIDES` `t255`, `memory::directory`, and RT `LIVE_SLAB`) before GPU
+    /// execution. Fast-paths to a single atomic load when no slot changed.
+    fn vbar_tables_send(&self, number: u64, coalesce: Option<&mut PreludeSends>) {
+        if !crate::vbar::has_dirty_tables() {
+            return;
+        }
+        let pending = crate::vbar::take_table_copies();
+        if pending.is_empty() {
+            return;
+        }
+        let _zone = larp_tracy::zone!("vbar_tables_send");
+        // Order behind any in-flight compute work that could be reading these
+        // global shader tables; zero-cost no-op when no compute flight is live.
+        self.graphics_send(crate::queues::SEND_COPIES, |_| true);
+        let Some((lease, list)) = self.small_list() else {
+            fail(format_args!("no host list to sync Virtual-ReBAR GDDR6 tables"));
+        };
+        let ahead = coalesce.is_none();
+        crate::cardzones::layer(&list, ahead, "layer: Virtual-ReBAR GDDR6 table sync");
+        let mut total_spans = 0u64;
+        let mut total_bytes = 0u64;
+        // SAFETY: the list's last submission finished; every `DirtyTable` in `pending`
+        // keeps both its `upload` and `vram` buffers alive via `retire(pending)`.
+        let sent = unsafe {
+            (|| -> windows::core::Result<()> {
+                for (table, spans) in &pending {
+                    for &(offset, len) in spans {
+                        list.CopyBufferRegion(table.vram(), offset, table.upload(), offset, len);
+                        total_spans += 1;
+                        total_bytes += len;
+                    }
+                }
+                if !ahead {
+                    // Coalesced into the submission's `ExecuteCommandLists` batch:
+                    // transition back to `COMMON` so subsequent lists in the same
+                    // batch observe the copied bytes cleanly in L1/L2.
+                    let to_common: Vec<D3D12_RESOURCE_BARRIER> = pending
+                        .iter()
+                        .map(|(table, _)| {
+                            transition(table.vram(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)
+                        })
+                        .collect();
+                    if !to_common.is_empty() {
+                        list.ResourceBarrier(&to_common);
+                    }
+                }
+                crate::cardzones::layer_close(&list);
+                crate::submitzones::host(|| -> windows::core::Result<()> {
+                    list.Close()?;
+                    if let Some(batch) = coalesce {
+                        batch.push(list.cast()?);
+                    } else {
+                        crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })()
+        };
+        if let Err(e) = sent {
+            fail(format_args!("Virtual-ReBAR table sync could not be submitted ({e})"));
+        }
+        if ahead {
+            self.card_sent(crate::queues::GRAPHICS);
+        } else {
+            crate::cardzones::layer_prepend(&list, crate::queues::GRAPHICS);
+        }
+        self.sends_made.store(true, Ordering::Relaxed);
+        crate::vbar::note_table_sync(total_spans, total_bytes);
+        retire(pending);
+        keep_small(number, (lease, list), Vec::new());
+    }
+
+    /// DMA-copies used bytes of Virtual-ReBAR dual-backed list scratch chunks from
+    /// `UPLOAD` staging into `DEFAULT` GDDR6 on the copy queue, strictly before
+    /// `signal_copies()` / `behind_copies(queue)` orders the submission behind it.
+    fn vbar_scratch_send(&self, number: u64, queue: usize, runs: &[&HostList]) {
+        if !crate::vbar::enabled(self) {
+            return;
+        }
+        let mut items: Vec<(ID3D12Resource, ID3D12Resource, u64)> = Vec::new();
+        let mut seen: FastMap<usize, usize> = FastMap::default();
+        let mut any_repeat = false;
+        for list in runs {
+            if !list.has_dirty(DIRTY_SCRATCH) {
+                continue;
+            }
+            let repeat = list.repeat().again;
+            let s = list.scratch.lock().unwrap_or_else(|e| e.into_inner());
+            for (chunk, _) in &s.chunks {
+                if chunk.used == 0 {
+                    continue;
+                }
+                let Some(staging) = &chunk.staging else {
+                    continue;
+                };
+                any_repeat |= repeat;
+                let key = chunk.buffer.as_raw() as usize;
+                match seen.get(&key).copied() {
+                    Some(idx) => {
+                        items[idx].2 = items[idx].2.max(chunk.used);
+                    }
+                    None => {
+                        seen.insert(key, items.len());
+                        items.push((chunk.buffer.clone(), staging.clone(), chunk.used));
+                    }
+                }
+            }
+        }
+        if items.is_empty() {
+            return;
+        }
+        // Flush CPU write-combining buffers for staging uploads before Copy Engine reads.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if any_repeat {
+            // A closed list submitted again without reset could still be read on `queue`.
+            let prev = self.signalled[queue].load(Ordering::Acquire);
+            // SAFETY: our copy queue and `queue`'s fence.
+            if prev > 0 && unsafe { self.fences[queue].GetCompletedValue() } < prev {
+                let _ = unsafe { self.copy_queue.Wait(&self.fences[queue], prev) };
+            }
+        }
+        let copies: Vec<CopyUp<&ID3D12Resource>> = items
+            .iter()
+            .map(|(vram, staging, used)| CopyUp {
+                class: CopyClass::Scratch,
+                to: vram,
+                from: staging,
+                offset: 0,
+                at: 0,
+                len: *used,
+            })
+            .collect();
+        self.copy_send(number, &copies);
+        retire(items);
+    }
+
     /// Drains the fed heap during preparation and again before recording the
     /// queue dependencies. Keep the ordering of the two drains even when one
     /// scatters on graphics and the other uploads on the copy queue.
@@ -10624,6 +10867,10 @@ impl Host {
         if crate::heapfeed::queued() {
             self.heap_send(this_submission, prelude_sends.as_mut());
         }
+        // Virtual-ReBAR: DMA-upload active scratch chunks to GDDR6 on the copy queue
+        // and sync any dirty 4 KiB pages of `t253`/`t255`/`directory`/`LIVE_SLAB`.
+        self.vbar_scratch_send(this_submission, queue, runs);
+        self.vbar_tables_send(this_submission, prelude_sends.as_mut());
         // Signal after the copy uploads so the fence can complete during
         // tile mapping and the rest of submission preparation.
         self.signal_copies();
@@ -12606,9 +12853,12 @@ impl HostList {
             s.used = 0;
             at = 0;
         }
-        let (data, gpu) = (s.chunks[s.current].0.data, s.chunks[s.current].0.gpu);
-        s.used = at + len;
-        let place = place.then(|| (lent(&s.chunks[s.current].0.buffer), at));
+        let cur = s.current;
+        let (data, gpu) = (s.chunks[cur].0.data, s.chunks[cur].0.gpu);
+        let used = at + len;
+        s.used = used;
+        s.chunks[cur].0.used = used;
+        let place = place.then(|| (lent(&s.chunks[cur].0.buffer), at));
         Some((place, gpu + at, (data + at as usize) as *mut u8))
     }
 
@@ -15574,6 +15824,53 @@ impl Host {
             )),
             Err(e) => {
                 tracing::warn!(error = %e, size, "host buffers: no buffer in the card's memory that the CPU maps");
+                None
+            }
+        }
+    }
+
+    /// A device-local read-only buffer in `DEFAULT` VRAM (`D3D12_RESOURCE_FLAG_NONE`)
+    /// starting in `COMMON` state, used by Virtual-ReBAR GDDR6 mirrors (`crate::vbar`)
+    /// so read-only shader tables and scratch chunks use full GDDR6 + L1/TEX cache paths.
+    #[track_caller]
+    pub(crate) fn card_readonly_buffer(&self, pool: Pool, size: u64) -> Option<ID3D12Resource> {
+        crate::made::at("card readonly buffer", size);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(size, Ordering::Relaxed);
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a device-local buffer.
+        let made = unsafe {
+            self.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut buffer,
+            )
+        };
+        match made {
+            Ok(()) => buffer.inspect(|b| {
+                crate::hostmem::committed(pool, &heap, b);
+                note_buffer("card readonly", b, size);
+            }),
+            Err(e) => {
+                tracing::warn!(error = %e, size, "host buffers: no card readonly buffer");
                 None
             }
         }

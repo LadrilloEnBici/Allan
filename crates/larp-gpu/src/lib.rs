@@ -91,6 +91,7 @@ pub mod radiance_cascades;
 pub mod rt_throttle;
 pub mod rtgi_scan;
 pub mod vrs;
+mod vbar;
 mod finals;
 pub mod cardzones;
 mod fillclose;

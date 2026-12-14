@@ -71,9 +71,10 @@ pub(crate) struct HostHeap {
     too_long: std::sync::atomic::AtomicU32,
     /// View heaps: the bytes per element of the buffer view at each title
     /// slot, for shaders that pick a buffer by an index they compute
-    /// (`larp_shader::emit::SLOT_STRIDES`): an upload buffer of
-    /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
-    strides: Option<(ID3D12Resource, u64, usize)>,
+    /// (`larp_shader::emit::SLOT_STRIDES`): a card-mapped, Virtual-ReBAR GDDR6
+    /// mirrored, or upload buffer of `SLOT_STRIDES_COUNT` dwords, its GPU
+    /// address, CPU write mapping, and optional Virtual-ReBAR dirty tracker.
+    strides: Option<(ID3D12Resource, u64, usize, Option<std::sync::Arc<crate::vbar::DirtyTable>>)>,
     /// View heaps: the bytes (0, 4, 8 or 12) by which the raw buffer view
     /// at each host slot begins before the console's view it was made from
     /// (`larp_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
@@ -441,26 +442,42 @@ impl HostHeap {
             (!sampler)
                 .then(|| {
                     let bytes = u64::from(larp_shader::emit::SLOT_STRIDES_COUNT) * 4;
-                    // Read by shaders, only written by the CPU: in the card's
-                    // memory, as the lists' scratch memory.
-                    let made = host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes);
-                    let (buffer, data) = match made {
-                        Some(made) => made,
-                        None => host.upload_buffer(crate::hostmem::Pool::Bind, bytes)?,
-                    };
+                    // Read by shaders, only written by the CPU: in native GPU_UPLOAD_HEAP
+                    // when ReBAR is available, else mirrored into DEFAULT-heap GDDR6 via
+                    // Virtual-ReBAR (`crate::vbar`) so L2 misses never cross PCIe.
+                    if let Some((buffer, data)) = host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes) {
+                        // SAFETY: the buffer's whole mapping; a live buffer.
+                        let gpu = unsafe {
+                            std::ptr::write_bytes(data, 0, bytes as usize);
+                            buffer.GetGPUVirtualAddress()
+                        };
+                        crate::host::name(&buffer, || what.to_owned());
+                        return Some((buffer, gpu, data as usize, None));
+                    }
+                    if crate::vbar::enabled(host)
+                        && let Some(dirty) = crate::vbar::DirtyTable::new(host, crate::hostmem::Pool::Bind, bytes, what)
+                    {
+                        return Some((dirty.vram().clone(), dirty.vram_gpu(), dirty.data() as usize, Some(dirty)));
+                    }
+                    let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Bind, bytes)?;
                     // SAFETY: the buffer's whole mapping; a live buffer.
                     let gpu = unsafe {
                         std::ptr::write_bytes(data, 0, bytes as usize);
                         buffer.GetGPUVirtualAddress()
                     };
                     crate::host::name(&buffer, || what.to_owned());
-                    Some((buffer, gpu, data as usize))
+                    Some((buffer, gpu, data as usize, None))
                 })
                 .flatten()
         };
         let strides = table("element strides by view heap slot");
-        let shifts = table("raw view shifts by view heap slot")
-            .map(|(buffer, gpu, data)| (gpu, std::sync::Arc::new(Shifts::new(buffer, data as *mut u32))));
+        let shifts = table("raw view shifts by view heap slot").map(|(buffer, gpu, data, dirty)| {
+            let s = match dirty {
+                Some(table) => Shifts::new_vbar(table),
+                None => Shifts::new(buffer, data as *mut u32),
+            };
+            (gpu, std::sync::Arc::new(s))
+        });
         // A view heap: [0, count) the title's, `title_null` null, the single
         // slots, the staged views, null to the end.
         let (dynamic, dynamic_base) = if sampler {
@@ -1458,13 +1475,16 @@ impl HostHeap {
         let stride = view.and_then(view_stride);
         let kind = view.map_or(0, view_kind);
         let stride_val = stride.unwrap_or(0) | kind;
-        if let Some((_, _, data)) = &self.strides
+        if let Some((_, _, data, dirty)) = &self.strides
             && index < larp_shader::emit::SLOT_STRIDES_COUNT
         {
             if self.mirror.as_ref().is_none_or(|m| m.stride_changes(index, stride_val)) {
                 // SAFETY: inside the mapping; shaders read it while we write (a
                 // dword, either value is one the slot had).
                 unsafe { (*data as *mut u32).add(index as usize).write_volatile(stride_val) };
+                if let Some(vbar) = dirty {
+                    vbar.mark_dword(index);
+                }
             }
         }
         if stride.is_none() && self.mirror.as_ref().is_some_and(|m| !m.is_buffer(index)) {
@@ -2521,15 +2541,19 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
 /// dword is stored only when its slot's shift changes, and the table is
 /// never read back.
 pub(crate) struct Shifts<B = ID3D12Resource> {
-    /// Backing resource owning the mapped memory at `card`, kept alive for as
-    /// long as any `Arc<Shifts>` (including `stage::REGION`) exists (larp #5488).
+    /// Backing resource owning the mapped memory at `card` (or the GDDR6 mirror
+    /// when Virtual-ReBAR is active), kept alive for as long as any `Arc<Shifts>`
+    /// (including `stage::REGION`) exists (larp #5488).
     buffer: B,
     card: *mut u32,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
     held: Box<[std::sync::atomic::AtomicU8]>,
+    /// Optional Virtual-ReBAR dirty-page mirror keeping the upload staging buffer
+    /// alive and syncing modified 4 KiB pages into GDDR6 before GPU execution.
+    dirty: Option<std::sync::Arc<crate::vbar::DirtyTable>>,
 }
-// SAFETY: `buffer` owns the mapping for as long as `Shifts` lives; a slot's
-// dword has one writer at a time ([`write_shift`]).
+// SAFETY: `buffer` (and `dirty` when present) owns the mapping for as long as
+// `Shifts` lives; a slot's dword has one writer at a time ([`write_shift`]).
 unsafe impl Send for Shifts<ID3D12Resource> {}
 // SAFETY: as above.
 unsafe impl Sync for Shifts<ID3D12Resource> {}
@@ -2544,7 +2568,18 @@ impl<B> Shifts<B> {
     /// `SLOT_STRIDES_COUNT` dwords of zero.
     fn new(buffer: B, card: *mut u32) -> Self {
         let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { buffer, card, held }
+        Self { buffer, card, held, dirty: None }
+    }
+}
+
+impl Shifts<ID3D12Resource> {
+    /// Over a Virtual-ReBAR [`crate::vbar::DirtyTable`]: GPU reads `vram`, CPU writes
+    /// `upload`, and changed slots mark their 4 KiB page dirty for pre-submit DMA sync.
+    fn new_vbar(table: std::sync::Arc<crate::vbar::DirtyTable>) -> Self {
+        let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        let buffer = table.vram().clone();
+        let card = table.data().cast::<u32>();
+        Self { buffer, card, held, dirty: Some(table) }
     }
 }
 
@@ -2569,6 +2604,9 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
     unsafe { shifts.card.add(index as usize).write_volatile(shift) };
+    if let Some(dirty) = &shifts.dirty {
+        dirty.mark_dword(index);
+    }
 }
 
 /// The report's line (diagnostics builds).

@@ -146,6 +146,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
+    "LARP_RT_POSITIONS",
+    "LARP_RT_FAST_TRACE",
+    "LARP_RT_COMPACT_REHYDRATED",
+    "LARP_VIRTUAL_REBAR",
+    "LARP_VBAR_SCRATCH_MB",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
