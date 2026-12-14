@@ -596,23 +596,23 @@ mod sampler {
         if bytes >= 1 << 30 { format!("{:.1} GB", gb(bytes)) } else { format!("{} MB", bytes >> 20) }
     }
 
-    /// A pool's colour, harmonized with the VODKA launcher theme palette.
+    /// A pool's colour, harmonized with Allan's Material Design 3 dark tonal palette.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [0xf9, 0x73, 0x16],   // Ember orange
-            Pool::Textures => [0xfb, 0xbf, 0x24],   // Warm amber
-            Pool::Copies => [0x4a, 0xde, 0x80],     // Ready green
-            Pool::FedHeap => [0x38, 0xbd, 0xf8],    // Crisp sky
-            Pool::Geometry => [0xc0, 0x84, 0xfc],   // Soft violet
-            Pool::RayTracing => [0xf8, 0x71, 0x71], // Coral red
-            Pool::Bind => [0x2d, 0xd4, 0xbf],       // Teal
-            Pool::FrameGen => [0xf4, 0x72, 0xb6],   // Rose
-            Pool::Sharpen => [0x86, 0xef, 0xac],    // Mint
-            Pool::RayReconstruction => [0x81, 0x8c, 0xf8], // Periwinkle
-            Pool::Upload => [0xa3, 0xe6, 0x35],     // Lime
-            Pool::ReadBack => [0xd6, 0xb2, 0x8a],   // Sand
-            Pool::Diagnostics => [0xa8, 0x9f, 0x96],// Warm stone
-            Pool::AliasPool => [0xfd, 0xe0, 0x47],  // Bright gold
+            Pool::Streamed => [0xff, 0x6e, 0x66],   // Allan coral
+            Pool::Textures => [0xff, 0xc1, 0x5e],   // Sunset amber
+            Pool::Copies => [0x4e, 0xe6, 0xab],     // M3 mint
+            Pool::FedHeap => [0x5f, 0xd0, 0xf5],    // Allan sky-blue tie
+            Pool::Geometry => [0xc4, 0x9b, 0xff],   // Soft lavender
+            Pool::RayTracing => [0xff, 0x70, 0xba], // Vice magenta
+            Pool::Bind => [0x4b, 0xd6, 0xc8],       // Aqua teal
+            Pool::FrameGen => [0xf5, 0x82, 0xc0],   // Orchid pink
+            Pool::Sharpen => [0x86, 0xef, 0xac],    // Soft mint
+            Pool::RayReconstruction => [0x8e, 0x9c, 0xff], // Periwinkle
+            Pool::Upload => [0xb5, 0xe8, 0x68],     // Sage lime
+            Pool::ReadBack => [0xdf, 0xba, 0x96],   // Warm sand
+            Pool::Diagnostics => [0x96, 0x89, 0xad],// Muted plum
+            Pool::AliasPool => [0xff, 0xdf, 0x70],  // Warm gold
         }
     }
 

@@ -4679,8 +4679,8 @@ function mountShell(): void {
           <div class="wordmark" data-tauri-drag-region aria-label="Allan">
             <img class="wordmark-mark" src="${allanMark}" alt="Allan" draggable="false" data-tauri-drag-region />
             <div class="wordmark-meta" data-tauri-drag-region>
-              <span class="wordmark-name" data-tauri-drag-region>ALLAN</span>
-              <span class="wordmark-sub" data-tauri-drag-region>GTAVI LAYER</span>
+              <span class="wordmark-name" data-tauri-drag-region>Allan</span>
+              <span class="wordmark-sub" data-tauri-drag-region>GTA VI Runtime</span>
             </div>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
@@ -4709,7 +4709,7 @@ function mountShell(): void {
               </div>
             </div>
             <div class="rail-status-card">
-              <div class="rail-status-heading">STATUS</div>
+              <div class="rail-status-heading">System Status</div>
               <div class="rail-status-row">
                 <span class="status-dot is-ok" id="rail-engine-dot"></span>
                 <span class="rail-status-name" id="rail-engine-label">Engine allan.exe</span>
@@ -4720,7 +4720,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v26</span>
+                <span class="rail-update-ver">v43</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

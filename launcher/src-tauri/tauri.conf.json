@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Allan",
-  "version": "42.0.0",
+  "version": "43.0.0",
   "identifier": "local.manu.vodka",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -13,13 +13,13 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "Allan Launcher v42",
+      "title": "Allan Launcher v43",
       "decorations": false,
       "width": 1040,
       "height": 700,
       "minWidth": 820,
       "minHeight": 560,
-      "backgroundColor": "#0b0714"
+      "backgroundColor": "#0d0914"
     }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"

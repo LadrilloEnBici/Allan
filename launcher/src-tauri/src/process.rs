@@ -220,8 +220,8 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
 }
 
 fn overlay_theme_env(_theme: &config::Theme) -> String {
-    // Fixed high-contrast Allan + Vice City palette mirrored to the in-game F9/F10 HUD.
-    "allan;bg=#0b0714;bg-elevated=#140d24;surface=#21163a;surface-hover=#2f2052;border=#432e6e;border-strong=#7b53bd;fg=#fff8f4;fg-muted=#ddd2f0;fg-subtle=#b0a2cc;accent=#e64840;ok=#38e8a5;warn=#ffb648;danger=#ff4d6d"
+    // Material Design 3 dark tonal Allan palette mirrored to the in-game F9/F10 HUD.
+    "allan;bg=#130e1e;bg-elevated=#1b1429;surface=#241b36;surface-hover=#2f2445;border=#312647;border-strong=#5a4c73;fg=#f5effb;fg-muted=#c6bad9;fg-subtle=#9689ad;accent=#ff6e66;ok=#4ee6ab;warn=#ffc15e;danger=#ff6b81"
         .to_owned()
 }
 

@@ -655,8 +655,8 @@ fn when_text(when: When) -> (&'static str, Tone) {
 
 fn title_bar(page: usize) -> Row {
     let mut title = vec![
-        span(1, "ALLAN", Tone::Value),
-        span(7, "SETTINGS", Tone::Heading),
+        span(1, "Allan", Tone::Value),
+        span(5, "Settings", Tone::Heading),
     ];
     let mut column = 36;
     for (i, name) in ["Picture", "Allan", "Untested", "Controls"].iter().enumerate() {

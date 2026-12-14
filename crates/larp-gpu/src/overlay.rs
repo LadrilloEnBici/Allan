@@ -354,15 +354,17 @@ pub(crate) fn shown() -> bool {
     SHOWN.load(Ordering::Acquire)
 }
 
-/// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
-/// pixel of space on either side and below it.
+/// A cell of the grid before scaling: generous M3 layout metrics sized so
+/// the 80-column F10 menu fits comfortably even on 1920x816 ultrawide at 1x
+/// and scales cleanly to 2x on 4K.
 const CELL_W: u32 = 12;
 const GLYPH_H: u32 = 18;
 /// Rows' heights before scaling, and the panel's margin.
 const ROW_H: u32 = 26;
-const TITLE_H: u32 = 34;
-const RULE_H: u32 = 12;
-const MARGIN: u32 = 20;
+const TITLE_H: u32 = 38;
+const FOOTER_H: u32 = 30;
+const RULE_H: u32 = 10;
+const MARGIN: u32 = 18;
 
 /// How a panel is drawn: the scale of its pixels, and its spacing before
 /// scaling.
@@ -433,19 +435,19 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 
 impl OverlayPalette {
     const ALLAN: Self = Self {
-        bg: [0x0b, 0x07, 0x14],
-        bg_elevated: [0x14, 0x0d, 0x24],
-        surface: [0x21, 0x16, 0x3a],
-        surface_hover: [0x2f, 0x20, 0x52],
-        border: [0x43, 0x2e, 0x6e],
-        border_strong: [0x7b, 0x53, 0xbd],
-        fg: [0xff, 0xf8, 0xf4],
-        fg_muted: [0xdd, 0xd2, 0xf0],
-        fg_subtle: [0xb0, 0xa2, 0xcc],
-        accent: [0xe6, 0x48, 0x40],
-        ok: [0x38, 0xe8, 0xa5],
-        warn: [0xff, 0xb6, 0x48],
-        danger: [0xff, 0x4d, 0x6d],
+        bg: [0x13, 0x0e, 0x1e],
+        bg_elevated: [0x1b, 0x14, 0x29],
+        surface: [0x24, 0x1b, 0x36],
+        surface_hover: [0x2f, 0x24, 0x45],
+        border: [0x31, 0x26, 0x47],
+        border_strong: [0x5a, 0x4c, 0x73],
+        fg: [0xf5, 0xef, 0xfb],
+        fg_muted: [0xc6, 0xba, 0xd9],
+        fg_subtle: [0x96, 0x89, 0xad],
+        accent: [0xff, 0x6e, 0x66],
+        ok: [0x4e, 0xe6, 0xab],
+        warn: [0xff, 0xc1, 0x5e],
+        danger: [0xff, 0x6b, 0x81],
     };
 
     const EMBER: Self = Self {
@@ -591,12 +593,37 @@ impl OverlayPalette {
         p
     }
 
+    /// Allan sky-blue secondary highlight harmonized for the active preset.
+    fn secondary(&self) -> [u8; 3] {
+        if self.accent == Self::ALLAN.accent {
+            [0x5f, 0xd0, 0xf5]
+        } else {
+            blend(self.accent, [0x5f, 0xd0, 0xf5], 0.45)
+        }
+    }
+
+    fn secondary_container(&self) -> [u8; 3] {
+        blend(self.surface, self.secondary(), 0.22)
+    }
+
+    fn primary_container(&self) -> [u8; 3] {
+        blend(self.surface, self.accent, 0.24)
+    }
+
+    fn ok_container(&self) -> [u8; 3] {
+        blend(self.bg_elevated, self.ok, 0.17)
+    }
+
+    fn warn_container(&self) -> [u8; 3] {
+        blend(self.bg_elevated, self.warn, 0.17)
+    }
+
     fn selected_band(&self) -> [u8; 3] {
-        blend(self.surface, self.accent, 0.20)
+        blend(self.surface, self.secondary(), 0.18)
     }
 
     fn text(&self) -> [u8; 3] {
-        blend(self.fg, self.fg_muted, 0.12)
+        blend(self.fg, self.fg_muted, 0.10)
     }
 }
 
@@ -648,10 +675,13 @@ fn tone(t: Tone) -> [u8; 3] {
 fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
         Band::Title => TITLE_H,
-        Band::Footer => TITLE_H - 4,
+        Band::Footer => FOOTER_H,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
-        Band::Meter { thick, .. } => u32::from(*thick) + 3,
+        Band::Meter { thick, .. } => {
+            let t = if *thick >= 4 { u32::from(*thick).max(6) } else { u32::from(*thick).max(3) };
+            t + 4
+        }
         Band::Plain | Band::Selected => look.row,
     }
 }
@@ -688,19 +718,137 @@ pub(crate) struct Picture {
     pub(crate) pixels: Vec<[u8; 3]>,
 }
 
-/// Draws `panel` as `look` has it. An edge is its place before scaling
-/// times the look's scale, rounded to a pixel. A glyph's pixels are laid
-/// over the picture by how much of each of the picture's they cover, so
-/// text keeps its shape at a scale that is not whole; at a whole scale
-/// every pixel is covered wholly or not at all.
+/// Alpha-blends `colour` over `pixels[idx]` with coverage `alpha` in `0.0..=1.0`.
+#[inline]
+fn blend_px(pixels: &mut [[u8; 3]], idx: usize, colour: [u8; 3], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    if alpha >= 1.0 {
+        pixels[idx] = colour;
+        return;
+    }
+    let under = pixels[idx];
+    pixels[idx] = [
+        (f32::from(under[0]) + (f32::from(colour[0]) - f32::from(under[0])) * alpha).round().clamp(0.0, 255.0) as u8,
+        (f32::from(under[1]) + (f32::from(colour[1]) - f32::from(under[1])) * alpha).round().clamp(0.0, 255.0) as u8,
+        (f32::from(under[2]) + (f32::from(colour[2]) - f32::from(under[2])) * alpha).round().clamp(0.0, 255.0) as u8,
+    ];
+}
+
+/// Signed distance to an axis-aligned rounded rectangle centered at `(cx, cy)`
+/// with half-extents `(hx, hy)` and corner radius `r`.
+#[inline]
+fn rounded_rect_sdf(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r).max(0.0);
+    let qy = (py - cy).abs() - (hy - r).max(0.0);
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - r
+}
+
+/// Anti-aliased filled rounded rectangle for M3 pills, selection bands, and meters.
+#[allow(clippy::too_many_arguments)]
+fn fill_rounded_rect(
+    pixels: &mut [[u8; 3]],
+    width: u32,
+    height: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radius: f32,
+    colour: [u8; 3],
+) {
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let r = radius.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5).max(0.0);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5;
+    let hy = (y1 - y0) * 0.5;
+    let ix0 = (x0.floor() as i32).clamp(0, width as i32) as u32;
+    let ix1 = (x1.ceil() as i32).clamp(0, width as i32) as u32;
+    let iy0 = (y0.floor() as i32).clamp(0, height as i32) as u32;
+    let iy1 = (y1.ceil() as i32).clamp(0, height as i32) as u32;
+    for y in iy0..iy1 {
+        let py = y as f32 + 0.5;
+        let row = (y * width) as usize;
+        for x in ix0..ix1 {
+            let px = x as f32 + 0.5;
+            let d = rounded_rect_sdf(px, py, cx, cy, hx, hy, r);
+            if d < 0.5 {
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                blend_px(pixels, row + x as usize, colour, cov);
+            }
+        }
+    }
+}
+
+/// Anti-aliased 1px-ish rounded outline ring around a rounded rectangle.
+#[allow(clippy::too_many_arguments)]
+fn stroke_rounded_rect(
+    pixels: &mut [[u8; 3]],
+    width: u32,
+    height: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radius: f32,
+    thickness: f32,
+    colour: [u8; 3],
+) {
+    if x1 <= x0 || y1 <= y0 || thickness <= 0.0 {
+        return;
+    }
+    let r = radius.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5).max(0.0);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5;
+    let hy = (y1 - y0) * 0.5;
+    let ix0 = (x0.floor() as i32).clamp(0, width as i32) as u32;
+    let ix1 = (x1.ceil() as i32).clamp(0, width as i32) as u32;
+    let iy0 = (y0.floor() as i32).clamp(0, height as i32) as u32;
+    let iy1 = (y1.ceil() as i32).clamp(0, height as i32) as u32;
+    for y in iy0..iy1 {
+        let py = y as f32 + 0.5;
+        let row = (y * width) as usize;
+        for x in ix0..ix1 {
+            let px = x as f32 + 0.5;
+            let d = rounded_rect_sdf(px, py, cx, cy, hx, hy, r);
+            if d < 0.5 && d > -(thickness + 0.5) {
+                let outer = (0.5 - d).clamp(0.0, 1.0);
+                let inner = (d + thickness + 0.5).clamp(0.0, 1.0);
+                blend_px(pixels, row + x as usize, colour, outer.min(inner));
+            }
+        }
+    }
+}
+
+/// Identifies compact status badges in the right column of the F10 settings menu.
+fn is_status_chip(column: u16, text: &str, span_tone: Tone) -> bool {
+    column >= 55
+        && !text.is_empty()
+        && text.len() <= 14
+        && matches!(span_tone, Tone::Now | Tone::Later | Tone::Fixed)
+}
+
+/// Draws `panel` with Material Design 3 dark tonal surfaces, anti-aliased SDF
+/// rounded pills/meters, and embedded TrueType fonts (`Plus Jakarta Sans` +
+/// `JetBrains Mono`) with automatic 5x9 bitmap fallback.
 fn raster(panel: &Panel, look: Look) -> Picture {
+    use font::Face;
+
     let p = palette();
     let (w, h) = size(panel, &look);
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
+    let scale_f = look.scale;
     let mut pixels = vec![p.bg; (width * height) as usize];
-    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+    let fill = |pixels: &mut [[u8; 3]], x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
             let row = (y * width) as usize;
@@ -710,152 +858,462 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
     };
     if look.border {
-        fill(0, 0, width, one, p.border_strong);
-        fill(0, height - one, width, height, p.border_strong);
-        fill(0, 0, one, height, p.border_strong);
-        fill(width - one, 0, width, height, p.border_strong);
+        fill(&mut pixels, 0, 0, width, one, p.border_strong);
+        fill(&mut pixels, 0, height - one, width, height, p.border_strong);
+        fill(&mut pixels, 0, 0, one, height, p.border_strong);
+        fill(&mut pixels, width - one, 0, width, height, p.border_strong);
     }
+
+    struct DrawSpan<'a> {
+        band_kind: u8, // 0 Plain, 1 Title, 2 Footer, 3 Selected, 4 Head
+        index_in_row: usize,
+        column: u16,
+        row_y0: u32,
+        row_y1: u32,
+        row_top_unscaled: u32,
+        row_h_unscaled: u32,
+        text: &'a str,
+        span_tone: Tone,
+    }
+
     let mut y = top(panel, &look);
-    // Text, drawn once the bands are down: column, top before scaling, the
-    // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    let mut texts: Vec<DrawSpan<'_>> = Vec::new();
     for row in &panel.rows {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => {
-                fill(one, y0, width - one, y1, p.bg_elevated);
-                fill(one, y1.saturating_sub(one), width - one, y1, p.border_strong);
+                fill(&mut pixels, one, y0, width - one, y1, p.bg_elevated);
+                fill(&mut pixels, one, y1.saturating_sub(one), width - one, y1, p.border);
             }
             Band::Footer => {
-                fill(one, y0, width - one, y1, p.bg_elevated);
-                fill(one, y0, width - one, (y0 + one).min(y1), p.border);
+                fill(&mut pixels, one, y0, width - one, y1, p.bg_elevated);
+                fill(&mut pixels, one, y0, width - one, (y0 + one).min(y1), p.border);
             }
             Band::Selected => {
-                let left = px(look.margin / 2);
-                let right = width.saturating_sub(left);
-                fill(left, y0, right, y1, p.selected_band());
-                fill(left, y0, right, (y0 + one).min(y1), p.border);
-                fill(left, y1.saturating_sub(one), right, y1, p.border);
-                fill(left, y0, left + px(4).max(1), y1, p.accent);
+                // M3 Rounded Active List Item Pill + Allan coral leading indicator.
+                let pad_x = (look.margin as f32 * 0.45 * scale_f).max(one as f32 + 2.0);
+                let pad_y = (1.5 * scale_f).max(1.0);
+                let rx0 = pad_x;
+                let rx1 = (width as f32 - pad_x).max(rx0 + 4.0);
+                let ry0 = y0 as f32 + pad_y;
+                let ry1 = (y1 as f32 - pad_y).max(ry0 + 4.0);
+                let radius = (8.0 * scale_f).min((ry1 - ry0) * 0.48);
+                fill_rounded_rect(&mut pixels, width, height, rx0, ry0, rx1, ry1, radius, p.selected_band());
+                stroke_rounded_rect(
+                    &mut pixels,
+                    width,
+                    height,
+                    rx0,
+                    ry0,
+                    rx1,
+                    ry1,
+                    radius,
+                    one as f32,
+                    blend(p.border_strong, p.secondary(), 0.35),
+                );
+                // Leading Allan coral active bar pill inside the left edge.
+                let ind_w = (3.5 * scale_f).max(2.0);
+                let ind_pad = (4.5 * scale_f).max(2.0);
+                fill_rounded_rect(
+                    &mut pixels,
+                    width,
+                    height,
+                    rx0 + (4.0 * scale_f).max(2.0),
+                    ry0 + ind_pad,
+                    rx0 + (4.0 * scale_f).max(2.0) + ind_w,
+                    (ry1 - ind_pad).max(ry0 + ind_pad + 2.0),
+                    ind_w * 0.5,
+                    p.accent,
+                );
             }
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, p.border);
+                fill(&mut pixels, px(look.margin), line, width - px(look.margin), line + one, p.border);
             }
             Band::Bars(bars) => {
-                // A baseline, and the bars standing on it in slots of three
-                // (two of bar, one of gap) before scaling.
-                let (left, right) = (look.margin, w - look.margin);
-                let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, p.border);
-                let shown = bars.len().min(((right - left) / 3) as usize);
-                let mut x = right - shown as u32 * 3;
+                // Subtle M3 container well + mid guide line + rounded-top frametime bars.
+                let (left_u, right_u) = (look.margin, w - look.margin);
+                let well_x0 = px(left_u) as f32;
+                let well_x1 = px(right_u) as f32;
+                let well_y0 = (y0 + one) as f32;
+                let well_y1 = y1.saturating_sub(one) as f32;
+                fill_rounded_rect(
+                    &mut pixels,
+                    width,
+                    height,
+                    well_x0,
+                    well_y0,
+                    well_x1,
+                    well_y1,
+                    (6.0 * scale_f).max(2.0),
+                    p.bg_elevated,
+                );
+                // Faint horizontal mid-line cue.
+                let mid_y = ((well_y0 + well_y1) * 0.5).round() as u32;
+                fill(
+                    &mut pixels,
+                    px(left_u) + px(4),
+                    mid_y,
+                    px(right_u).saturating_sub(px(4)),
+                    mid_y + one,
+                    blend(p.bg_elevated, p.border, 0.55),
+                );
+                let inner_l = left_u + 3;
+                let inner_r = right_u.saturating_sub(3);
+                let base_y = well_y1 - (3.0 * scale_f).max(1.0);
+                let max_h = (base_y - (well_y0 + (3.0 * scale_f).max(1.0))).max(2.0);
+                let shown = bars.len().min((inner_r.saturating_sub(inner_l) / 3) as usize);
+                let mut x = inner_r.saturating_sub(shown as u32 * 3);
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
-                    let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
-                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    let bar_h = (f32::from(tall) / 255.0 * max_h).max(if tall > 0 { 1.5 * scale_f } else { 0.0 });
+                    if bar_h > 0.0 {
+                        let bx0 = px(x) as f32;
+                        let bx1 = (px(x + 2) as f32).max(bx0 + 1.0);
+                        let by0 = (base_y - bar_h).max(well_y0 + 1.0);
+                        fill_rounded_rect(
+                            &mut pixels,
+                            width,
+                            height,
+                            bx0,
+                            by0,
+                            bx1,
+                            base_y,
+                            (1.2 * scale_f).min((bx1 - bx0) * 0.5),
+                            tone(tone_of),
+                        );
+                    }
                     x += 3;
                 }
                 y += rh;
                 continue;
             }
             Band::Meter { parts, mark, thick } => {
-                let (left, right) = (px(look.margin), px(w - look.margin));
-                let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
-                let bottom = bottom.max(top + 1);
-                fill(left, top, right, bottom, p.surface);
-                let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
+                // Authentic M3 Linear Progress Indicator (rounded pill track + rounded fill).
+                let left = px(look.margin) as f32;
+                let right = px(w - look.margin) as f32;
+                let base_thick = if *thick >= 4 { f32::from((*thick).max(6)) } else { f32::from((*thick).max(3)) };
+                let track_h = (base_thick * scale_f).max(3.0);
+                let top_y = (y0 as f32 + y1 as f32 - track_h) * 0.5;
+                let bot_y = top_y + track_h;
+                let r = track_h * 0.5;
+                fill_rounded_rect(&mut pixels, width, height, left, top_y, right, bot_y, r, p.surface_hover);
+                let span_w = (right - left).max(1.0);
+                let along = |at: u64| left + (at as f32 / f32::from(u16::MAX)) * span_w;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
+                    if len == 0 {
+                        continue;
+                    }
                     let next = (at + u64::from(len)).min(u64::from(u16::MAX));
-                    fill(along(at), top, along(next), bottom, colour);
+                    let sx0 = along(at);
+                    let sx1 = along(next).max(sx0 + 1.5);
+                    fill_rounded_rect(&mut pixels, width, height, sx0, top_y, sx1, bot_y, r, colour);
                     at = next;
                 }
                 if let Some(mark) = mark {
-                    let x = along(u64::from(*mark)).min(right - one);
-                    fill(x, y0, x + one, y1, p.fg);
+                    let mx = along(u64::from(*mark)).min(right - (2.0 * scale_f).max(1.0));
+                    let mw = (2.0 * scale_f).max(1.0);
+                    fill_rounded_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        mx,
+                        top_y - (2.0 * scale_f).max(1.0),
+                        mx + mw,
+                        bot_y + (2.0 * scale_f).max(1.0),
+                        mw * 0.5,
+                        p.fg,
+                    );
                 }
                 y += rh;
                 continue;
             }
             Band::Plain | Band::Head => {}
         }
-        // Glyphs sit in the middle of their row. In a head row the first
-        // span's are twice the size and the others stand on its baseline (a
-        // glyph's is 14 of its 18 rows down).
-        let head = row.band == Band::Head;
-        let first = y + rh.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
+        let band_kind = match row.band {
+            Band::Title => 1,
+            Band::Footer => 2,
+            Band::Selected => 3,
+            Band::Head => 4,
+            _ => 0,
+        };
         for (n, span) in row.spans.iter().enumerate() {
-            let (big, at) = match (head, n) {
-                (true, 0) => (2, first),
-                (true, _) => (1, first + 14),
-                (false, _) => (1, first),
-            };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            texts.push(DrawSpan {
+                band_kind,
+                index_in_row: n,
+                column: span.column,
+                row_y0: y0,
+                row_y1: y1,
+                row_top_unscaled: y,
+                row_h_unscaled: rh,
+                text: span.text.as_str(),
+                span_tone: span.tone,
+            });
         }
         y += rh;
     }
+
     if look.border {
-        // Modern Vice City + Allan 3-stop neon gradient accent bar across the top.
-        let stripe = px(3).max(1);
+        // Refined 2px M3 Allan tonal accent hairline along the top edge.
+        let stripe = px(2).max(1);
         let y_end = (one + stripe).min(height);
         let x_start = one;
         let x_end = width.saturating_sub(one);
         let span_w = x_end.saturating_sub(x_start).max(1);
-        let mid_pink = [0xffu8, 0x4f, 0xa3];
+        let mid_pink = [0xffu8, 0x70, 0xba];
+        let right_sky = p.secondary();
         for x in x_start..x_end {
             let t = (x - x_start) as f32 / span_w as f32;
-            let colour = if t < 0.5 {
-                blend(p.accent, mid_pink, t * 2.0)
+            let colour = if t < 0.45 {
+                blend(p.accent, mid_pink, t / 0.45)
             } else {
-                blend(mid_pink, p.ok, (t - 0.5) * 2.0)
+                blend(mid_pink, right_sky, (t - 0.45) / 0.55)
             };
-            for y in one..y_end {
-                pixels[(y * width + x) as usize] = colour;
+            for row_y in one..y_end {
+                pixels[(row_y * width + x) as usize] = colour;
             }
         }
     }
-    for (column, top, big, text, colour) in texts {
-        for (i, c) in text.chars().enumerate() {
-            let column = column + i as u32 * big;
-            if column + big > u32::from(panel.columns) {
-                break;
-            }
-            if c == ' ' {
+
+    let tt_available = font::face_metrics(Face::Ui, (15.0 * scale_f).round().max(10.0) as u16).is_some();
+    let right_limit = width.saturating_sub(px(look.margin)) as i32;
+
+    if tt_available {
+        let ui_px = (14.5 * scale_f).round().clamp(10.0, 64.0) as u16;
+        let title_px = (15.5 * scale_f).round().clamp(11.0, 72.0) as u16;
+        let mono_px = (13.5 * scale_f).round().clamp(10.0, 60.0) as u16;
+        let chip_px = (11.5 * scale_f).round().clamp(9.0, 48.0) as u16;
+        let head_px = (30.0 * scale_f).round().clamp(18.0, 128.0) as u16;
+
+        for item in texts {
+            if item.text.is_empty() {
                 continue;
             }
-            let glyph = font::glyph(c);
-            let left = look.margin + column * CELL_W + big;
-            // The picture's pixels for one of the glyph's.
-            let k = look.scale * big as f32;
-            let (x0, y0) = (px(left), px(top));
-            let x1 = px(left + glyph[0].len() as u32 * big).min(width);
-            let y1 = px(top + GLYPH_H * big).min(height);
-            for y in y0..y1 {
-                let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
-                for x in x0..x1 {
-                    let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
-                    let mut cover = 0.0f32;
-                    for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
-                        let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                        for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                            if glyph[gy][gx] {
-                                cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+            let base_x = px(look.margin + u32::from(item.column) * CELL_W) as i32;
+            let row_mid = (item.row_y0 + item.row_y1) as f32 * 0.5;
+            let colour = tone(item.span_tone);
+
+            // 1) M3 Active Pill Tab in Title Bar (`[Picture]`, `[Allan]`, etc.)
+            if item.band_kind == 1 && item.text.starts_with('[') && item.text.ends_with(']') && item.text.len() > 2 {
+                let inner = &item.text[1..item.text.len() - 1];
+                let (tw, m) = font::measure(Face::UiBold, ui_px, inner).unwrap_or((0, font::FaceMetrics { ascent: 12, descent: 3 }));
+                let pad_x = (11.0 * scale_f).max(6.0);
+                let pill_h = (24.0 * scale_f).min((item.row_y1 - item.row_y0) as f32 - 6.0).max(16.0);
+                let px0 = base_x as f32 - (2.0 * scale_f);
+                let px1 = px0 + tw as f32 + pad_x * 2.0;
+                let py0 = row_mid - pill_h * 0.5;
+                let py1 = py0 + pill_h;
+                fill_rounded_rect(&mut pixels, width, height, px0, py0, px1, py1, pill_h * 0.5, p.secondary_container());
+                stroke_rounded_rect(
+                    &mut pixels,
+                    width,
+                    height,
+                    px0,
+                    py0,
+                    px1,
+                    py1,
+                    pill_h * 0.5,
+                    one as f32,
+                    blend(p.secondary(), p.border_strong, 0.35),
+                );
+                let baseline = (row_mid + (m.ascent - m.descent) as f32 * 0.5).round() as i32;
+                let _ = font::draw_text(
+                    &mut pixels,
+                    width,
+                    height,
+                    Face::UiBold,
+                    ui_px,
+                    (px0 + pad_x).round() as i32,
+                    baseline,
+                    right_limit,
+                    inner,
+                    p.fg,
+                );
+                continue;
+            }
+
+            // 2) M3 Choice Edit Pill (`< High >`)
+            if item.band_kind == 3 && item.text.starts_with("< ") && item.text.ends_with(" >") && item.text.len() > 4 {
+                let (tw, m) = font::measure(Face::Mono, mono_px, item.text).unwrap_or((0, font::FaceMetrics { ascent: 11, descent: 3 }));
+                let pad_x = (8.0 * scale_f).max(4.0);
+                let pill_h = (20.0 * scale_f).min((item.row_y1 - item.row_y0) as f32 - 4.0).max(14.0);
+                let px0 = base_x as f32 - pad_x * 0.6;
+                let px1 = (px0 + tw as f32 + pad_x * 1.6).min(right_limit as f32);
+                let py0 = row_mid - pill_h * 0.5;
+                let py1 = py0 + pill_h;
+                fill_rounded_rect(&mut pixels, width, height, px0, py0, px1, py1, pill_h * 0.5, p.primary_container());
+                stroke_rounded_rect(&mut pixels, width, height, px0, py0, px1, py1, pill_h * 0.5, one as f32, p.accent);
+                let baseline = (row_mid + (m.ascent - m.descent) as f32 * 0.5).round() as i32;
+                let _ = font::draw_text(
+                    &mut pixels,
+                    width,
+                    height,
+                    Face::Mono,
+                    mono_px,
+                    (px0 + pad_x * 0.8).round() as i32,
+                    baseline,
+                    px1.round() as i32,
+                    item.text,
+                    p.fg,
+                );
+                continue;
+            }
+
+            // 3) M3 Status Chip Pill (`LIVE`, `RESTART`, `LIVE (RESET)`, `now`, `next start`, `environment`)
+            if matches!(item.band_kind, 0 | 3) && is_status_chip(item.column, item.text, item.span_tone) {
+                let (tw, m) = font::measure(Face::Mono, chip_px, item.text).unwrap_or((0, font::FaceMetrics { ascent: 9, descent: 2 }));
+                let pad_x = (7.0 * scale_f).max(4.0);
+                let pill_h = (18.0 * scale_f).min((item.row_y1 - item.row_y0) as f32 - 5.0).max(13.0);
+                let px0 = base_x as f32;
+                let px1 = (px0 + tw as f32 + pad_x * 2.0).min(right_limit as f32);
+                let py0 = row_mid - pill_h * 0.5;
+                let py1 = py0 + pill_h;
+                let bg = match item.span_tone {
+                    Tone::Now => p.ok_container(),
+                    Tone::Later | Tone::Fixed => p.warn_container(),
+                    _ => p.surface,
+                };
+                fill_rounded_rect(&mut pixels, width, height, px0, py0, px1, py1, pill_h * 0.5, bg);
+                let baseline = (row_mid + (m.ascent - m.descent) as f32 * 0.5).round() as i32;
+                let _ = font::draw_text(
+                    &mut pixels,
+                    width,
+                    height,
+                    Face::Mono,
+                    chip_px,
+                    (px0 + pad_x).round() as i32,
+                    baseline,
+                    px1.round() as i32,
+                    item.text,
+                    colour,
+                );
+                continue;
+            }
+
+            // 4) Choose M3 font role + size for the span
+            let right_flush = item.column > 0
+                && usize::from(item.column) + item.text.chars().count() == usize::from(panel.columns);
+            let (face, font_px, is_right_flush) = match item.band_kind {
+                4 if item.index_in_row == 0 => (Face::Mono, head_px, false),
+                4 => (Face::Mono, mono_px, right_flush),
+                1 => {
+                    let f = if matches!(item.span_tone, Tone::Heading | Tone::Value) {
+                        Face::UiBold
+                    } else {
+                        Face::Ui
+                    };
+                    (f, title_px, false)
+                }
+                2 => (Face::Ui, (13.0 * scale_f).round().clamp(10.0, 56.0) as u16, false),
+                3 => {
+                    let f = match item.span_tone {
+                        Tone::Heading => Face::UiBold,
+                        Tone::Value | Tone::Fixed | Tone::Now | Tone::Later => Face::Mono,
+                        _ => Face::Ui,
+                    };
+                    let sz = if f == Face::Mono { mono_px } else { ui_px };
+                    (f, sz, false)
+                }
+                _ => {
+                    let f = if right_flush
+                        || matches!(item.span_tone, Tone::Value | Tone::Fixed)
+                        || (item.column >= 30 && matches!(item.span_tone, Tone::Now | Tone::Later))
+                    {
+                        Face::Mono
+                    } else if item.span_tone == Tone::Heading {
+                        Face::UiBold
+                    } else {
+                        Face::Ui
+                    };
+                    let sz = if f == Face::Mono { mono_px } else { ui_px };
+                    (f, sz, right_flush)
+                }
+            };
+
+            let (tw, m) = font::measure(face, font_px, item.text).unwrap_or((0, font::FaceMetrics { ascent: 12, descent: 3 }));
+            let draw_x = if is_right_flush {
+                (right_limit - tw).max(px(look.margin) as i32)
+            } else if item.band_kind == 4 && item.index_in_row > 0 {
+                // Keep F9 Head suffix neatly separated after the large FPS readout.
+                base_x
+            } else {
+                base_x
+            };
+            let baseline = if item.band_kind == 4 && item.index_in_row > 0 {
+                let head_m = font::face_metrics(Face::Mono, head_px).unwrap_or(m);
+                (row_mid + (head_m.ascent - head_m.descent) as f32 * 0.5).round() as i32
+            } else {
+                (row_mid + (m.ascent - m.descent) as f32 * 0.5).round() as i32
+            };
+            let draw_colour = if item.band_kind == 1 && item.span_tone == Tone::Value && item.index_in_row == 0 {
+                p.accent
+            } else if item.band_kind == 3 && item.span_tone == Tone::Value {
+                p.secondary()
+            } else {
+                colour
+            };
+            let _ = font::draw_text(
+                &mut pixels,
+                width,
+                height,
+                face,
+                font_px,
+                draw_x,
+                baseline,
+                right_limit,
+                item.text,
+                draw_colour,
+            );
+        }
+    } else {
+        // Fallback 5x9 Scale2x bitmap renderer (only when GDI TrueType is unavailable).
+        for item in texts {
+            let head = item.band_kind == 4;
+            let first = item.row_top_unscaled + item.row_h_unscaled.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
+            let (big, top_u) = match (head, item.index_in_row) {
+                (true, 0) => (2, first),
+                (true, _) => (1, first + 14),
+                (false, _) => (1, first),
+            };
+            let colour = tone(item.span_tone);
+            for (i, c) in item.text.chars().enumerate() {
+                let column = u32::from(item.column) + i as u32 * big;
+                if column + big > u32::from(panel.columns) {
+                    break;
+                }
+                if c == ' ' {
+                    continue;
+                }
+                let glyph = font::glyph(c);
+                let left = look.margin + column * CELL_W + big;
+                let k = look.scale * big as f32;
+                let (x0, y0) = (px(left), px(top_u));
+                let x1 = px(left + glyph[0].len() as u32 * big).min(width);
+                let y1 = px(top_u + GLYPH_H * big).min(height);
+                for py in y0..y1 {
+                    let (v0, v1) = ((py - y0) as f32 / k, (py + 1 - y0) as f32 / k);
+                    for px_x in x0..x1 {
+                        let (u0, u1) = ((px_x - x0) as f32 / k, (px_x + 1 - x0) as f32 / k);
+                        let mut cover = 0.0f32;
+                        for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                            let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
+                            for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
+                                if glyph[gy][gx] {
+                                    cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+                                }
                             }
                         }
-                    }
-                    let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
-                    if cover > 0.0 {
-                        let at = (y * width + x) as usize;
-                        let under = pixels[at];
-                        pixels[at] = std::array::from_fn(|n| {
-                            (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
-                        });
+                        let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
+                        if cover > 0.0 {
+                            blend_px(&mut pixels, (py * width + px_x) as usize, colour, cover);
+                        }
                     }
                 }
             }
         }
     }
+
     Picture {
         width,
         height,
@@ -1176,5 +1634,48 @@ mod theme_tests {
         assert_eq!(custom.accent, [0xff, 0x55, 0x00]);
         assert_eq!(custom.ok, [0x00, 0xff, 0x88]);
         assert_eq!(custom.fg, OverlayPalette::OBSIDIAN.fg);
+    }
+
+    #[test]
+    fn m3_f10_menu_fits_1920x816_ultrawide_and_rasterizes_cleanly() {
+        use super::{Band, Look, Panel, Row, Span, Tone, raster, scale};
+        let mut rows = vec![
+            Row {
+                band: Band::Title,
+                spans: vec![
+                    Span { column: 1, text: "Allan".into(), tone: Tone::Value },
+                    Span { column: 7, text: "Settings".into(), tone: Tone::Heading },
+                    Span { column: 36, text: "[Picture]".into(), tone: Tone::Value },
+                    Span { column: 46, text: " Allan ".into(), tone: Tone::Dim },
+                ],
+            },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "Subtitle".into(), tone: Tone::Dim }] },
+            Row { band: Band::Rule, spans: Vec::new() },
+        ];
+        for i in 0..14 {
+            rows.push(Row {
+                band: if i == 0 { Band::Selected } else { Band::Plain },
+                spans: vec![
+                    Span { column: 2, text: "Upscaler".into(), tone: if i == 0 { Tone::Heading } else { Tone::Text } },
+                    Span { column: 36, text: if i == 0 { "< DLSS >".into() } else { "Auto".into() }, tone: Tone::Value },
+                    Span { column: 63, text: "LIVE".into(), tone: Tone::Now },
+                ],
+            });
+        }
+        rows.extend([
+            Row { band: Band::Rule, spans: Vec::new() },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "About line 1".into(), tone: Tone::Text }] },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "About line 2".into(), tone: Tone::Text }] },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "Effect 1".into(), tone: Tone::Now }] },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "Effect 2".into(), tone: Tone::Now }] },
+            Row { band: Band::Plain, spans: vec![Span { column: 1, text: "Note".into(), tone: Tone::Later }] },
+            Row { band: Band::Rule, spans: Vec::new() },
+            Row { band: Band::Footer, spans: vec![Span { column: 1, text: "Up/Down Move   Enter Edit".into(), tone: Tone::Dim }] },
+        ]);
+        let panel = Panel { columns: 80, rows };
+        assert_eq!(scale(&panel, 1920, 816), 1, "F10 menu must fit 1920x816 ultrawide at scale 1");
+        assert_eq!(scale(&panel, 3840, 2160), 2, "F10 menu must scale cleanly to 2x at 4K");
+        let pic = raster(&panel, Look::menu(1));
+        assert!(pic.width <= 1920 && pic.height <= 816, "got {}x{}", pic.width, pic.height);
     }
 }
