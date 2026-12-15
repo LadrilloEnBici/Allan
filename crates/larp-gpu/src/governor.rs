@@ -11,19 +11,20 @@
 //! (fast ramp-up over ~0.5 s when entering downtown, slow ~3.5 s recovery when
 //! leaving so it never oscillates):
 //!
-//! 1. **Stage 1 (`p >= 0.15`)**: Continuously tightens TLAS culling radius
-//!    (`150 m -> 55 m` in `auto`, `125 m -> 42 m` in `city`) and enables
+//! 1. **Stage 1 (`p >= 0.12`)**: Continuously tightens TLAS culling radius
+//!    (`140 m -> 48 m` in `auto`, `115 m -> 38 m` in `city`) and enables
 //!    hardware-opaque distant foliage (Any-Hit elimination) while preserving all
 //!    near building shells (<30 m) and terrain anchors.
-//! 2. **Stage 2 (`p >= 0.25`)**: Smoothly boosts VRS Tier-2 Adaptive SRI
-//!    perceptual aggression (`1.0× -> 1.50×`/`1.65×`), and activates Tier-2 SRI
-//!    automatically on Tier-2 GPUs when `p >= 0.35`.
-//! 3. **Stage 3 (`p >= 0.45`)**: Promotes 3D volumetric/cloud froxel half-rate
-//!    (`p >= 0.45`) and Far-Field TLAS Smart Bypass + Far-TLAS Zero-Build
-//!    Skipping (`p >= 0.50`).
-//! 4. **Stage 4 (`p >= 0.75`)**: Promotes RT Phase Scheduler (`Off -> Balanced`
-//!    with near RT shadows kept at 100% every frame; in `city` mode,
-//!    `Balanced -> Staggered` at `p >= 0.90`).
+//! 2. **Stage 2 (`p >= 0.20`)**: Gently tunes VRS Tier-2 Adaptive SRI contrast
+//!    thresholds (`1.0× -> 1.12×`/`1.20×`) **only if the user explicitly enabled
+//!    VRS** — never forces VRS on when `LARP_VRS_MODE=off` so roads and ground
+//!    surfaces stay 100% free of `16×16` tile blocks.
+//! 3. **Stage 3 (`p >= 0.35`/`0.50`)**: Promotes Far-Field TLAS Smart Bypass +
+//!    Far-TLAS Zero-Build Skipping (`4–10 km` far-only TLASes) while keeping all
+//!    near shadows, reflections, cars, and interiors 100% hardware RT.
+//! 4. **Zero `AliasPool` Skipping**: Never auto-promotes RT compute dispatch
+//!    skipping or volumetric half-rate, preventing `8×8`/`16×16` stale tile
+//!    squares on asphalt, glass reflections, and 3D clouds.
 //!
 //! Manual user overrides are always respected: the governor only tightens
 //! beyond the user's baseline and never weakens an explicit manual optimization.
@@ -310,7 +311,8 @@ fn foliage_mode_for(m: Mode, p: f32) -> u32 {
     }
 }
 
-/// Governor multiplier for VRS Tier-2 SRI perceptual contrast thresholds (`1.0..=1.48`).
+/// Governor multiplier for VRS Tier-2 SRI perceptual contrast thresholds (`1.0..=1.20`),
+/// applied only when the user explicitly opted into VRS `Adaptive` / `City SRI`.
 pub(crate) fn vrs_aggression() -> f32 {
     let m = mode();
     if m == Mode::Off {
@@ -326,26 +328,19 @@ fn vrs_aggression_for(m: Mode, p: f32) -> f32 {
     }
     let t = ((p - 0.20) / 0.80).clamp(0.0, 1.0);
     let max_boost = match m {
-        Mode::Auto => 0.38f32,
-        Mode::City => 0.48f32,
+        Mode::Auto => 0.12f32,
+        Mode::City => 0.20f32,
         Mode::Off => 0.0,
     };
     1.0 + max_boost * t
 }
 
-/// Whether the governor promotes VRS Tier-2 Adaptive SRI automatically even if `LARP_VRS_MODE=off`.
+/// Never auto-force Hardware VRS ON when the user explicitly selected `LARP_VRS_MODE=off`:
+/// even on single-RT deferred lighting / asphalt passes, forced `16×16` coarse shading
+/// creates visible ground squares when `frame_rate=30` keeps governor pressure near 100%.
 #[inline]
 pub(crate) fn promote_vrs_adaptive() -> bool {
-    let m = mode();
-    if m == Mode::Off {
-        return false;
-    }
-    let p = f32::from_bits(PRESSURE_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-    match m {
-        Mode::Auto => p >= 0.35,
-        Mode::City => p >= 0.20,
-        Mode::Off => false,
-    }
+    false
 }
 
 /// Whether the governor promotes Far-Field TLAS Smart Bypass (+ Far-TLAS Zero-Build Skipping).
@@ -372,37 +367,16 @@ pub(crate) fn promote_volumetrics_half() -> bool {
     false
 }
 
-/// Optionally promotes the artifact-free `Balanced` IrradianceCache half-rate
-/// mode under sustained Downtown GPU load. Never promotes `Staggered` (which
-/// skips transient AliasPool V-Buffers) and never weakens an explicit user mode.
+/// Never auto-promote RT compute dispatch skipping: RAGE 9's `DeferredGather`
+/// (`8×8` tile V-Buffers) and `IrradianceCache_GatherVBuffer` write transient
+/// `AliasPool` buffers consumed on the same frame, so skipping them produces
+/// `8×8`/`16×16` square artifacts on asphalt and rough ground.
 pub(crate) fn promote_rt_mode(user: crate::rt_throttle::Mode) -> crate::rt_throttle::Mode {
-    let m = mode();
-    if m == Mode::Off {
-        return user;
-    }
-    let p = f32::from_bits(PRESSURE_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-    promote_rt_mode_for(m, p, user)
+    user
 }
 
-fn promote_rt_mode_for(m: Mode, p: f32, user: crate::rt_throttle::Mode) -> crate::rt_throttle::Mode {
-    use crate::rt_throttle::Mode as RtMode;
-    match m {
-        Mode::Off => user,
-        Mode::Auto => {
-            if p >= 0.55 && user == RtMode::Off {
-                RtMode::Balanced
-            } else {
-                user
-            }
-        }
-        Mode::City => {
-            if p >= 0.40 && user == RtMode::Off {
-                RtMode::Balanced
-            } else {
-                user
-            }
-        }
-    }
+fn promote_rt_mode_for(_m: Mode, _p: f32, user: crate::rt_throttle::Mode) -> crate::rt_throttle::Mode {
+    user
 }
 
 /// Concise live status string for the in-game `F10` Allan menu.
@@ -505,12 +479,13 @@ mod tests {
         assert_eq!(foliage_mode_for(Mode::Auto, 0.80), 2);
 
         assert!((vrs_aggression_for(Mode::Auto, 0.0) - 1.0).abs() < 1e-5);
-        assert!((vrs_aggression_for(Mode::Auto, 1.0) - 1.38).abs() < 1e-4);
-        assert!((vrs_aggression_for(Mode::City, 1.0) - 1.48).abs() < 1e-4);
+        assert!((vrs_aggression_for(Mode::Auto, 1.0) - 1.12).abs() < 1e-4);
+        assert!((vrs_aggression_for(Mode::City, 1.0) - 1.20).abs() < 1e-4);
 
-        // Promotes Off -> artifact-free Balanced only (never unsafe Staggered or Volumetrics); never weakens Half/Third.
+        // Never auto-forces VRS ON when user picked Off, never skips AliasPool RT or Volumetrics.
+        assert!(!promote_vrs_adaptive());
         assert!(!promote_volumetrics_half());
-        assert_eq!(promote_rt_mode_for(Mode::Auto, 0.80, RtMode::Off), RtMode::Balanced);
+        assert_eq!(promote_rt_mode_for(Mode::Auto, 0.80, RtMode::Off), RtMode::Off);
         assert_eq!(promote_rt_mode_for(Mode::Auto, 0.80, RtMode::Half), RtMode::Half);
         assert_eq!(promote_rt_mode_for(Mode::City, 0.92, RtMode::Balanced), RtMode::Balanced);
         assert_eq!(promote_rt_mode_for(Mode::City, 0.92, RtMode::Third), RtMode::Third);

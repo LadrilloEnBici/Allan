@@ -3,16 +3,16 @@
 //! On 8 GB Turing GPUs (RTX 2060 SUPER, 34 Gen-1 RT Cores), screen-space
 //! ray-traced shadows, global illumination, and reflections dominate GPU frame time.
 //!
-//! - **`balanced` (Artifact-Free World-Probe Half-Rate + HW-Opaque RT Boost)**:
-//!   RAGE 9's `RaytraceVBuffer_*`, `ScreenProbes_TraceRays_*`, and tiled RT shadow
-//!   passes write transient `AliasPool` V-Buffers / shader-binning queues consumed
-//!   immediately on the same frame — skipping those dispatches leaves aliased
-//!   memory that shows up as black rectangles on glass and `16×16` blocky road
-//!   reflections. `Balanced` therefore runs all transient V-Buffer & shadow passes
-//!   **100% every frame** (pair with `rt.rs` HW-Opaque RT acceleration & Far-TLAS
-//!   Zero-Build Bypass for huge zero-artifact FPS gains), while throttling **only**
-//!   persistent multi-frame world-space `IrradianceCache` & `DeferredGather` probe
-//!   updates to half-rate — zero blocks, zero black glass, zero flicker.
+//! - **`balanced` (100% Artifact-Free Hardware-Opaque RT Boost)**:
+//!   Every screen-space & probe RT compute pass in RAGE 9 (`RaytraceVBuffer_*`,
+//!   `ScreenProbes_TraceRays_*`, `DeferredGather_Shared/Mixed` `8×8` tile V-Buffers,
+//!   `IrradianceCache_GatherVBuffer*`, `IrradianceCache_ShadowTrace*`, and tiled RT
+//!   shadows) writes transient `AliasPool` V-Buffers / visibility buffers consumed
+//!   immediately on the same frame — skipping ANY of those dispatches leaves aliased
+//!   memory that appears as `8×8`/`16×16` blocky squares on asphalt/ground, glass
+//!   reflections, and shadows. `Balanced` therefore runs all RT dispatches **100%
+//!   every frame** and instead accelerates ray tracing safely via `rt.rs` HW-Opaque
+//!   foliage & leaf-opaque BLAS promotion — zero blocks, zero black glass, zero flicker.
 //! - **`staggered` (Experimental Aggressive Stagger)**:
 //!   Alternates RT shadows (even) vs RTGI + RT reflections (odd). Maximum FPS,
 //!   may show transient reflection/GI tiling on aliased V-Buffers.
@@ -163,18 +163,13 @@ fn classify_rt_pass(hash: &str) -> RtFamily {
 fn should_skip_for_mode(mode: Mode, hash: &str, frame: u64) -> bool {
     let phase = frame & 1;
     match mode {
-        Mode::Off => false,
-        Mode::Balanced => match classify_rt_pass(hash) {
-            // Artifact-free: ONLY throttle persistent world-space IrradianceCache / DeferredGather probes.
-            // Transient AliasPool V-Buffers (RaytraceVBuffer, ScreenProbes, Shadows) ALWAYS run 100%
-            // every frame so bus glass, specular roads, and shadows never see stale/unwritten tiles.
-            RtFamily::PersistentProbe => phase != 0,
-            RtFamily::NearShadow
-            | RtFamily::DistantShadow
-            | RtFamily::ScreenProbesVBuffer
-            | RtFamily::ReflectionVBuffer
-            | RtFamily::Other(_) => false,
-        },
+        Mode::Off | Mode::Balanced => {
+            // 100% artifact-free: NEVER skip AliasPool RT V-Buffers (`DeferredGather` 8×8
+            // tiles, `IrradianceCache_GatherVBuffer*`, `ScreenProbes`, `RaytraceVBuffer`,
+            // or RT shadows). In `Balanced`, speedup comes safely from `rt.rs` HW-Opaque
+            // foliage & leaf-opaque BLAS promotion without leaving stale AliasPool tiles.
+            false
+        }
         Mode::Staggered => match classify_rt_pass(hash) {
             // Experimental aggressive stagger: RT shadows (even) vs GI + reflections (odd).
             RtFamily::NearShadow | RtFamily::DistantShadow => phase != 0,
@@ -466,12 +461,14 @@ mod tests {
         let refl = "8e5d070d8d4793ea"; // RaytraceVBuffer_WithFar (transient AliasPool V-Buffer)
         let dist = "17829ac71aab4e8d"; // CS_RTDistantShadowTrace
 
-        // Balanced (100% artifact-free): ONLY half-rates persistent world-space IrradianceCache probes;
-        // transient AliasPool V-Buffers (RaytraceVBuffer, ScreenProbes) & shadows NEVER skip.
+        // Balanced (100% artifact-free): NEVER skips any transient AliasPool V-Buffer
+        // (including DeferredGather 8×8 tiles & IrradianceCache_GatherVBuffer).
         assert!(!should_skip_for_mode(Mode::Balanced, shadow, 0));
         assert!(!should_skip_for_mode(Mode::Balanced, shadow, 1));
         assert!(!should_skip_for_mode(Mode::Balanced, probe, 0));
-        assert!(should_skip_for_mode(Mode::Balanced, probe, 1));
+        assert!(!should_skip_for_mode(Mode::Balanced, probe, 1));
+        assert!(!should_skip_for_mode(Mode::Balanced, "be1e7049f0bd75d0", 1));
+        assert!(!should_skip_for_mode(Mode::Balanced, "c44697c4f620d86e", 1));
         assert!(!should_skip_for_mode(Mode::Balanced, sp_vb, 0));
         assert!(!should_skip_for_mode(Mode::Balanced, sp_vb, 1));
         assert!(!should_skip_for_mode(Mode::Balanced, refl, 0));

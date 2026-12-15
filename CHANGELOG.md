@@ -1,5 +1,12 @@
 # Changelog
 
+## 51.0.0 — Complete Ground & Road Square Artifact Fix (Zero Shader Rebuild)
+
+- **Allan fix** — Fixed the two remaining causes of square/blocky ground artifacts on roads and asphalt:
+  - Stopped the **Big-City GPU Auto-Governor** from silently forcing Hardware VRS on when the user explicitly chose **VRS: Off** (especially when running with a 30 FPS cap), and tightened adaptive VRS ground-grain protection when VRS is manually enabled.
+  - Stopped **RT Phase Scheduler (Balanced)** and the **Big-City GPU Auto-Governor** from skipping transient per-frame ray-traced lighting passes on alternating frames, eliminating remaining square lighting tiles on asphalt and rough ground while keeping hardware-opaque ray tracing acceleration active.
+- Existing `v50` shader and pipeline caches stay 100% valid — no shader rebuild required.
+
 ## 50.0.0 — RT-DXIL Super-Optimizer, Leaf-Opaque BLAS Promotion, VRS Ground-Block Fix, Portable .allansave & 1-Click GPU Pass Profiler
 
 - **Unique to Allan** — **Allan RT-DXIL Super-Optimizer (`shaders/replace/`)**: rewrote `trace_shadow_rays.hlsli` and super-optimized all 107 replacement RT & compute shaders (compiled cleanly with DXC 1.9, `-524.5 KB` DXIL overall and `-13.1%` to `-14.6%` on the heaviest RT shadow shaders):

@@ -281,18 +281,13 @@ fn collect_hashes(raw: &str, out: &mut HashSet<String>) {
     }
 }
 
-/// Effective VRS mode, accounting for Big-City GPU Governor Tier-2 SRI promotion.
+/// Effective VRS mode: strictly honors explicit user selection (`Off` always stays `Off`).
 #[inline]
 fn effective_mode() -> Mode {
-    let m = mode();
-    if m == Mode::Off && tier2_supported() && crate::governor::promote_vrs_adaptive() {
-        Mode::Adaptive
-    } else {
-        m
-    }
+    mode()
 }
 
-/// Fast-path check: `true` when VRS is active OR promoted by the Big-City Governor.
+/// Fast-path check: `true` only when the user explicitly enabled VRS on a VRS-capable GPU.
 #[inline]
 pub fn active() -> bool {
     effective_mode() != Mode::Off && HOST_TIER.get().is_some_and(|&tier| tier > 0)
@@ -387,9 +382,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
             dy_max = max(dy_max, abs(lumas[(i + 1) * 4 + j] - lumas[i * 4 + j]));
         }
     }
-    // Fine 1-pixel micro-gradient probe at 4 interior samples so fine asphalt,
-    // gravel, concrete grain, and foliage detail never slip past the 4-pixel
-    // stride and trigger abrupt 16x16 blocky tiles on roads/ground.
+    // Fine 1-pixel micro-gradient probe at interior samples (including ±1 px
+    // pairs) so asphalt, gravel, concrete grain, and road markings never slip
+    // past the 4-pixel stride and trigger abrupt 16x16 blocky tiles on ground.
     float micro_x = 0.0;
     float micro_y = 0.0;
     [unroll]
@@ -398,14 +393,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
         for (int mi = 1; mi <= 2; ++mi) {
             int2 p = min(tile_org + int2(mi * step + (step >> 1), mj * step + (step >> 1)), max_px);
             float lc = lumas[mj * 4 + mi];
+            float lp = perceptual_luma(p);
             float lx = perceptual_luma(min(p + int2(1, 0), max_px));
             float ly = perceptual_luma(min(p + int2(0, 1), max_px));
-            micro_x = max(micro_x, abs(lx - lc));
-            micro_y = max(micro_y, abs(ly - lc));
+            micro_x = max(micro_x, max(abs(lx - lp), abs(lx - lc)));
+            micro_y = max(micro_y, max(abs(ly - lp), abs(ly - lc)));
         }
     }
-    float dx_eff = max(dx_max, micro_x * 1.35);
-    float dy_eff = max(dy_max, micro_y * 1.35);
+    float dx_eff = max(dx_max, micro_x * 1.55);
+    float dy_eff = max(dy_max, micro_y * 1.55);
     float lrange = lmax - lmin;
 
     // Sample 4 motion vectors inside the tile and convert to pixel displacement.
@@ -430,33 +426,36 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float speed = length(float2(mv_x, mv_y));
 
     // Ultrawide-aware perceptual foveated periphery weighting: keeps the central
-    // focal region at 1.0x full sensitivity (faces, crosshairs, road ahead,
-    // signs, car windows) while gently relaxing contrast thresholds up to 1.24x
-    // in the outer periphery.
+    // focal region and textured road plane at 1.0x full sensitivity while gently
+    // relaxing thresholds up to 1.16x in the outer periphery.
     float2 uv = (float2(tid.xy) + 0.5) / max(float2(float(g_sri_w), float(g_sri_h)), float2(1.0, 1.0));
     float ecc = length((uv - float2(0.5, 0.5)) * float2(1.15, 0.95));
-    float periph = 1.0 + smoothstep(0.42, 0.66, ecc) * 0.24;
-    float aggr = clamp(g_aggression, 0.75, 1.35) * periph;
+    float periph = 1.0 + smoothstep(0.46, 0.70, ecc) * 0.16;
+    float aggr = clamp(g_aggression, 0.75, 1.18) * periph;
 
-    // Motion-adaptive perceptual thresholds: fine textures and edges stay 1x1;
-    // mild contrast picks 1x2/2x1; 2x2 is reserved for truly flat regions
-    // (sky, fog, smooth shadow) or fast motion / outer periphery.
-    float boost_x = (1.0 + saturate((mv_x - 1.5) * 0.22) * 1.35) * aggr;
-    float boost_y = (1.0 + saturate((mv_y - 1.5) * 0.22) * 1.35) * aggr;
+    // Conservative motion-adaptive thresholds: textured asphalt/ground stays 1x1;
+    // 2x2 is reserved strictly for uniform sky/fog or fast motion.
+    float boost_x = (1.0 + saturate((mv_x - 2.0) * 0.18) * 1.15) * aggr;
+    float boost_y = (1.0 + saturate((mv_y - 2.0) * 0.18) * 1.15) * aggr;
 
-    bool coarse_x = (dx_eff < 0.045 * boost_x) && (lrange < 0.14 * boost_x);
-    bool coarse_y = (dy_eff < 0.045 * boost_y) && (lrange < 0.14 * boost_y);
+    bool coarse_x = (dx_eff < 0.024 * boost_x) && (lrange < 0.075 * boost_x);
+    bool coarse_y = (dy_eff < 0.024 * boost_y) && (lrange < 0.075 * boost_y);
 
-    if (speed > 6.5 && lrange < 0.36 * aggr) {
+    if (speed > 9.0 && lrange < 0.26 * aggr) {
         coarse_x = true;
         coarse_y = true;
     }
 
-    // Prevent harsh 1x1 <-> 2x2 chessboard patches on textured static roads/ground
-    // in the central viewport: cap to 1x2 unless the tile is genuinely flat (sky/fog)
-    // or moving rapidly.
-    if (coarse_x && coarse_y && ecc < 0.44 && speed < 4.5 && lrange > 0.065) {
-        coarse_x = false;
+    // Eliminate 16x16 chessboard seams on textured ground/roads in the central
+    // viewport: subtle ground grain (lrange > 0.032) stays strictly native 1x1;
+    // only truly uniform sky/fog (lrange <= 0.020) or fast pans may use 2x2.
+    if (ecc < 0.52 && speed < 6.0) {
+        if (lrange > 0.032) {
+            coarse_x = false;
+            coarse_y = false;
+        } else if (coarse_x && coarse_y && lrange > 0.020) {
+            coarse_x = false;
+        }
     }
 
     // D3D12_MAKE_SHADING_RATE(x_axis, y_axis) = (x << 2) | y:
