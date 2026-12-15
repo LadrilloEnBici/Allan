@@ -76,6 +76,8 @@ export interface LaunchOptions {
   vramGuard: string
   foliagePreset: string
   rtMaxDist: string
+  rtFoliage: string
+  igpuOffload: boolean
   rtBypass: string
   rtBypassGiIntensity: number
   rtBypassHdrClamp: number
@@ -144,11 +146,25 @@ export interface UpdateProgress {
   total: number | null
 }
 
+export interface GpuInfo {
+  name: string
+  vramBytes: number
+  sharedBytes: number
+  vendor: string
+  isIntegrated: boolean
+}
+
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
   logicalCores: number
   os: string
+  cpuName?: string | null
+  ramTotalBytes?: number
+  ramAvailBytes?: number
+  pagefileTotalBytes?: number
+  gpus?: GpuInfo[]
+  hasIgpu?: boolean
 }
 
 export interface ProcessStatus {

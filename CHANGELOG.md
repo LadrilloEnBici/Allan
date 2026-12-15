@@ -1,5 +1,13 @@
 # Changelog
 
+## 45.0.0 — Selective RT Foliage (City), Xbox Impulse Trigger Rumble, iGPU Offload, About This PC & Profile Sharing
+
+- **Unique to Allan** — Added **Selective RT Foliage (City)** (`Off` / `HW Opaque (>6 m)` / `City Cull (>12 m)`) in Graphics to cut heavy Any-Hit foliage ray tracing cost in dense city areas without touching buildings, roads, or cars (zero shader rebuild).
+- **Unique to Allan** — Added **About This PC** in PC Setup (CPU model & threads, RAM/commit, all discrete & integrated GPUs, display, and OS) plus **Export / Import Profile** for sharing launcher settings without leaking local paths.
+- **Unique to Allan** — Added **iGPU Offload (Launcher UI)** toggle in Game settings to steer WebView2 onto your integrated Intel/AMD GPU on dual-GPU laptops and desktops.
+- **Allan · SDL3 / WGI** — Added full 4-motor **Xbox One / Series X|S Impulse Trigger rumble** via `SDL_RumbleGamepadTriggers` + Windows.Gaming.Input (plus clean motor shutdown on exit and gentle XInput fallback).
+- **Clancy** — Filtered NaN, infinite, and flattened zero-volume ray tracing instances in the TLAS shader to prevent GPU hangs (`0x887A0006`) inside garages and interiors.
+
 ## 44.0.0 — Legend v0.3.0 / v0.3.1 8 GB VRAM, Hair Pipelines, Stutter & Visual Fidelity Pack
 
 Ported the highest-impact performance, 8 GB VRAM, stability, and visual fidelity fixes from FiXaFAiL's `Legend` (`v0.3.0` + `v0.3.1`), fully adapted for Allan's Virtual-ReBAR GDDR6 shadow engine and v42 inline `t252` shift tagging:

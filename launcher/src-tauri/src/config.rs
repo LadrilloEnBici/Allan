@@ -78,6 +78,8 @@ pub struct LaunchOptions {
     pub vram_guard: String,
     pub foliage_preset: String,
     pub rt_max_dist: String,
+    pub rt_foliage: String,
+    pub igpu_offload: bool,
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
     pub rt_bypass_hdr_clamp: f32,
@@ -134,6 +136,8 @@ impl Default for LaunchOptions {
             vram_guard: "aggressive".into(),
             foliage_preset: "performance".into(),
             rt_max_dist: "50".into(),
+            rt_foliage: "off".into(),
+            igpu_offload: false,
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
@@ -338,6 +342,10 @@ impl Config {
         ensure!(
             matches!(options.rt_max_dist.as_str(), "off" | "100" | "75" | "50"),
             "Choose a supported RT Distance Culling radius"
+        );
+        ensure!(
+            matches!(options.rt_foliage.as_str(), "off" | "opaque" | "cull"),
+            "Choose a supported Selective RT Foliage mode"
         );
         ensure!(
             matches!(options.rt_half_rate.as_str(), "off" | "half" | "third"),

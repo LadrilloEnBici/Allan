@@ -150,6 +150,18 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'rtFoliage',
+    label: 'Selective RT Foliage (City)',
+    description:
+      'Optimizes ray tracing for dense city trees, palm foliage, and fences (LARP_RT_FOLIAGE, zero shader rebuild). HW Opaque resolves foliage past 6 m in hardware without Any-Hit shaders; City Cull drops distant non-opaque foliage past 12 m from the TLAS while keeping buildings, roads, and cars untouched.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['opaque', 'HW Opaque (>6 m)'],
+      ['cull', 'City Cull (>12 m)'],
+    ],
+  },
+  {
     key: 'rtBypass',
     label: 'RT Bypass',
     description:
@@ -406,6 +418,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'igpuOffload',
+    label: 'iGPU Offload (Launcher UI)',
+    description:
+      'Steers the launcher WebView2 GPU process to your integrated Intel/AMD iGPU on next launch (low-power preference), keeping discrete GPU VRAM and video/3D engines free for the game and QuickSync recording.',
+    control: 'toggle',
+  },
+  {
     key: 'skipIntro',
     label: 'Skip Intro Movies',
     description: 'Jumps straight past startup logos to the title screen.',
@@ -640,7 +659,7 @@ export interface SettingSectionGroup {
 }
 
 /** World detail & population: lower to cut CPU load in the city and foliage GPU/FG cost. */
-export const worldFields: string[] = ['foliagePreset', 'rtMaxDist', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['foliagePreset', 'rtMaxDist', 'rtFoliage', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Structured Graphics tab groups (chunked for fast visual scanning). */
 export const graphicsSections: SettingSectionGroup[] = [
@@ -756,7 +775,7 @@ export const experimentalSettingKeys = new Set<string>([
 ])
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'igpuOffload', 'skipIntro', 'weatherFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'loadingScreens', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */

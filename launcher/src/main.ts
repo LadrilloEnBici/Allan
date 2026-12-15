@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import allanMark from './assets/allan-mark.png'
 import {
   advancedEngineFields,
@@ -3819,6 +3819,68 @@ function renderSaves(): string {
     <section class="card" aria-label="LarpCity saves">${rows}</section>`
 }
 
+function renderAboutPc(): string {
+  const hw = hardware
+  const cpu = hw?.cpuName || `${hw?.logicalCores ?? 0} logical threads`
+  const ramTotal = hw?.ramTotalBytes ? formatBytes(hw.ramTotalBytes) : 'Unknown'
+  const ramAvail = hw?.ramAvailBytes ? formatBytes(hw.ramAvailBytes) : ''
+  const commitTotal = hw?.pagefileTotalBytes ? formatBytes(hw.pagefileTotalBytes) : ''
+  const ramText = ramAvail
+    ? `${ramTotal} (${ramAvail} free${commitTotal ? ` · ${commitTotal} commit` : ''})`
+    : ramTotal
+  const screenW = Math.round(window.screen.width * (window.devicePixelRatio || 1))
+  const screenH = Math.round(window.screen.height * (window.devicePixelRatio || 1))
+  const displayText = `${screenW} × ${screenH}${window.devicePixelRatio && window.devicePixelRatio !== 1 ? ` (${Math.round(window.devicePixelRatio * 100)}% DPI)` : ''}`
+  const gpus = hw?.gpus && hw.gpus.length > 0
+    ? hw.gpus
+    : hw?.gpu
+      ? [{ name: hw.gpu, vramBytes: hw.vramBytes ?? 0, sharedBytes: 0, vendor: '', isIntegrated: false }]
+      : []
+  const gpuRows = gpus.length
+    ? gpus.map((g, idx) => {
+        const kind = g.isIntegrated ? 'iGPU' : idx === 0 ? 'Primary dGPU' : 'dGPU'
+        const mem = g.vramBytes > 0 ? formatBytes(g.vramBytes) : g.sharedBytes > 0 ? `${formatBytes(g.sharedBytes)} shared` : ''
+        return `
+          <div class="setup-row">
+            <div class="setup-row-main">
+              <div class="setup-row-head">
+                <span class="dot ${g.isIntegrated ? 'hollow' : 'ok'}"></span>
+                <span class="setup-row-title">${esc(kind)} · ${esc(g.name)}</span>
+                ${mem ? `<span class="readiness-pill"><span>${esc(mem)}</span></span>` : ''}
+              </div>
+              <div class="setup-row-detail">${g.isIntegrated ? 'Available for Launcher UI offload and QuickSync / media encoding.' : 'Active Direct3D 12 rendering adapter for allan.exe.'}</div>
+            </div>
+          </div>`
+      }).join('')
+    : `<div class="setup-row"><div class="setup-row-main"><div class="setup-row-title">GPU: Detecting…</div></div></div>`
+
+  return `
+    <section class="card" aria-label="About This PC">
+      <div class="setup-row">
+        <div class="setup-row-main">
+          <div class="setup-row-head">
+            <span class="card-title">About This PC</span>
+            <span class="readiness-pill">
+              <span class="dot ${hw?.hasIgpu ? 'ok' : 'hollow'}"></span>
+              <span>${hw?.hasIgpu ? 'Dual-GPU (iGPU Offload Ready)' : 'Single GPU'}</span>
+            </span>
+          </div>
+          <div class="setup-row-detail">
+            <strong>CPU:</strong> ${esc(cpu)} (${hw?.logicalCores ?? 0} threads) ·
+            <strong>RAM:</strong> ${esc(ramText)} ·
+            <strong>Display:</strong> ${esc(displayText)} ·
+            <strong>OS:</strong> ${esc(hw?.os ?? 'Windows')}
+          </div>
+        </div>
+        <div class="runtimes-top-actions">
+          <button type="button" class="btn sm" data-action="export-profile"><span>Export Profile</span></button>
+          <button type="button" class="btn sm" data-action="import-profile"><span>Import Profile</span></button>
+        </div>
+      </div>
+      ${gpuRows}
+    </section>`
+}
+
 function renderSetup(): string {
   const problems = setupChecks.filter(c => c.status === 'bad' || c.status === 'warn')
   const fixable = setupChecks.filter(c => c.fix && c.id !== 'gpu' && c.id !== 'driver')
@@ -3846,6 +3908,7 @@ function renderSetup(): string {
           </button>
         </div>
       </section>
+      ${renderAboutPc()}
       <section class="card" aria-label="PC checks">${list}</section>
       ${renderSaves()}
     </div>`
@@ -4042,6 +4105,39 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         setNotice(res.summary)
       } catch (err) {
         setNotice(`Auto-Config failed: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'export-profile': {
+      try {
+        const picked = await save({
+          title: 'Export Allan Profile',
+          defaultPath: 'allan-profile.json',
+          filters: [{ name: 'Allan Profile', extensions: ['json'] }],
+        })
+        if (!picked) break
+        const saved = await invoke<string>('export_profile', { path: picked })
+        setNotice(`Profile exported to ${saved}`)
+      } catch (err) {
+        setNotice(`Export failed: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'import-profile': {
+      try {
+        const picked = await open({
+          title: 'Import Allan Profile',
+          multiple: false,
+          directory: false,
+          filters: [{ name: 'Allan Profile', extensions: ['json'] }],
+        })
+        const path = typeof picked === 'string' ? picked : null
+        if (!path) break
+        config = await invoke<Config>('import_profile', { path })
+        renderPane()
+        setNotice('Profile imported (your local paths were preserved).')
+      } catch (err) {
+        setNotice(`Import failed: ${String(err)}`, true)
       }
       break
     }
@@ -4720,7 +4816,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v44</span>
+                <span class="rail-update-ver">v45</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

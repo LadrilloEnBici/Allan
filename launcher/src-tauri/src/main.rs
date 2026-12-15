@@ -382,6 +382,53 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedProfile {
+    schema: String,
+    allan_version: String,
+    launch: config::LaunchOptions,
+    #[serde(default)]
+    theme: config::Theme,
+}
+
+#[tauri::command]
+fn export_profile(state: State<'_, Launcher>, path: String) -> Result<String, String> {
+    let cfg = config::Config::load(&state.base).map_err(|e| format!("{e:#}"))?;
+    let mut launch = cfg.launch;
+    // Strip machine-specific binary path before sharing.
+    launch.mfg_unlocker = PathBuf::new();
+    let profile = SharedProfile {
+        schema: "allan-profile-v1".into(),
+        allan_version: env!("CARGO_PKG_VERSION").into(),
+        launch,
+        theme: cfg.theme,
+    };
+    let json = serde_json::to_string_pretty(&profile).map_err(|e| format!("{e:#}"))?;
+    fs::write(&path, json).map_err(|e| format!("Could not write profile: {e}"))?;
+    Ok(path)
+}
+
+#[tauri::command]
+fn import_profile(state: State<'_, Launcher>, path: String) -> Result<config::Config, String> {
+    let raw = fs::read_to_string(&path).map_err(|e| format!("Could not read profile: {e}"))?;
+    let profile: SharedProfile =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid Allan profile JSON: {e}"))?;
+    if profile.schema != "allan-profile-v1" {
+        return Err(format!("Unsupported profile schema: {}", profile.schema));
+    }
+    let mut cfg = config::Config::load(&state.base).map_err(|e| format!("{e:#}"))?;
+    let keep_mfg = cfg.launch.mfg_unlocker.clone();
+    cfg.launch = profile.launch;
+    if cfg.launch.mfg_unlocker.as_os_str().is_empty() {
+        cfg.launch.mfg_unlocker = keep_mfg;
+    }
+    cfg.theme = profile.theme;
+    cfg.validate().map_err(|e| format!("{e:#}"))?;
+    cfg.save(&state.base).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg)
+}
+
 /// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
 static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
@@ -406,6 +453,20 @@ fn main() {
             };
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
+            // If iGPU Offload is enabled, steer the launcher's WebView2 GPU process
+            // to the low-power integrated GPU so it doesn't consume dGPU VRAM/3D cycles.
+            if let Ok(cfg) = config::Config::load(&base)
+                && cfg.launch.igpu_offload
+                && std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none()
+            {
+                // SAFETY: called once on the main thread before WebView2 creation.
+                unsafe {
+                    std::env::set_var(
+                        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                        "--gpu-preference=low-power",
+                    );
+                }
+            }
             app.manage(Launcher {
                 base,
                 operations: Arc::default(),
@@ -448,6 +509,8 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            export_profile,
+            import_profile,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

@@ -320,7 +320,7 @@ trait Source: Send {
     fn rumbler(&self) -> Rumbler;
 }
 
-type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
+type Rumbler = Box<dyn FnMut(usize, u16, u16, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
     let on = |vk: u8| {
@@ -689,6 +689,8 @@ pub struct Hub {
     /// The motor levels the title asked for last and the rumble thread has
     /// not set yet: [`RUMBLE_SET`], the low motor's level << 16, the high's.
     rumble: AtomicU64,
+    /// Xbox Impulse Trigger motor levels (`left_trigger << 16 | right_trigger`).
+    rumble_triggers: AtomicU64,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -721,6 +723,7 @@ impl Hub {
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
             rumble: AtomicU64::new(0),
+            rumble_triggers: AtomicU64::new(0),
             source: Mutex::new(source),
             state: Mutex::new(State {
                 slots: Default::default(),
@@ -768,11 +771,17 @@ impl Hub {
     /// the last time, on every host pad: they are all the one pad's.
     fn rumble(&self) {
         let wanted = self.rumble.swap(0, Ordering::Relaxed);
-        if wanted & RUMBLE_SET != 0 {
+        let triggers = self.rumble_triggers.swap(0, Ordering::Relaxed);
+        if wanted & RUMBLE_SET != 0 || triggers & RUMBLE_SET != 0 {
             let (low, high) = ((wanted >> 16) as u16, wanted as u16);
+            let (lt, rt) = if triggers & RUMBLE_SET != 0 {
+                ((triggers >> 16) as u16, triggers as u16)
+            } else {
+                (0, 0)
+            };
             let mut rumbler = lock(&self.rumbler);
             for slot in 0..PADS {
-                rumbler(slot, low, high);
+                rumbler(slot, low, high, lt, rt);
             }
             drop(rumbler);
             // PlayStation pads read over HID: their readers send the speeds
@@ -1393,6 +1402,8 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // source's lock it held up the readings as well.
     let asked = Instant::now();
     let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
+    let wanted_triggers = RUMBLE_SET | u64::from(speed(left_trigger)) << 16 | u64::from(speed(right_trigger));
+    device.hub().rumble_triggers.store(wanted_triggers, Ordering::Relaxed);
     device.hub().rumble.store(wanted, Ordering::Relaxed);
     stats::rumble(asked.elapsed());
 }
@@ -1673,14 +1684,21 @@ mod host {
         }
 
         fn rumbler(&self) -> Rumbler {
-            Box::new(|slot, low, high| {
+            Box::new(|slot, low, high, lt, rt| {
                 // Every slot is asked to rumble; XInput is slow on an empty one.
                 if !CONNECTED[slot].load(Ordering::Relaxed) {
                     return;
                 }
+                // XInput lacks independent Impulse Trigger motors; when SDL3 is absent,
+                // gently fold trigger impulses into the high-frequency motor if idle.
+                let eff_high = if high == 0 && (lt > 0 || rt > 0) {
+                    lt.max(rt) / 4
+                } else {
+                    high
+                };
                 let speeds = XINPUT_VIBRATION {
                     wLeftMotorSpeed: low,
-                    wRightMotorSpeed: high,
+                    wRightMotorSpeed: eff_high,
                 };
                 let asked = Instant::now();
                 // SAFETY: a valid vibration; an empty slot just fails.

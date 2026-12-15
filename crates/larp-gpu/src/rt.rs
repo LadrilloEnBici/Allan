@@ -183,6 +183,30 @@ fn rt_max_dist_sq() -> f32 {
     })
 }
 
+/// Optional Selective RT mode for dense city foliage (`LARP_RT_FOLIAGE`):
+/// - `0` (`off`, default): standard behavior (force opaque past 20 m when `LARP_RT_MAX_DIST` is set).
+/// - `1` (`opaque`): force small/foliage instances hardware-opaque past 6 m (eliminates Any-Hit shaders).
+/// - `2` (`cull` / `city`): hardware-opaque past 4 m and cull `FORCE_NON_OPAQUE` foliage past 12 m.
+fn parse_rt_foliage_mode(raw: Option<&str>) -> u32 {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "opaque" | "hw" | "hw-opaque") => 1,
+        Some("2" | "cull" | "city" | "aggressive") => 2,
+        _ => 0,
+    }
+}
+
+fn rt_foliage_mode() -> u32 {
+    static MODE: OnceLock<u32> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = parse_rt_foliage_mode(std::env::var("LARP_RT_FOLIAGE").ok().as_deref());
+        if mode > 0 {
+            let label = if mode == 1 { "hardware-opaque foliage (>6m)" } else { "city selective cull (>12m non-opaque)" };
+            tracing::info!(mode, "host ray tracing: selective RT foliage active ({label})");
+        }
+        mode
+    })
+}
+
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
@@ -3943,17 +3967,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // SAFETY: an open list, live buffers.
         unsafe {
             let dist_sq = rt_max_dist_sq();
+            let foliage_mode = rt_foliage_mode();
             // Never cull tiny interior/reflection-only TLASes (< 64 instances).
-            let (eff_dist_sq, cam, fwd, fwd_valid) = if dist_sq > 0.0 && job.count >= 64 {
+            let (eff_dist_sq, eff_foliage, cam, fwd, fwd_valid) = if (dist_sq > 0.0 || foliage_mode > 0) && job.count >= 64 {
                 match camera_pos() {
                     Some(p) => match camera_fwd() {
-                        Some(f) => (dist_sq, p, f, 1u32),
-                        None => (dist_sq, p, [0.0; 3], 0u32),
+                        Some(f) => (dist_sq, foliage_mode, p, f, 1u32),
+                        None => (dist_sq, foliage_mode, p, [0.0; 3], 0u32),
                     },
-                    None => (0.0, [0.0; 3], [0.0; 3], 0u32),
+                    None => (0.0, 0u32, [0.0; 3], [0.0; 3], 0u32),
                 }
             } else {
-                (0.0, [0.0; 3], [0.0; 3], 0u32)
+                (0.0, 0u32, [0.0; 3], [0.0; 3], 0u32)
             };
             let constants = [
                 job.count,
@@ -3967,7 +3992,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 fwd[0].to_bits(),
                 fwd[1].to_bits(),
                 fwd[2].to_bits(),
-                write_array,
+                (write_array & 1u32) | ((eff_foliage & 3u32) << 1),
             ];
             l.list.SetComputeRoot32BitConstants(0, 12, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
@@ -5126,15 +5151,31 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d3 = src.Load4(at + 48u);
     // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
     d3.y &= 0x0FFFFFFFu;
+    // Clancy 520ef395: mask out NaN / infinite / >1e10 / flattened (singular-determinant)
+    // instances so degenerate transforms never stall BVH traversal (0x887A0006).
+    bool bad_xform = any((d0 & 0x7FFFFFFFu) > 0x501502F9u)
+        || any((d1 & 0x7FFFFFFFu) > 0x501502F9u)
+        || any((d2 & 0x7FFFFFFFu) > 0x501502F9u);
+    float3 r0 = float3(asfloat(d0.x), asfloat(d0.y), asfloat(d0.z));
+    float3 r1 = float3(asfloat(d1.x), asfloat(d1.y), asfloat(d1.z));
+    float3 r2 = float3(asfloat(d2.x), asfloat(d2.y), asfloat(d2.z));
+    if (!bad_xform) {
+        bad_xform = abs(dot(r0, cross(r1, r2))) < 1e-20;
+    }
+    if (bad_xform) {
+        d0 = asuint(float4(1.0, 0.0, 0.0, 0.0));
+        d1 = asuint(float4(0.0, 1.0, 0.0, 0.0));
+        d2 = asuint(float4(0.0, 0.0, 1.0, 0.0));
+        d3.x &= 0x00FFFFFFu;
+    }
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
     float max_dist_sq = asfloat(max_dist_sq_bits);
+    uint foliage_mode = (write_array >> 1u) & 3u;
+    uint do_write_array = write_array & 1u;
     bool culled = false;
-    if (max_dist_sq > 0.0) {
+    if (!bad_xform && (max_dist_sq > 0.0 || foliage_mode > 0u)) {
         float3 pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
-        float3 r0 = float3(asfloat(d0.x), asfloat(d0.y), asfloat(d0.z));
-        float3 r1 = float3(asfloat(d1.x), asfloat(d1.y), asfloat(d1.z));
-        float3 r2 = float3(asfloat(d2.x), asfloat(d2.y), asfloat(d2.z));
         float max_scale_sq = max(dot(r0, r0), max(dot(r1, r1), dot(r2, r2)));
         // Keep large scaled building/interior shells intact so indoor mirrors & floors never lose walls.
         if (max_scale_sq <= 2.25) {
@@ -5145,10 +5186,10 @@ void main(uint3 id : SV_DispatchThreadID) {
             float d_world = dot(diff, diff);
             float d_rel = dot(pos, pos);
             float dist_sq = min(d_world, d_rel);
-            if (dist_sq > max_dist_sq) {
+            if (max_dist_sq > 0.0 && dist_sq > max_dist_sq) {
                 culled = true;
             } else {
-                if (fwd_valid != 0u && dist_sq > 324.0) {
+                if (max_dist_sq > 0.0 && fwd_valid != 0u && dist_sq > 324.0) {
                     // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
                     // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
                     float3 fwd = float3(asfloat(fwd_x_bits), asfloat(fwd_y_bits), asfloat(fwd_z_bits));
@@ -5157,10 +5198,17 @@ void main(uint3 id : SV_DispatchThreadID) {
                         culled = true;
                     }
                 }
-                if (!culled && dist_sq > 400.0) {
-                    // Beyond 20m, force small props opaque (clearing FORCE_NON_OPAQUE) so
-                    // RT Cores resolve distant foliage/fences in hardware without Any-Hit shaders.
-                    d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
+                if (!culled && foliage_mode == 2u && (d3.y & 0x08000000u) != 0u && dist_sq > 144.0) {
+                    // City Selective RT: cull distant non-opaque foliage/fences (>12m) from TLAS.
+                    culled = true;
+                }
+                if (!culled) {
+                    float opaque_thresh = (foliage_mode == 2u) ? 16.0 : ((foliage_mode == 1u) ? 36.0 : 400.0);
+                    if ((foliage_mode > 0u || max_dist_sq > 0.0) && dist_sq > opaque_thresh) {
+                        // Force small props/foliage opaque (clearing FORCE_NON_OPAQUE) so
+                        // RT Cores resolve them in hardware without Any-Hit shaders.
+                        d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
+                    }
                 }
             }
         }
@@ -5184,7 +5232,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         if (found) {
             d3.zw = found_gpu;
-            if (write_array != 0u) copy = copies.Load(4u * lo);
+            if (do_write_array != 0u) copy = copies.Load(4u * lo);
         } else {
             d3.x &= 0x00FFFFFFu;
             d3.zw = uint2(0u, 0u);
@@ -5196,7 +5244,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store4(64u * i + 16u, d1);
     outb.Store4(64u * i + 32u, d2);
     outb.Store4(64u * i + 48u, d3);
-    if (write_array != 0u) arrayb.Store(4u * i, copy);
+    if (do_write_array != 0u) arrayb.Store(4u * i, copy);
 }
 ";
 

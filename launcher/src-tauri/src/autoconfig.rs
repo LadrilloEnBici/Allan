@@ -235,6 +235,7 @@ mod tests {
             vram_bytes: Some(8 * 1024 * 1024 * 1024),
             logical_cores: 12,
             os: "Windows 11".into(),
+            ..Default::default()
         };
         let (cfg, ini, summary) = build_profile(&Config::default(), &hw, Mode::HighFps);
         assert_eq!(cfg.launch.console, "series-s");
@@ -255,6 +256,7 @@ mod tests {
             vram_bytes: Some(6 * 1024 * 1024 * 1024),
             logical_cores: 12,
             os: "Windows 11".into(),
+            ..Default::default()
         };
         let (cfg, ini, _) = build_profile(&Config::default(), &hw, Mode::Balanced);
         assert_eq!(cfg.launch.console, "series-s-1660");
@@ -268,6 +270,7 @@ mod tests {
             vram_bytes: Some(16 * 1024 * 1024 * 1024),
             logical_cores: 16,
             os: "Windows 11".into(),
+            ..Default::default()
         };
         let (cfg, ini, _) = build_profile(&Config::default(), &hw, Mode::Balanced);
         assert_eq!(cfg.launch.console, "series-x");

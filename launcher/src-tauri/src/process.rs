@@ -288,6 +288,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_OWNED",
     "LARP_RT",
     "LARP_RT_MAX_DIST",
+    "LARP_RT_FOLIAGE",
+    "LARP_IGPU_OFFLOAD",
     "LARP_SMALL_PC_HEAPS",
     "LARP_SUBRENDER_WORKERS",
     "LARP_THREADS_AUTO",
@@ -615,6 +617,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_RT", if gtx1660_nort { "off" } else { "hardware" });
     if !gtx1660_nort && launch.rt_max_dist != "off" {
         child.env("LARP_RT_MAX_DIST", &launch.rt_max_dist);
+    }
+    if !gtx1660_nort && launch.rt_foliage != "off" {
+        child.env("LARP_RT_FOLIAGE", &launch.rt_foliage);
+    }
+    if launch.igpu_offload {
+        child.env("LARP_IGPU_OFFLOAD", "1");
     }
     if launch.async_compute {
         child.env("LARP_SUBRENDER_WORKERS", "5");
