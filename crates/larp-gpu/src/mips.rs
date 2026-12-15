@@ -516,6 +516,56 @@ fn read_pool() -> bool {
     crate::perf_flags::env_bool(&ON, "LARP_MIPS_READ_POOL", "pooled mip read buffers")
 }
 
+// Legend v0.3.1 (82e01799): several 2–4 MiB mip reads can arrive in a burst on
+// cold start before the first large allocation retires, stalling the render
+// thread for ~28–31 ms faulting fresh pages. Prime four 4 MiB blocks and two
+// 2 MiB blocks (20 MiB total, within POOL_BYTES) on a one-shot background
+// thread so both exact 2 MiB and (2..=4] MiB reads hit pre-faulted pages.
+const BURST_SPECS: [(usize, usize); 2] = [(4 << 20, 4), (2 << 20, 2)];
+
+fn prime_pool_burst_into(pool: &Mutex<Pool>) {
+    for (size, count) in BURST_SPECS {
+        let Some((class, cap)) = class_of(size) else { continue };
+        for _ in 0..count {
+            {
+                let locked = pool.lock().unwrap_or_else(|e| e.into_inner());
+                if locked.free[class].len() >= count || locked.bytes + cap > POOL_BYTES {
+                    break;
+                }
+            }
+            let layout = std::alloc::Layout::from_size_align(cap, MEMORY_ALIGN).expect("burst class layout");
+            // SAFETY: non-zero aligned layout; fault pages off the render thread.
+            let at = unsafe { std::alloc::alloc_zeroed(layout) };
+            if at.is_null() {
+                break;
+            }
+            // Touch one byte per 4 KiB page so Windows commits physical frames off-thread.
+            // SAFETY: `at` points to `cap` valid writable bytes.
+            unsafe {
+                let mut off = 0usize;
+                while off < cap {
+                    at.add(off).write_volatile(0);
+                    off += 4096;
+                }
+            }
+            if !pool.lock().unwrap_or_else(|e| e.into_inner()).give(class, cap, at as usize) {
+                // SAFETY: rejected by cap; free the block we just allocated.
+                unsafe { std::alloc::dealloc(at, layout) };
+                break;
+            }
+        }
+    }
+}
+
+fn ensure_burst_primed() {
+    static PRIMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    PRIMED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("larp-mip-prime".into())
+            .spawn(|| prime_pool_burst_into(&POOL));
+    });
+}
+
 impl Memory {
     /// `len` bytes (not 0) for a read: a pooled block ([`read_pool`]) or
     /// zeroed bytes of their own. Call with no lock of this module's held.
@@ -523,6 +573,7 @@ impl Memory {
         if read_pool()
             && let Some((class, cap)) = class_of(len)
         {
+            ensure_burst_primed();
             let reused = POOL.lock().unwrap_or_else(|e| e.into_inner()).take(class, cap);
             let at = match reused {
                 Some(at) => {
@@ -3391,5 +3442,26 @@ mod read_pool_tests {
         // SAFETY: as above.
         unsafe { std::ptr::write_bytes(next.at, 0, next.len) };
         assert!(next.cap >= next.len);
+    }
+
+    #[test]
+    fn prime_pool_burst_populates_2mb_and_4mb_classes_within_cap() {
+        let pool = std::sync::Mutex::new(Pool::new());
+        super::prime_pool_burst_into(&pool);
+        // Second call is idempotent (already at target count).
+        super::prime_pool_burst_into(&pool);
+        let expected_bytes = (4 * (4 << 20)) + (2 * (2 << 20));
+        let mut locked = pool.lock().unwrap();
+        assert_eq!(locked.bytes, expected_bytes);
+        for (size, count) in super::BURST_SPECS {
+            let (class, cap) = class_of(size).unwrap();
+            for _ in 0..count {
+                let at = locked.take(class, cap).expect("primed block") as *mut u8;
+                let layout = std::alloc::Layout::from_size_align(cap, super::MEMORY_ALIGN).unwrap();
+                // SAFETY: allocated by prime_pool_burst_into with this exact layout.
+                unsafe { std::alloc::dealloc(at, layout) };
+            }
+        }
+        assert_eq!(locked.bytes, 0);
     }
 }

@@ -371,6 +371,162 @@ pub fn texture_drop() -> u32 {
     (TEXTURE_DROP.load(Relaxed).max(AUTO_TEXTURE_DROP.load(Relaxed)) as u32).min(MOST_TEXTURE_DROP)
 }
 
+/// Effective levels dropped for a streamed texture in distance `band` (3 = nearest,
+/// 0 = farthest). Combines manual/auto texture drop with Legend's band-aware
+/// streaming pressure so far textures thin first while near detail stays sharp.
+pub fn band_drop(band: u32) -> u32 {
+    BAND_CALLS.fetch_add(1, Relaxed);
+    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+}
+
+static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Levels the streaming pressure `level` takes off a texture in `band`:
+/// farthest bands first, nearest last.
+pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
+    let far = band <= 1;
+    match level {
+        0 => 0,
+        1 => u32::from(far),
+        2 => u32::from(band <= 2),
+        3 => 1 + u32::from(far),
+        _ => MOST_TEXTURE_DROP,
+    }
+}
+
+/// Band-aware streaming pressure state machine (ported from Legend v0.3.0):
+/// distinguishes automatic pool budget pressure from real arena exhaustion and
+/// protects near-band (band 3) texture detail while the card has trim reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pressure {
+    pub(crate) level: u32,
+    hot: u32,
+    calm: u32,
+    bounces: u32,
+    since_lower: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sample {
+    pub(crate) refused: u64,
+    pub(crate) pool_milli: u64,
+    pub(crate) card_over: bool,
+    pub(crate) protect_near: bool,
+}
+
+fn protect_near(automatic: bool, room_refusals: u64, card: Option<Figures>) -> bool {
+    automatic
+        && room_refusals == 0
+        && card.is_some_and(|f| f.used.saturating_add(f.reserve()) <= f.target())
+}
+
+pub(crate) const MOST_PRESSURE: u32 = 4;
+const CARD_OVER_MOST: u32 = 2;
+const RAISE_FRAMES: u32 = 8;
+const LOWER_FRAMES: u32 = 450;
+const BOUNCE_FRAMES: u32 = 300;
+const MOST_BOUNCES: u32 = 3;
+
+impl Default for Pressure {
+    fn default() -> Self {
+        Self::NEW
+    }
+}
+
+impl Pressure {
+    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+
+    pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
+        self.since_lower = self.since_lower.saturating_add(1);
+        let card_pressed = s.card_over && self.level < CARD_OVER_MOST;
+        let can_thin = self.level < CARD_OVER_MOST || !s.protect_near;
+        if card_pressed || (s.refused > 0 && can_thin) {
+            self.calm = 0;
+            self.hot += 1;
+            if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
+                self.hot = 0;
+                if self.since_lower <= BOUNCE_FRAMES {
+                    self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
+                }
+                self.level += 1;
+                return Some(self.level);
+            }
+            return None;
+        }
+        self.hot = 0;
+        let recovering_near = s.protect_near && self.level > CARD_OVER_MOST;
+        let hold_card = s.card_over && self.level <= CARD_OVER_MOST;
+        if !recovering_near && (s.refused > 0 || s.pool_milli >= 900 || hold_card) {
+            self.calm = 0;
+            return None;
+        }
+        self.calm += 1;
+        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
+            self.calm = 0;
+            self.level -= 1;
+            self.since_lower = 0;
+            if self.level == 0 {
+                self.bounces = self.bounces.saturating_sub(1);
+            }
+            return Some(self.level);
+        }
+        None
+    }
+}
+
+static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
+static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+static PRESSURE: Mutex<Pressure> = Mutex::new(Pressure::NEW);
+
+/// Steps the band-aware streaming pressure once per title frame (`crate::frame`).
+pub(crate) fn pressure_tick(frame: u64) {
+    let last = PRESSURE_FRAME.load(Relaxed);
+    if last == frame || PRESSURE_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let Ok(mut p) = PRESSURE.try_lock() else { return };
+    let Some(pool) = crate::pager::pressure_sample() else { return };
+    let (used, budget, room_refusals) = (pool.used, pool.budget, pool.room_refusals);
+    let refused = pool.budget_refusals.saturating_add(room_refusals);
+    let card = figures();
+    let card_over = card.is_some_and(|f| f.used > f.target());
+    let protect_near = protect_near(pool.automatic, room_refusals, card);
+    let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
+    if frame % 600 == 0 {
+        tracing::debug!(
+            level = p.level,
+            pool_mb = used >> 20,
+            budget_mb = budget >> 20,
+            refused,
+            room_refusals,
+            card_over,
+            protect_near,
+            bands = BAND_CALLS.load(Relaxed),
+            "streaming pressure"
+        );
+    }
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, protect_near }) {
+        PRESSURE_LEVEL.store(u64::from(level), Relaxed);
+        tracing::info!(
+            level,
+            pool_mb = used >> 20,
+            budget_mb = budget >> 20,
+            refused,
+            room_refusals,
+            card_over,
+            protect_near,
+            "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
+             chooses); the nearest keep their detail longest"
+        );
+    }
+}
+
+/// Current streaming pressure level (0..=4).
+#[allow(dead_code)]
+pub fn pressure_level() -> u32 {
+    PRESSURE_LEVEL.load(Relaxed) as u32
+}
+
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
 pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
@@ -654,5 +810,69 @@ mod tests {
     fn the_target_is_unchanged_by_the_upscaler_room() {
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
         assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 16);
+    }
+
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, protect_near: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, ..CALM };
+
+    fn run_pressure(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
+        (0..frames).filter_map(|_| p.step(s)).collect()
+    }
+
+    #[test]
+    fn only_automatic_limits_with_a_full_card_reserve_can_protect_near_detail() {
+        let budget = 7256 << 20;
+        let mut f = Figures { budget, system: budget, used: 5087 << 20 };
+        assert!(protect_near(true, 0, Some(f)));
+        assert!(!protect_near(false, 0, Some(f)));
+        assert!(!protect_near(true, 1, Some(f)));
+        assert!(!protect_near(true, 0, None));
+        f.used = f.target() - f.reserve();
+        assert!(protect_near(true, 0, Some(f)));
+        f.used += 1;
+        assert!(!protect_near(true, 0, Some(f)));
+        f.used = u64::MAX;
+        assert!(!protect_near(true, 0, Some(f)));
+    }
+
+    #[test]
+    fn automatic_limit_rechecks_reserve_after_bursts_and_budget_changes() {
+        for mib in [5226u64, 7256] {
+            let budget = mib << 20;
+            let mut card = Figures { budget, system: budget, used: 0 };
+            card.used = card.target() - card.reserve();
+            let sample = |f: Figures, room| Sample {
+                protect_near: protect_near(true, room, Some(f)),
+                card_over: f.used > f.target(),
+                ..PRESSED
+            };
+            let mut p = Pressure::default();
+            let full = sample(card, 0);
+            assert_eq!(run_pressure(&mut p, full, 100), [1, 2]);
+            for _ in 0..20 {
+                assert!(run_pressure(&mut p, sample(card, 1), RAISE_FRAMES - 1).is_empty());
+                assert_eq!(p.step(full), None);
+            }
+            let tight = sample(Figures { budget: budget / 2, ..card }, 0);
+            assert_eq!(run_pressure(&mut p, tight, 2 * RAISE_FRAMES), [3, 4]);
+            assert!(run_pressure(&mut p, full, LOWER_FRAMES - 1).is_empty());
+            assert_eq!(p.step(sample(card, 1)), None);
+            assert_eq!(run_pressure(&mut p, full, 2 * LOWER_FRAMES), [3, 2]);
+            assert_eq!(run_pressure(&mut p, sample(card, 1), 2 * RAISE_FRAMES), [3, 4]);
+        }
+    }
+
+    #[test]
+    fn automatic_budget_retries_thin_far_bands_without_latching_near_detail_low() {
+        let mut p = Pressure::default();
+        let retries = Sample { protect_near: true, ..PRESSED };
+        assert_eq!(run_pressure(&mut p, retries, 10_000), [1, 2]);
+        assert_eq!(adaptive_drop(p.level, 3), 0);
+        assert!(run_pressure(&mut p, PRESSED, RAISE_FRAMES - 1).is_empty());
+        assert_eq!(run_pressure(&mut p, PRESSED, 1 + RAISE_FRAMES), [3, 4]);
+        assert!(run_pressure(&mut p, retries, LOWER_FRAMES - 1).is_empty());
+        assert_eq!(run_pressure(&mut p, retries, 1 + LOWER_FRAMES), [3, 2]);
+        assert!(run_pressure(&mut p, Sample { pool_milli: 800, ..retries }, 10_000).is_empty());
+        assert_eq!(run_pressure(&mut p, CALM, 2 * LOWER_FRAMES), [1, 0]);
     }
 }

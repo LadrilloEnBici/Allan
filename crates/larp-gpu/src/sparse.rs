@@ -555,6 +555,8 @@ pub(crate) fn send(host: &crate::host::Host) {
     // buffer's other chunks, and its writes after this are to wait for the unmapping as for a
     // mapping (an ended buffer gets no more writes; Clancy 0149d09).
     let mut geometry = false;
+    // Whether any geometry chunk is mapped or unmapped (needs ordering behind copy queue).
+    let mut geometry_any = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
     {
@@ -568,6 +570,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             }
             k.mapped = true;
             geometry |= e.class == Class::Geometry;
+            geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             maps.push(Op {
                 resource: e.resource.clone(),
@@ -601,6 +604,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
             geometry |= e.class == Class::Geometry;
+            geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
             back.push(k.tiles);
@@ -623,6 +627,9 @@ pub(crate) fn send(host: &crate::host::Host) {
             }
             let Some(e) = buffers.remove(&id) else { continue };
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
+            if !e.chunks.is_empty() {
+                geometry_any |= e.class == Class::Geometry;
+            }
             for (c, k) in e.chunks {
                 unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
                 back.push(k.tiles);
@@ -641,6 +648,13 @@ pub(crate) fn send(host: &crate::host::Host) {
             Ordering::Release,
         );
     }
+    // Order sparse geometry tile updates behind earlier copy-queue writes to the same
+    // reserved buffers (D3D12 Debug Layer message 1047; Legend v0.3.1 / iceboerg00/larp-amd).
+    // Acyclic with `copies_behind_tiles`: older copies -> `copy_fence` -> `UpdateTileMappings`
+    // -> `tiles_fence` -> newer piece uploads.
+    if geometry_any && tiles_after_copies() {
+        host.tiles_behind_copies();
+    }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
     }
@@ -654,6 +668,28 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !back.is_empty() || !ended.is_empty() {
         crate::host::retire((ended, back));
     }
+}
+
+/// `LARP_TILES_AFTER_COPIES`: on by default; `0`/`off`/`false`/`no` disables ordering
+/// sparse geometry `UpdateTileMappings` behind pending copy-queue uploads.
+fn tiles_after_copies_for(env: Option<&str>) -> bool {
+    match env.map(str::trim) {
+        None | Some("") => true,
+        Some(s)
+            if s == "0"
+                || s.eq_ignore_ascii_case("off")
+                || s.eq_ignore_ascii_case("false")
+                || s.eq_ignore_ascii_case("no") =>
+        {
+            false
+        }
+        Some(_) => true,
+    }
+}
+
+fn tiles_after_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| tiles_after_copies_for(std::env::var("LARP_TILES_AFTER_COPIES").ok().as_deref()))
 }
 
 /// A coalesced tile run within one `(resource, heap)` `UpdateTileMappings` batch.
@@ -766,7 +802,18 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod tests {
-    use super::{TileRun, coalesce_runs};
+    use super::{TileRun, coalesce_runs, tiles_after_copies_for};
+
+    #[test]
+    fn tiles_after_copies_defaults_on_and_accepts_off_words() {
+        assert!(tiles_after_copies_for(None));
+        assert!(tiles_after_copies_for(Some("")));
+        assert!(tiles_after_copies_for(Some("1")));
+        assert!(tiles_after_copies_for(Some("on")));
+        for off in ["0", "off", "OFF", "false", "no", " 0 "] {
+            assert!(!tiles_after_copies_for(Some(off)), "{off:?}");
+        }
+    }
 
     #[test]
     fn coalesce_contiguous_mapped_and_null_runs() {

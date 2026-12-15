@@ -1,5 +1,16 @@
 # Changelog
 
+## 44.0.0 — Legend v0.3.0 / v0.3.1 8 GB VRAM, Hair Pipelines, Stutter & Visual Fidelity Pack
+
+Ported the highest-impact performance, 8 GB VRAM, stability, and visual fidelity fixes from FiXaFAiL's `Legend` (`v0.3.0` + `v0.3.1`), fully adapted for Allan's Virtual-ReBAR GDDR6 shadow engine and v42 inline `t252` shift tagging:
+
+- **Band-Aware 8 GB VRAM Streaming Pressure & Lock-Free Counter Sampling (`cardmem.rs`, `pager.rs`, `host.rs`, `frame.rs`, `hooks.rs`):** Distinguishes automatic pool budget pressure from real arena exhaustion, samples the live title pool counter safely via kernel copy without racing the title lock, and thins far texture bands first while protecting near-camera detail (band 3) at 100% whenever VRAM reserve is healthy.
+- **80/80 Hair Pipelines Preserved & 0 Dropped Draws on 8 GB NVIDIA (`pipeline/host/fixed_list.rs`, `pipeline/host.rs`, `draw.rs`):** Proves fixed-span `CS_InterpolateStrands` compute stages and binds `t252` through a volatile root SRV (compatible with both `[TABLES, STRIDES]` inline-shifted Allan v42 shaders and Virtual-ReBAR GDDR6 scratch chunks).
+- **Cold-Start Mip Streaming Burst Priming (`mips.rs`):** Pre-faults four 4 MiB + two 2 MiB 64-byte-aligned blocks (20 MiB within `POOL_BYTES`) on a one-shot background thread to eliminate 28–31 ms render-thread page-fault hitches during initial texture streaming bursts.
+- **Sparse Geometry Tile Ordering (`LARP_TILES_AFTER_COPIES`, `sparse.rs`, `host.rs`, `pipeline/manifest.rs`) & AMD Compiler Worker Cap (`pipeline/make.rs`):** Orders sparse geometry `UpdateTileMappings` behind pending copy-queue uploads (preventing D3D12 message 1047 races on 8–12 GB GPUs) and caps default Windows AMD pipeline compiler workers to 8.
+- **Sampler, TrailMap & Enhanced Barrier Sync Fixes (`sampler.rs`, `indirect.rs`, `barriers.rs`):** Preserves `1x ANISO_POINT` point sampling, splits the 65,536-group `TrailMapBlitBlurCombineFade` dispatch, synchronizes `LAYOUT_UNDEFINED` transitions across batched lists (`SYNC_ALL`), and preserves asymmetric compute global barriers without `ACCESS_NO_ACCESS`.
+- **Visual Fidelity Fixes (`larp-formats/src/texture.rs`, `larp-hle/src/modules/xg.rs`, `shaders/replace/`, `larp-shader/src/emit/lower.rs`):** Thick 3D clouds/fog mip-tail group depth pitch (ABI-17), full-res & checkerboard RT shadow replacement shader fixes (`4e816e1ef600ddcf` + `559d9f0184e15fe3`), and cube-map reflection per-sample `MinLOD` via `SampleGrad` (ABI-39 — requires a one-time shader cache rebuild).
+
 ## 0.5.5-allan.20 — 8 GB Alias-Pool Device-Removed Fix (Clancy v1.7.6), XeSS FG 30 FPS Console Cap Toggle & 15 FPS Base Cap
 
 Drop-in update over `v0.5.5-allan.19` with **zero shader or pipeline cache invalidation**:

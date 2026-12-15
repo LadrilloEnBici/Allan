@@ -652,6 +652,7 @@ pub(crate) enum Bound {
 /// By hash, in order.
 const OVER: &[&str] = &[
     "0ea6fac38d096770", // DenoiseShadowMaskLDSPacked: by content
+    "0f303afc7d91c03a", // TrailMapBlitBlurCombineFade: 65,536 groups during world entry
     "1f1fbd86759b3da2", // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
     "2dc364df5d3278b8", // FinalGather_0_1_1_0: 115,200 at 1440p
     "34992f2b65a789a5", // TemporalResolve1_Alpha: 129,600 at 2160p
@@ -938,6 +939,13 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trail_map_is_listed_in_over_and_sorted() {
+        assert!(OVER.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(bounded("0f303afc7d91c03a"), None);
+        assert_eq!(bounded("0f303afc7d91c03b"), Some(Bound::Unread));
+    }
 
     #[test]
     fn expand_rect_vertices_scales_three_to_six() {

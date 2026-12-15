@@ -27,7 +27,7 @@
   - **Register-Aware Loop Hoisting (`hoist_loop_invariant`):** Avoids hoisting zero-cost / hardware-folded ops (`Bitcast`, `Extract`, immediate offsets/masks/shifts) out of loops unless they feed a non-trivial hoisted expression.
 
 ### Material Design 3 Desktop Launcher & TrueType SDF In-Game Overlay
-- **Material Design 3 Dark Tonal Launcher (`Allan Launcher v43.exe`):** Single-layer M3 Dark Tonal architecture with crisp typography using offline-bundled SIL OFL **Plus Jakarta Sans** and **JetBrains Mono**, preserving Allan's signature coral, sky-blue, Vice-magenta, and plum-violet visual identity.
+- **Material Design 3 Dark Tonal Launcher (`Allan Launcher v44.exe`):** Single-layer M3 Dark Tonal architecture with crisp typography using offline-bundled SIL OFL **Plus Jakarta Sans** and **JetBrains Mono**, preserving Allan's signature coral, sky-blue, Vice-magenta, and plum-violet visual identity.
 - **Embedded TrueType + SDF In-Game Overlay (`F9` / `F10`):** Renders crisp 65-level anti-aliased TrueType glyphs via Windows GDI (`GetGlyphOutlineW(GGO_GRAY8_BITMAP)`) with zero per-frame GPU atlas cost, SDF anti-aliased rounded active row pills, rounded tonal `F10` tab pills, `LIVE` / `RESTART` status chips, pill choice editors, M3 progress meters, and rounded-top `F9` frametime graphs.
 - **Real-Time GPU Gamma & Shadow Lift (with FG Parity):** Adjust dark shadow visibility and gamma live on the 3D scene plane — mirrored identically onto Streamline Frame Generation hudless planes without washing out menus or HUD elements.
 - **Hardware Auto-Config & Tailored Series S Profiles:** One-click **`Balanced`** and **`High FPS`** auto-configuration tuned to your detected GPU, VRAM, and CPU cores, alongside dedicated **`1660 RT On (S)`** (default baseline) and **`1660 No-RT (S)`** presets.
@@ -75,7 +75,7 @@
 
 1. Download `allan_win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases/latest) and verify the hash (`Get-FileHash -Algorithm SHA256 .\allan_win64.zip`).
 2. Extract to a writable folder outside your game directory.
-3. Open **`Allan Launcher v43.exe`** beside **`allan.exe`**:
+3. Open **`Allan Launcher v44.exe`** beside **`allan.exe`**:
    - Point **Game Folder** to your title directory (and optionally select a shared **Shader Cache Folder** or **Custom Loading Screens Folder**).
    - Install verified runtimes in **Runtimes** (D3D12 Agility SDK, DLSS, Streamline, MFG-Unlocker, Intel XeSS 3.0.2, SDL3).
    - Run **PC Setup** once for recommended Windows/NVIDIA checks, or click **Auto-Config** (`Balanced` / `High FPS`) to tune settings for your hardware.
@@ -114,7 +114,7 @@ Requires Rust (`rust-toolchain.toml`), Visual Studio Build Tools (C++ x64 worklo
 .\scripts\build-release.ps1
 ```
 
-This compiles `allan.exe` with **Fat LTO** (`codegen-units = 1`, `-C target-cpu=x86-64-v3`), compiles replacement shaders, builds `Allan Launcher v43.exe`, verifies embedded build IDs, and outputs `dist\allan_win64.zip` + `dist\SHA256SUMS.txt`. See [MANU.md](MANU.md) for additional technical notes.
+This compiles `allan.exe` with **Fat LTO** (`codegen-units = 1`, `-C target-cpu=x86-64-v3`), compiles replacement shaders, builds `Allan Launcher v44.exe`, verifies embedded build IDs, and outputs `dist\allan_win64.zip` + `dist\SHA256SUMS.txt`. See [MANU.md](MANU.md) for additional technical notes.
 
 ---
 
@@ -124,7 +124,7 @@ This compiles `allan.exe` with **Fat LTO** (`codegen-units = 1`, `-C target-cpu=
 
 - **[VODKA](https://github.com/skuza-oss/vodka)** (`skuza-oss/vodka` `v0.5.0`–`v0.6.3`, GPL-3.0-or-later) — direct upstream base including the City CPU performance overhaul, native Intel XeSS 3.0.2 integration, Streamline 4-buffer FG overhaul, NVIDIA pink/purple & GI shadow flicker fixes (`#729` / `#1123`), shoreline/residency/streaming fixes, DualSense support, warm pipeline manifest, and Tauri v2 launcher architecture.
 - **[larpcity/larp](https://github.com/larpcity/larp)**, **[CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6)**, and **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** (GPL-3.0-or-later) — core Xbox Series translation layer, AVX2 `MOVNTDQA` mip reads (`#6555`), sampler sanitization (`#6531`), mirror makeup fix (`#3260` / `#3261`), live FOV controls, and foundational shader/runtime work.
-- **[Legend](https://github.com/fixafail/Legend)** (`fixafail/Legend` `v0.2.1`–`v0.3.0`, GPL-3.0-or-later) — CPU hot-path upgrades (sharded `WaitOnAddress`, upload drain cursor, bitmask vertex buffers, 64 KiB upload pools) and signed 1.4 secondary `MipLODBias` texture sharpness restoration.
+- **[Legend](https://github.com/fixafail/Legend)** (`fixafail/Legend` `v0.2.1`–`v0.3.1`, GPL-3.0-or-later) — CPU hot-path upgrades (sharded `WaitOnAddress`, upload drain cursor, bitmask vertex buffers, 64 KiB upload pools), band-aware 8 GB VRAM streaming pressure & lock-free counter sampling, 80/80 `CS_InterpolateStrands` root-SRV hair pipeline preservation, cold-burst mip buffer priming, sparse geometry tile ordering (`LARP_TILES_AFTER_COPIES`), signed 1.4 secondary `MipLODBias` & `1x ANISO_POINT` sampling, 3D cloud/fog mip-tail ABI-17, cube-map `MinLOD` ABI-39, RT shadow shader fixes, and Enhanced Barrier compute/undefined sync fixes.
 - **[Clancy](https://github.com/ka1qux/clancy-larp)** (`ka1qux/clancy-larp` `v1.7.1`–`v1.8.4`, GPL-3.0-or-later) — 8 GB alias-pool initialization fix, immediate staged-view release, O(1) D3D12MA full-heap rejection, and NVIDIA shader/RT/stability fixes.
 - **[AURA](https://github.com/nogueiraaaabb/aura)**, **Darner**, **Tequila**, **Whiskey**, **SHADDER**, and **MiniXS / JLVI** — even frame pacing, low-commit HUD & warm-manifest preservation, streaming/hitch fixes, half-res UI opt-in, `<9 GiB` 256 MiB RT pool sizing, and RT-ON sparse buffer stability (`LARP_RT_DEFER_UNMAP=never`).
 - **[Bandaid](https://github.com/dasidk/bandaid)** (`dasidk/bandaid`, GPL-3.0-or-later) — opt-in CPU topology sizing, SMT primary-core placement, no-boost preemption avoidance, and used-only pipeline warm-up ported into Allan's `Bandaid CPU (S)` profile.

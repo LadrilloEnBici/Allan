@@ -500,10 +500,10 @@ impl Layout {
         };
         let slices = d.depth.next_multiple_of(block[2]);
         let three_d = d.dimension == Dimension::Tex3d;
-        // Mip depths placed by a thick layout (thin ones store depth as
-        // slices).
-        let mip_depth = |i: u32| if thick { padded_dim(d.depth, i, 1) } else { 1 };
         let depth_of = |i: u32| if three_d { dim(d.depth, i, 1) } else { 1 };
+        // A thick mip occupies whole depth groups, also in the shared tail.
+        // Its groups are separated by the stride of the entire chain (ABI-17).
+        let depth_pitch = |i| if thick { depth_of(i).next_multiple_of(block[2]) } else { 1 };
         let (width, height) = (|i| dim(d.width, i, d.block), |i| dim(d.height, i, d.block));
         let padded = |i| (padded_dim(d.width, i, d.block), padded_dim(d.height, i, d.block));
         let table = (!d.swizzle.xor() && d.samples == 1).then(|| {
@@ -566,7 +566,6 @@ impl Layout {
             let mut sizes = [0u64; MAX_MIPS as usize];
             for i in 0..d.mips {
                 let (w, h) = padded(i);
-                let depth = mip_depth(i);
                 // IsInMipTail: width, height and mip count only, also for
                 // thick layouts (a deep tail mip spans several slabs).
                 if w <= fixed[0] && h <= fixed[1] && d.mips - i <= max_in_tail {
@@ -576,7 +575,6 @@ impl Layout {
                 }
                 let pitch = w.next_multiple_of(block[0]);
                 let rows = h.next_multiple_of(block[1]);
-                let depth = depth.next_multiple_of(block[2]);
                 let one = u64::from(pitch) * u64::from(rows) * bpe;
                 slice_size += one;
                 // mipSliceSize: one slab of this mip.
@@ -587,7 +585,7 @@ impl Layout {
                     depth: depth_of(i),
                     pitch,
                     rows,
-                    depth_pitch: if three_d { depth } else { 1 },
+                    depth_pitch: depth_pitch(i),
                     offset: 0,
                     tail: None,
                 });
@@ -641,11 +639,7 @@ impl Layout {
                     depth: depth_of(i),
                     pitch,
                     rows,
-                    depth_pitch: if thick {
-                        mip_depth(i).next_multiple_of(BLOCK_256_3D[element_log2 as usize][2])
-                    } else {
-                        1
-                    },
+                    depth_pitch: depth_pitch(i),
                     offset: 0,
                     tail: Some(Tail {
                         offset: tail_offset,

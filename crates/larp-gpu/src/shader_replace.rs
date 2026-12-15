@@ -1010,6 +1010,27 @@ mod tests {
     use super::{ReplacementHash, key, retired};
 
     #[test]
+    fn fullres_shadow_broadcast_uses_the_active_lds_address() {
+        let source = include_str!("../../../shaders/replace/4e816e1ef600ddcf.compute.hlsl");
+        let (_, load) = source.split_once("uint _6363 = ").unwrap();
+        assert_eq!(load.split_once(';').unwrap().0.trim(), "_65[0u]");
+        assert!(source.contains("_190 ? _6363 : _6333"));
+    }
+
+    #[test]
+    fn checkerboard_shadow_raw_loads_apply_their_own_slot_shift() {
+        let source = include_str!("../../../shaders/replace/559d9f0184e15fe3.compute.hlsl");
+        let mut loads = 0;
+        for tail in source.split("heap_srv_raw(").skip(1) {
+            let (slot, call) = tail.split_once(')').unwrap();
+            let Some(args) = call.strip_prefix(".Load<uint>(") else { continue };
+            assert!(args.starts_with(&format!("shifted({slot}, ")), "unshifted raw slot {slot}");
+            loads += 1;
+        }
+        assert_eq!(loads, 65);
+    }
+
+    #[test]
     fn retired_replacements_match_whole_names_only() {
         assert!(retired("adc5c689b0552cc2.mesh.dxil"));
         assert!(retired("b7a81f5b96f4ca93.mesh.views"));

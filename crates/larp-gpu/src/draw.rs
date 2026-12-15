@@ -489,10 +489,9 @@ pub(crate) struct State {
     /// title heap they are of.
     singles: SingleSlots,
     /// The raw view of each scratch chunk that holds lists, by the title
-    /// heap and the chunk's buffer: its dynamic slot; under chunk 0, the
-    /// slot that reads zeros for null constant views
-    /// ([`State::null_constants`]).
-    list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// heap and the chunk's buffer. Chunk 0 holds the slot that reads
+    /// zeros for null constant views ([`State::null_constants`]).
+    list_views: crate::host::FastMap<(usize, usize), ListView>,
     /// Per-list cache of single-slot SRV/UAV views created by [`State::view_entry`]
     /// for fed-heap `bytes` entries, keyed by `(heap_key, record_words, kind)`.
     /// Eliminates ~2,500 redundant `CreateShaderResourceView` + slot allocations/frame.
@@ -502,8 +501,8 @@ pub(crate) struct State {
     /// keyed by `(built_chunk, built_offset, table_plan_ptr)` -> `(chunk, offset, len)`.
     own_cache_list: u64,
     own_table_cache: crate::host::FastMap<(usize, u64, usize), (usize, u64, usize)>,
-    /// 1-entry MRU for `list_views`: `(heap_key, chunk, view_slot)`.
-    last_list_view: (usize, usize, u32),
+    /// 1-entry MRU for `list_views`: `(heap_key, chunk, view)`.
+    last_list_view: (usize, usize, ListView),
     /// Cached `stage::region_in(&host.heap)` result for `self.heaps[0]`:
     /// `(title_heap_ptr, staged_here)`.
     last_staged_heap: (usize, bool),
@@ -1030,9 +1029,18 @@ impl State {
         self.byte_views.clear();
         self.own_cache_list = 0;
         self.own_table_cache.clear();
-        self.last_list_view = (0, 0, 0);
+        self.last_list_view = (0, 0, ListView::default());
         self.tables_gone = true;
     }
+}
+
+/// The list owns the scratch resource (including any GPU mirror) until
+/// retirement. An address here always names its start, never a descriptor.
+#[derive(Clone, Copy, Default)]
+struct ListView {
+    slot: u32,
+    base: u64,
+    width: u64,
 }
 
 /// A view table's list of host view slots ([`State::table_lists`]): a word
@@ -2871,7 +2879,7 @@ impl State {
         byte_views.reuse();
         *own_cache_list = 0;
         own_table_cache.reuse();
-        *last_list_view = (0, 0, 0);
+        *last_list_view = (0, 0, ListView::default());
         *last_staged_heap = (0, false);
         *last_sig = (0, 0, None);
         *tables_gone = false;
@@ -4002,7 +4010,7 @@ impl State {
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let list_view = if plan.lists {
-                self.table_lists(list, t, plan, compute, list_ctx, &mut made)
+                self.table_lists(list, t, plan, stage.fixed_list, compute, list_ctx, &mut made)
             } else {
                 #[cfg(feature = "diagnostics")]
                 if !plan.table_used.is_empty() {
@@ -4114,12 +4122,10 @@ impl State {
                         continue;
                     }
                     if srv && slot == larp_shader::emit::SLOT_TABLES {
-                        // Ours: the stage's table lists, a one-view table of
-                        // the scratch chunk that holds them.
-                        if let Some(handle) = list_view {
-                            // SAFETY: an open list; the slot is in the bound
-                            // view heap and the list holds the chunk.
-                            unsafe { self.sent.set(list, compute, param, Arg::Table, handle.ptr) };
+                        if let Some((kind, value)) = list_view {
+                            // SAFETY: the same plan chose the signature and the
+                            // binding. The list retains the chunk and heap slots.
+                            unsafe { self.sent.set(list, compute, param, kind, value) };
                         }
                         continue;
                     }
@@ -6021,15 +6027,17 @@ impl State {
     /// cannot run (no view heap, a table nothing described, no scratch
     /// memory, no single slot); `made` is then as it was. `plan`: the
     /// stage's tables, as its host pipeline laid them out.
+    #[allow(clippy::too_many_arguments)]
     fn table_lists(
         &mut self,
         list: &HostList,
         t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
+        fixed_list: Option<crate::pipeline::host::FixedList>,
         compute: bool,
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
-    ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
+    ) -> Option<(Arg, u64)> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
         #[cfg(feature = "diagnostics")]
@@ -6037,7 +6045,7 @@ impl State {
         let mut scratch = std::mem::take(&mut self.scratch.tables);
         scratch.words.clear();
         scratch.starts.clear();
-        let handle = self.stage_lists(list, t, plan, compute, list_ctx, made, &mut scratch);
+        let handle = self.stage_lists(list, t, plan, fixed_list, compute, list_ctx, made, &mut scratch);
         // The views are needed only while making this stage's lists.
         scratch.twins.clear();
         self.scratch.tables = scratch;
@@ -6070,11 +6078,12 @@ impl State {
         list: &HostList,
         t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
+        fixed_list: Option<crate::pipeline::host::FixedList>,
         compute: bool,
         list_ctx: Option<(&crate::descriptor::Heap, &crate::descriptor::host::HostHeap, usize, bool, u64, u64)>,
         made: &mut Vec<(u8, u32)>,
         scratch: &mut TableScratch,
-    ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
+    ) -> Option<(Arg, u64)> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
         let TableScratch { words, starts, selected, twins, viewed, kinds } = scratch;
@@ -6205,6 +6214,7 @@ impl State {
                                     || picks.contains(&k))
                         }));
                 let cached_own = if cfg!(not(feature = "diagnostics"))
+                    && fixed_list.is_none()
                     && needs_byte_views
                     && single_table_stage
                     && picks.is_empty()
@@ -6379,8 +6389,16 @@ impl State {
         // A stage that reads no view table here still reads its view.
         let lone = starts.is_empty();
         if lone {
-            words.push(host.title_null());
-            starts.push(Placed { slot: 0, source: Source::Own(0), len: 1, chunk: 0, offset: 0 });
+            // An unbound table has no user address to forward. Give every
+            // proven read its own null word, just as for short tables.
+            let slot = if let Some(span) = fixed_list {
+                words.extend_from_slice(&span.padded(&[], host.title_null()));
+                span.slot
+            } else {
+                words.push(host.title_null());
+                0
+            };
+            starts.push(Placed { slot, source: Source::Own(0), len: words.len(), chunk: 0, offset: 0 });
         }
         // The stage's own lists, together.
         if !words.is_empty() {
@@ -6467,10 +6485,38 @@ impl State {
                 }
             }
         };
+        if let Some(span) = fixed_list {
+            // Exactly one list. Check the final placement, after padding,
+            // twin substitution and any moves between scratch chunks.
+            let [p] = starts.as_slice() else {
+                crate::host::fail(format_args!("expected one fixed compute table"));
+            };
+            if p.slot != span.slot {
+                crate::host::fail(format_args!("fixed compute table slot mismatch"));
+            }
+            let (base, word) = span.binding(view.base, view.width, p.offset, p.len).unwrap_or_else(|| {
+                // Relocate an unencodable placement, e.g. beyond the 29-bit
+                // window. Reuse the list's aligned scratch writer and rebase
+                // t252 at the new list start, so the root word is zero.
+                let source = match p.source {
+                    Source::Table(at) => &self.built_ref(compute, at).words[..],
+                    Source::Own(start) => &words[start..start + p.len],
+                };
+                let copy = span.padded(source, host.title_null());
+                let (chunk, at) = self.put(list, heap_key, host, &copy, inline_shifts).unwrap_or_else(|| {
+                    crate::host::fail(format_args!("cannot relocate fixed compute table"))
+                });
+                let fresh = self.list_views[&(heap_key, chunk)];
+                span.rebased(fresh.base, fresh.width, at)
+                    .unwrap_or_else(|| crate::host::fail(format_args!("invalid relocated compute table")))
+            });
+            made.push((span.slot, word));
+            return Some((Arg::Srv, base));
+        }
         if !lone {
             made.extend(starts.iter().map(|p| (p.slot, (p.offset * 8) as u32)));
         }
-        Some(host.gpu_handle(view))
+        Some((Arg::Table, host.gpu_handle(view.slot).ptr))
     }
 
     /// Makes `built` the list of the view table at `table`, descriptor
@@ -6968,7 +7014,7 @@ impl State {
     ) -> Option<(usize, u64, *mut u32)> {
         // (The chunk's buffer is lent for this call, not counted: the list
         // holds the chunk until its reset, `HostList::scratch_words`.)
-        let Some((buffer, offset, _, to)) = list.scratch_words(n) else {
+        let Some((buffer, offset, gpu, to)) = list.scratch_words(n) else {
             once!("draw: dropped, no scratch memory for a stage's table lists");
             return None;
         };
@@ -6976,10 +7022,13 @@ impl State {
         if !(self.last_list_view.0 == heap_key && self.last_list_view.1 == chunk)
             && !self.list_views.contains_key(&(heap_key, chunk))
         {
-            let view = self.single(heap_key, host)?;
+            let slot = self.single(heap_key, host)?;
             // SAFETY: a live buffer.
             let width = unsafe { buffer.GetDesc() }.Width;
-            host.raw_at(view, &buffer, 0, width);
+            host.raw_at(slot, &buffer, 0, width);
+            // A bad VA must not affect the ordinary bounded table path.
+            let base = gpu.checked_sub(offset).unwrap_or_default();
+            let view = ListView { slot, base, width };
             self.list_views.insert((heap_key, chunk), view);
             self.last_list_view = (heap_key, chunk, view);
         }
@@ -7365,12 +7414,12 @@ impl State {
     /// through. Made at the list's first such entry, held with its other
     /// dynamic slots; kept in `list_views` under no chunk.
     fn null_constants(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
-        if let Some(&index) = self.list_views.get(&(heap_key, 0)) {
-            return Some(index);
+        if let Some(view) = self.list_views.get(&(heap_key, 0)) {
+            return Some(view.slot);
         }
         let index = self.single(heap_key, host)?;
         host.null_raw_at(index);
-        self.list_views.insert((heap_key, 0), index);
+        self.list_views.insert((heap_key, 0), ListView { slot: index, base: 0, width: 0 });
         Some(index)
     }
 

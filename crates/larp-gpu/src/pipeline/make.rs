@@ -1638,6 +1638,33 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
+/// Default concurrent pipeline compiler cap on native Windows AMD (`amdxc64.dll`
+/// crashes under high thread counts on 12–32 thread CPUs; `larpcity/larp` #208).
+const AMD_WINDOWS_DEFAULT_WORKER_CAP: usize = 8;
+
+/// Computes `(steady_workers, while_held_workers)` from CPU threads, RAM, any explicit
+/// override, and whether the host is native Windows AMD. Explicit overrides always win;
+/// native Windows AMD defaults cap at 8.
+fn worker_counts_for(
+    logical: usize,
+    ram_gib: Option<u64>,
+    asked: Option<usize>,
+    windows_amd: bool,
+) -> (usize, usize) {
+    match asked {
+        Some(n) => (n, n),
+        None => {
+            let steady = default_workers_for(logical, ram_gib);
+            let held = hold_workers_for(logical, ram_gib);
+            if windows_amd {
+                (steady.min(AMD_WINDOWS_DEFAULT_WORKER_CAP), held.min(AMD_WINDOWS_DEFAULT_WORKER_CAP))
+            } else {
+                (steady, held)
+            }
+        }
+    }
+}
+
 /// How many workers make pipelines: returns `(steady, while_held)`.
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
@@ -1656,11 +1683,9 @@ fn worker_count() -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let (workers, while_held) = match asked {
-        Some(n) => (n, n),
-        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
-    };
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    let windows_amd = crate::host::host().is_some_and(|h| h.is_amd()) && !crate::host::on_wine();
+    let (workers, while_held) = worker_counts_for(logical, ram_gib, asked, windows_amd);
+    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, windows_amd, "host pipeline workers: started");
     (workers, while_held)
 }
 

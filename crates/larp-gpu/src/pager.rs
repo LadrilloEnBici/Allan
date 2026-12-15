@@ -89,7 +89,7 @@
 //! loudly ([`breach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -200,12 +200,16 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
 /// after it has set the budgets and has read the pool's for nothing but
 /// that call's arguments, and no hand-out comes before it. A budget is a
 /// multiple of 64 KiB. A target at or above the native pool changes nothing.
+/// Whether category budgets were lowered automatically for this card's memory
+/// (rather than via an explicit `--stream-budget`).
+static BUDGET_AUTOMATIC: AtomicBool = AtomicBool::new(false);
+
 fn lower_categories() {
-    let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
+    let explicit = ASKED.load(Relaxed) & !0xFFFF;
+    let source = if explicit != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_category_target(asked, process, physical);
+    let asked = auto_category_target(explicit, process, physical);
     if asked == 0 {
         return;
     }
@@ -224,6 +228,9 @@ fn lower_categories() {
     // SAFETY: init is paused in the pager's open, before any hand-out;
     // the resolved counters and ten categories are live title memory.
     let Some(categories) = (unsafe { scale_categories(t, asked) }) else { return };
+    if explicit == 0 {
+        BUDGET_AUTOMATIC.store(true, Relaxed);
+    }
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the native total pool stays {} MB; category target {} MB ({}), category budgets from {} MB to {} MB",
@@ -268,9 +275,10 @@ pub fn open(base: usize, len: usize) {
     let pages = (len / PAGE) as u32;
     RESERVED.store(len, Relaxed);
     ARENA[0].store(base, Relaxed);
-    ARENA[1].store(pages as usize * PAGE, Relaxed);
     *state() = Some(State::new(base, pages));
     lower_categories();
+    // Publish the final, immutable budget and its source together.
+    ARENA[1].store(pages as usize * PAGE, Ordering::Release);
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", pages as usize * PAGE),
@@ -1400,23 +1408,61 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
+// Separate from the log counters, drained only when the pressure actually steps.
+static PRESSURE_BUDGET: AtomicU64 = AtomicU64::new(0);
+static PRESSURE_ROOM: AtomicU64 = AtomicU64::new(0);
+
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
+    if i == REFUSED_BUDGET {
+        PRESSURE_BUDGET.fetch_add(n, Relaxed);
+    } else if i == REFUSED_ROOM {
+        PRESSURE_ROOM.fetch_add(n, Relaxed);
+    }
+}
+
+pub(crate) struct PressureSample {
+    pub(crate) budget_refusals: u64,
+    pub(crate) room_refusals: u64,
+    pub(crate) automatic: bool,
+    pub(crate) used: u64,
+    pub(crate) budget: u64,
+}
+
+/// Takes refusals since the last step and reads the title's pool use and
+/// budget in bytes. Before the arena opens the counters are not known yet.
+pub(crate) fn pressure_sample() -> Option<PressureSample> {
+    // Leave both refusal counts pending if the snapshot is unavailable.
+    let (used, budget) = title_use()?;
+    Some(PressureSample {
+        budget_refusals: PRESSURE_BUDGET.swap(0, Relaxed),
+        room_refusals: PRESSURE_ROOM.swap(0, Relaxed),
+        automatic: BUDGET_AUTOMATIC.load(Relaxed),
+        used,
+        budget,
+    })
+}
+
+/// The title's streamed pool's use and budget, in bytes, sampled via the
+/// kernel copy path without racing the title lock.
+fn title_use() -> Option<(u64, u64)> {
+    if ARENA[1].load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let t = title();
+    let used = crate::host::sample_counter(t.used)?;
+    // SAFETY: the title initializes the budget before open, which publishes
+    // the arena via Release after any category scaling. No later writers.
+    let budget = unsafe { (t.budget as *const u64).read_volatile() };
+    Some((used, budget))
 }
 
 /// The allocator's frame line, in every build, beside the line of changes
 /// of title memory's mapping (`crate::host`).
 pub(crate) fn line(frames: f64) {
-    if ARENA[1].load(Relaxed) == 0 {
-        return;
-    }
+    let Some((used, budget)) = title_use() else { return };
     let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
     let (counted, resting) = state().as_ref().map_or((0, 0), |s| (s.counted, s.resting.len()));
-    let t = title();
-    // SAFETY: the title's counters, eight bytes each in its image; read
-    // without its lock, for the log.
-    let (used, budget) =
-        unsafe { ((t.used as *const u64).read_volatile(), (t.budget as *const u64).read_volatile()) };
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let (textures, texture_bytes, texture_pages) =
         crate::texevents::placed_in(ARENA[0].load(Relaxed) as u64, ARENA[1].load(Relaxed) as u64);
@@ -1691,6 +1737,14 @@ mod tests {
             assert_eq!(unsafe { (t.0.starved as *const u8).read() }, 0);
             assert_eq!(map, before);
         });
+    }
+
+    #[test]
+    fn pressure_counter_distinguishes_zero_from_unavailable() {
+        for value in [0u64, 2400 << 20, u64::MAX] {
+            assert_eq!(crate::host::sample_counter((&raw const value) as usize), Some(value));
+        }
+        assert_eq!(crate::host::sample_counter(0), None);
     }
 
     #[test]

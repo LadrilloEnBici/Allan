@@ -35,7 +35,11 @@ impl Fields {
     /// Converts console sampler fields into a sanitized D3D12 descriptor.
     fn host(&self, aniso_point_mip: bool) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // CreateSamplerX encodes point sampling as ANISO_POINT on both
+        // axes. At 1x this is one point tap. D3D12's anisotropic filter
+        // would blend neighbouring texels and force linear mip filtering.
+        let point_1x = self.mag == 2 && self.min == 2 && self.anisotropy == 1;
+        let aniso = !point_1x && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -236,6 +240,7 @@ mod tests {
         words[9] = f32::NAN.to_bits();
         words[10] = (-5.0_f32).to_bits();
         words[11] = f32::NAN.to_bits();
+        words[13] = 4;
         words[17] = f32::NAN.to_bits();
         words[18] = 2.0_f32.to_bits();
         let d_no = console_with(&words, false);
@@ -250,5 +255,49 @@ mod tests {
         assert_eq!(d_no.BorderColor[1], 1.0);
         let d_yes = console_with(&words, true);
         assert_eq!(d_yes.Filter.0, 0x54);
+    }
+
+    fn point_1x() -> [u32; 27] {
+        let mut words = [0; 27];
+        words[1..5].copy_from_slice(&[2, 2, 1, 1]);
+        words[6..9].fill(1);
+        words[10] = 12.0_f32.to_bits();
+        words[13] = 1;
+        words[16] = 1;
+        words
+    }
+
+    #[test]
+    fn one_tap_point_preserves_the_requested_mip_filter() {
+        let mut words = point_1x();
+        let desc = console_with(&words, false);
+        assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_MIP_POINT);
+        assert_eq!((desc.MinLOD, desc.MaxLOD, desc.MaxAnisotropy), (0.0, 12.0, 1));
+        words[3] = 2;
+        assert_eq!(console_with(&words, false).Filter, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR);
+    }
+
+    #[test]
+    fn one_tap_point_keeps_comparison_and_reduction() {
+        let mut words = point_1x();
+        words[16] = D3D12_COMPARISON_FUNC_LESS_EQUAL.0 as u32;
+        assert_eq!(console_with(&words, false).Filter, D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT);
+        words[5] = 1;
+        assert_eq!(console_with(&words, false).Filter, D3D12_FILTER_MINIMUM_MIN_MAG_MIP_POINT);
+        words[5] = 2;
+        assert_eq!(console_with(&words, false).Filter, D3D12_FILTER_MAXIMUM_MIN_MAG_MIP_POINT);
+    }
+
+    #[test]
+    fn anisotropic_linear_and_multiple_taps_keep_anisotropy() {
+        for (xy, ratio) in [(3, 1), (3, 4), (3, 16), (2, 4)] {
+            let mut words = point_1x();
+            words[1..3].fill(xy);
+            words[3] = 2;
+            words[13] = ratio;
+            let desc = console_with(&words, false);
+            assert_eq!(desc.Filter, D3D12_FILTER_ANISOTROPIC);
+            assert_eq!(desc.MaxAnisotropy, ratio);
+        }
     }
 }

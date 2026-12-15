@@ -7726,6 +7726,14 @@ impl Host {
         crate::cardzones::behind(queue, crate::cardzones::WAIT_COPY);
     }
 
+    /// Orders the graphics queue (where `sparse::send` calls `UpdateTileMappings`)
+    /// behind every copy-queue upload submitted so far so sparse geometry tile
+    /// mappings/unmappings cannot race with earlier copy-queue piece writes
+    /// (D3D12 Debug Layer message 1047; `LARP_TILES_AFTER_COPIES`).
+    pub(crate) fn tiles_behind_copies(&self) {
+        self.behind_copies(crate::queues::GRAPHICS);
+    }
+
     /// Ahead of submission `number`'s lists and of everything else of it:
     /// the pieces' bytes waiting to go up (`crate::pieces`), on the copy
     /// queue, as the title's pager puts its page mappings on a copy queue of
@@ -14134,8 +14142,6 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 /// [`read`]; in place ([`crate::safecopy`]) only with `in_place` (the
 /// destination is memory of ours) and where the source is known readable.
 fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // In place, with no call into the system (`crate::safecopy`), where
     // the source is known readable; else the kernel, as before.
     if in_place && crate::safecopy::read(src, dst, len) {
@@ -14154,6 +14160,21 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
     }
+    read_through_kernel(src, dst, len)
+}
+
+/// Sample an advisory counter whose producer may be updating it. Use the
+/// kernel copy directly, never an in-process load concurrent with a writer.
+/// Allocation decisions still use the authoritative value under the title lock.
+pub(crate) fn sample_counter(address: usize) -> Option<u64> {
+    let mut bytes = [0; 8];
+    read_through_kernel(address as *const u8, bytes.as_mut_ptr(), bytes.len())
+        .then(|| u64::from_le_bytes(bytes))
+}
+
+fn read_through_kernel(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut done = 0;
     // SAFETY: the destination is mapped writable memory of `len` bytes; the
     // kernel checks the source.
@@ -15610,6 +15631,26 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// Whether the active adapter is a discrete hardware NVIDIA GPU.
+    pub(crate) fn is_discrete_nvidia(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| {
+                d.VendorId == 0x10de
+                    && d.DedicatedVideoMemory > 0
+                    && (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) == 0
+            })
+    }
+
+    /// Whether the active adapter is an AMD GPU.
+    pub(crate) fn is_amd(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x1002 && (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) == 0)
     }
 
     /// Stable per-adapter and per-UMD-driver identifier on Windows

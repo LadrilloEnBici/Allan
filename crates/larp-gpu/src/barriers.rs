@@ -92,6 +92,10 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
+// An undefined texture layout requires NO_ACCESS, not SYNC_NONE: reactivation
+// in one ExecuteCommandLists scope invalidates SYNC_NONE across list boundaries
+// (D3D12 debug ID 1417; Legend v0.3.1 d2a1e787).
+const UNDEFINED_SYNC: u32 = SYNC_ALL;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
 pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 pub(crate) const SYNC_COPY: u32 = 0x200;
@@ -239,6 +243,9 @@ fn written_layout(layout: u32) -> bool {
 /// each). `depth_unordered`: the texture is a depth texture the title also
 /// asks unordered access for.
 fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32, u32) {
+    if layout == LAYOUT_UNDEFINED {
+        return (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, UNDEFINED_SYNC);
+    }
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)
     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
@@ -410,8 +417,11 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
-    let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
+    let (sync, held) = if layout == LAYOUT_UNDEFINED {
+        (UNDEFINED_SYNC, ACCESS_NO_ACCESS)
+    } else {
+        (SYNC_ALL, ACCESS_COMMON)
+    };
     [
         Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
@@ -1338,7 +1348,7 @@ fn compute_layout(layout: u32) -> u32 {
 fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) {
     let layout = compute_layout(layout);
     if layout == LAYOUT_UNDEFINED {
-        return (SYNC_NONE, ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
+        return (UNDEFINED_SYNC, ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
     }
     let sync = compute_sync(sync);
     if sync == SYNC_NONE || access == ACCESS_NO_ACCESS {
@@ -1373,10 +1383,20 @@ fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) 
     }
 }
 
-fn sanitize_compute_global(b: &Global) -> Global {
+fn sanitize_compute_global(b: &Global) -> Option<Global> {
     let (sb, ab) = compute_global_side(b.sync[0], b.access[0]);
     let (sa, aa) = compute_global_side(b.sync[1], b.access[1]);
-    Global { sync: [sb, sa], access: [ab, aa] }
+    if sb == SYNC_NONE && sa == SYNC_NONE {
+        return None;
+    }
+    if ab == ACCESS_NO_ACCESS || aa == ACCESS_NO_ACCESS {
+        // A global barrier has no individual subresource to deactivate. Keep
+        // the surviving dependency and cover the missing scope conservatively
+        // (Legend v0.3.1 64bbb119).
+        let sync = [sb, sa].map(|s| if s == SYNC_NONE { SYNC_ALL } else { s });
+        return Some(Global { sync, access: [ACCESS_COMMON; 2] });
+    }
+    Some(Global { sync: [sb, sa], access: [ab, aa] })
 }
 
 fn sanitize_compute_texture(b: &Texture) -> Texture {
@@ -1392,7 +1412,7 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         && unsafe { list7.GetType() }
             == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if on_compute {
-        let g: Vec<Global> = globals.iter().map(sanitize_compute_global).collect();
+        let g: Vec<Global> = globals.iter().filter_map(sanitize_compute_global).collect();
         let t: Vec<Texture> = textures.iter().map(sanitize_compute_texture).collect();
         let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
         let mut count = 0;
@@ -1412,8 +1432,10 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
             };
             count += 1;
         }
-        // SAFETY: an open compute list; `g` and `t` outlive the call.
-        unsafe { list7.Barrier(&groups[..count]) };
+        if count > 0 {
+            // SAFETY: an open compute list; `g` and `t` outlive the call.
+            unsafe { list7.Barrier(&groups[..count]) };
+        }
         return;
     }
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
@@ -2423,14 +2445,23 @@ mod copy_source_layout_tests {
 
     #[test]
     fn compute_barrier_sanitization_avoids_invalid_combinations() {
-        // Global barrier with graphics-only access (RENDER_TARGET=0x8) must not turn
-        // into ACCESS_COMMON paired with COMPUTE_SHADING.
+        // Asymmetric compute global barrier preserves the valid compute dependency
+        // without emitting ACCESS_NO_ACCESS (Legend v0.3.1 64bbb119).
         let g = sanitize_compute_global(&Global {
             sync: [0x40, SYNC_COMPUTE_SHADING],
             access: [0x8, ACCESS_SHADER_RESOURCE],
-        });
-        assert_eq!(g.sync, [SYNC_NONE, SYNC_COMPUTE_SHADING]);
-        assert_eq!(g.access, [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE]);
+        })
+        .expect("one compute dependency");
+        assert_eq!(g.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        assert_eq!(g.access, [ACCESS_COMMON, ACCESS_COMMON]);
+        // Purely graphics-only global barrier becomes a no-op and is omitted.
+        assert!(
+            sanitize_compute_global(&Global {
+                sync: [0x40, SYNC_DEPTH_STENCIL],
+                access: [0x8, 0x40],
+            })
+            .is_none()
+        );
 
         // Texture barrier with graphics-only access (DEPTH_STENCIL_READ=0x40) on a
         // non-COMMON layout (GENERIC_READ) must not emit ACCESS_COMMON(0).
@@ -2446,7 +2477,8 @@ mod copy_source_layout_tests {
         assert_eq!(t.access, [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
         assert_eq!(t.layout, [LAYOUT_GENERIC_READ, LAYOUT_UNORDERED_ACCESS]);
 
-        // LAYOUT_UNDEFINED forces SYNC_NONE + ACCESS_NO_ACCESS.
+        // LAYOUT_UNDEFINED preserves the ExecuteCommandLists scope via SYNC_ALL
+        // with ACCESS_NO_ACCESS (Legend v0.3.1 d2a1e787).
         let u = sanitize_compute_texture(&Texture {
             sync: [SYNC_ALL, SYNC_COMPUTE_SHADING],
             access: [ACCESS_COMMON, ACCESS_UNORDERED_ACCESS],
@@ -2455,8 +2487,12 @@ mod copy_source_layout_tests {
             sub: WHOLE,
             flags: 0,
         });
-        assert_eq!(u.sync, [SYNC_NONE, SYNC_COMPUTE_SHADING]);
+        assert_eq!(u.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
         assert_eq!(u.access, [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
+        assert_eq!(
+            side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
+            (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_ALL)
+        );
 
         // DIRECT_QUEUE_GENERIC_READ (19) maps to COMPUTE_QUEUE_GENERIC_READ (27) and
         // strips graphics-only access bits while keeping SHADER_RESOURCE.

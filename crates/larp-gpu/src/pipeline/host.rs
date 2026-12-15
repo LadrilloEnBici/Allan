@@ -18,6 +18,9 @@ use windows::core::{Interface, PCSTR};
 
 use super::{Shader, Translated};
 use crate::host::host;
+pub(crate) use fixed_list::FixedList;
+
+mod fixed_list;
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
@@ -567,6 +570,9 @@ pub(crate) struct Stage {
     pub(crate) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Arc<Plan>,
+    /// Statically bounded single-list compute stage bound through a volatile
+    /// root SRV on native NVIDIA (`CS_InterpolateStrands` PSO refusal fix).
+    pub(crate) fixed_list: Option<FixedList>,
 }
 
 /// What a bind of a stage reads of its program alone, laid out once when
@@ -785,7 +791,7 @@ impl HostPipeline {
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
-        Self::build(shaders, g, quad, false)
+        Self::build(shaders, g, quad, false, true)
     }
 
     fn build(
@@ -793,6 +799,7 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
         fallback: bool,
+        allow_fixed: bool,
     ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
@@ -904,7 +911,11 @@ impl HostPipeline {
                 quad,
                 fallback: stage_fallback,
                 plan: translated.plan(),
+                fixed_list: None,
             };
+            if allow_fixed && compute.is_some() && host.is_discrete_nvidia() && !crate::host::on_wine() {
+                stage.fixed_list = FixedList::prove(shader, translated, &stage.plan.tables);
+            }
             let dwords = t.user_data_dwords();
             if dwords > 0 {
                 stage.user_data = Some((params.len() as u32, dwords));
@@ -953,7 +964,9 @@ impl HostPipeline {
                             || slot == larp_shader::emit::sites::SLOT_RT_COUNTS
                             || crate::rt::is_positions_slot(slot))
                     } else {
-                        kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == larp_shader::emit::SLOT_TABLES
+                        kind == D3D12_ROOT_PARAMETER_TYPE_SRV
+                            && slot == larp_shader::emit::SLOT_TABLES
+                            && stage.fixed_list.is_none()
                     };
                     if tabled {
                         // Descriptors for both `SLOT_TABLES` and root UAV
@@ -1026,6 +1039,8 @@ impl HostPipeline {
                             // Uniform Datapath (`ULDG` / `UR0..UR63`). Without
                             // Virtual-ReBAR they are CPU-written directly in place.
                             sys_srv_flags
+                        } else if slot == larp_shader::emit::SLOT_TABLES {
+                            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
                         } else if larp_shader::emit::sites::is_rtas_slot(slot) || !any_stage_stores {
                             D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
                         } else {
@@ -1087,13 +1102,17 @@ impl HostPipeline {
         let flags = root_flags(compute.is_some(), mesh.is_some(), has_pixel, has_inputs, host.mesh_shaders());
         let (root, root_blob) = match root_signature(&host.device, &params, &samplers, flags) {
             Ok(root) => root,
+            Err(e) if bound.iter().any(|s| s.fixed_list.is_some()) => {
+                tracing::warn!(error = %e, ?shaders, "fixed list signature refused, retrying bounded table");
+                return Self::build(shaders, g, quad, fallback, false);
+            }
             Err(e) if can_fallback => {
                 tracing::warn!(
                     error = %e,
                     ?shaders,
                     "host root signature: refused with a shader replacement, retrying with the translation"
                 );
-                return Self::build(shaders, g, quad, true);
+                return Self::build(shaders, g, quad, true, allow_fixed);
             }
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
@@ -1142,6 +1161,10 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
+                Err(e) if bound[0].fixed_list.is_some() => {
+                    tracing::warn!(error = %e, ?shaders, "fixed list pipeline refused, retrying bounded table");
+                    return Self::build(shaders, g, quad, fallback, false);
+                }
                 Err(e) if can_fallback => {
                     tracing::warn!(
                         error = %e,
@@ -1149,7 +1172,7 @@ impl HostPipeline {
                         "host pipeline: refused with a shader replacement, retrying with the translation"
                     );
                     host.log_messages();
-                    return Self::build(shaders, g, quad, true);
+                    return Self::build(shaders, g, quad, true, allow_fixed);
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
@@ -1236,7 +1259,7 @@ impl HostPipeline {
                         "host mesh pipeline: refused with a shader replacement, retrying with the translation"
                     );
                     host.log_messages();
-                    return Self::build(shaders, Some(g), quad, true);
+                    return Self::build(shaders, Some(g), quad, true, allow_fixed);
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
@@ -1383,7 +1406,7 @@ impl HostPipeline {
                     "host pipeline: refused with a shader replacement, retrying with the translation"
                 );
                 host.log_messages();
-                return Self::build(shaders, Some(g), quad, true);
+                return Self::build(shaders, Some(g), quad, true, allow_fixed);
             }
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
