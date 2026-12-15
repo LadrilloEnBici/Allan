@@ -2525,7 +2525,7 @@ function renderInterfaceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">${esc(t('Interface size'))}</span>
             </div>
-            <p class="setting-desc">${esc(t('Auto grows the launcher with its window, so a maximized window on a big screen gets bigger text and controls.'))}</p>
+            <p class="setting-desc">${esc(t('Auto keeps crisp 100% native text and button sizes when resizing or maximizing, reordering layouts horizontally instead of zooming.'))}</p>
           </div>
           <div class="setting-control-cell">${renderUiScaleControl()}</div>
         </div>
@@ -4524,7 +4524,7 @@ function renderSetup(): string {
         </div>
       </section>
       ${renderAboutPc()}
-      <section class="card" aria-label="PC checks">${list}</section>
+      <section class="card" id="pc-checks-list" aria-label="PC checks">${list}</section>
       ${renderSaves()}
     </div>`
 }
@@ -5376,14 +5376,14 @@ function wireEvents(): void {
  * ============================================================================ */
 
 /* ============================================================================
- * UI Scale: the whole page zooms with the window (like a console launcher), so a
- * maximized window on a big screen gets bigger type and controls instead of empty
- * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
+ * UI Scale: "Auto" stays at crisp 100% native DPI regardless of window size
+ * (maximizing expands and reorders layouts horizontally instead of enlarging
+ * buttons or fonts). Users can still pick a fixed zoom (90%–130%) if desired.
  * ============================================================================ */
 
 const UI_SCALE_KEY = 'vodka.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
-  ['auto', 'Auto'],
+  ['auto', 'Auto (100%)'],
   ['0.9', '90%'],
   ['1', '100%'],
   ['1.15', '115%'],
@@ -5409,14 +5409,7 @@ function writeUiScale(value: string): void {
 }
 
 async function autoUiZoom(): Promise<number> {
-  try {
-    const win = getCurrentWindow()
-    const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()])
-    const fit = Math.min(size.width / factor / 1040, size.height / factor / 700)
-    return Math.min(1.5, Math.max(0.85, Math.round(fit * 20) / 20))
-  } catch {
-    return 1
-  }
+  return 1
 }
 
 async function applyUiScale(): Promise<void> {
