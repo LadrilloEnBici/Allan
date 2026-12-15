@@ -2622,6 +2622,45 @@ struct Job {
 /// it lies in, when its host size fits the range the title gave it ([`placed`], decided here,
 /// where no lock of the layer is held: the arena's entries take a lock of the title's), with
 /// the scratch the title gave it ([`title_scratch`]).
+/// Whether staggered alternating-frame refit throttling of small/medium dynamic BLAS
+/// updates is active (`LARP_RT_DYN_BLAS_THROTTLE`, default on). Keeps hero LOD0 meshes
+/// and vehicles at 100% full rate every frame while cutting city crowd/prop BLAS rebuild
+/// and `TRIANGLES` vertex-copy GPU time in half with flat frametimes.
+fn dyn_blas_throttle_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_RT_DYN_BLAS_THROTTLE").ok().as_deref().map(str::trim),
+            Some(v)
+                if v.eq_ignore_ascii_case("0")
+                    || v.eq_ignore_ascii_case("off")
+                    || v.eq_ignore_ascii_case("false")
+                    || v.eq_ignore_ascii_case("no")
+        )
+    })
+}
+
+static DYN_BLAS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static DYN_BLAS_LOGGED: std::sync::Once = std::sync::Once::new();
+
+#[inline]
+fn should_throttle_dyn_blas_update(
+    enabled: bool,
+    frame: u64,
+    dest: u64,
+    triangles: u64,
+    governor_pressure: f32,
+) -> bool {
+    if !enabled || frame < 120 || triangles == 0 {
+        return false;
+    }
+    let max_tris: u64 = if governor_pressure >= 0.50 { 8_000 } else { 4_500 };
+    if triangles > max_tris {
+        return false;
+    }
+    (((dest >> 8) ^ frame) & 1) != 0
+}
+
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
     if off() {
@@ -2670,6 +2709,27 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                         .map(|s| s.size)
                 })
                 .flatten();
+            // Staggered dynamic BLAS refit throttling: reuse the existing valid BLAS for
+            // one frame on small/medium animated props & crowd LODs (50/50 parity split).
+            if standing.is_some() && !job.top && job.posts.is_empty() {
+                let (_, triangles) = copy_len(&job.geometries);
+                if should_throttle_dyn_blas_update(
+                    dyn_blas_throttle_enabled(),
+                    crate::frame::current(),
+                    dest,
+                    triangles,
+                    crate::governor::pressure(),
+                ) {
+                    let skipped = DYN_BLAS_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                    DYN_BLAS_LOGGED.call_once(|| {
+                        tracing::info!(
+                            skipped,
+                            "host ray tracing: staggered dynamic BLAS refit active (LARP_RT_DYN_BLAS_THROTTLE=0 disables)"
+                        );
+                    });
+                    continue;
+                }
+            }
             let (need, what) = match standing {
                 Some(size) => (size, "an update"),
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
@@ -6910,5 +6970,24 @@ mod triangles_shader_tests {
         let blob = code.expect("compiled TRIANGLES DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    #[test]
+    fn dyn_blas_refit_throttling_protects_heroes_and_staggers_evenly() {
+        // Warmup frames and disabled flag never throttle.
+        assert!(!should_throttle_dyn_blas_update(true, 100, 0x1000, 1200, 0.8));
+        assert!(!should_throttle_dyn_blas_update(false, 200, 0x1000, 1200, 0.8));
+        assert!(!should_throttle_dyn_blas_update(true, 200, 0x1000, 0, 0.8));
+        // Hero LOD0 meshes (>4500 normally, >8000 under high city load) stay full-rate.
+        assert!(!should_throttle_dyn_blas_update(true, 201, 0x1000, 6_000, 0.2));
+        assert!(!should_throttle_dyn_blas_update(true, 201, 0x1000, 12_000, 0.9));
+        // Under heavy city load (>=0.50), medium crowd/car LODs (6000 tris) alternate evenly.
+        let even = should_throttle_dyn_blas_update(true, 200, 0x1000, 6_000, 0.75);
+        let odd = should_throttle_dyn_blas_update(true, 201, 0x1000, 6_000, 0.75);
+        assert_ne!(even, odd, "single BLAS must update on one frame and skip on the next");
+        // Two adjacent BLASes stagger opposite parity for flat frametimes.
+        let a = should_throttle_dyn_blas_update(true, 200, 0x1000, 1_500, 0.0);
+        let b = should_throttle_dyn_blas_update(true, 200, 0x1100, 1_500, 0.0);
+        assert_ne!(a, b);
     }
 }

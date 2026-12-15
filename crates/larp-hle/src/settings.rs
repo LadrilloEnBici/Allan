@@ -1189,6 +1189,34 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
         match *run {
             (0, _) | (_, 0) => {}
             (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
+            (w, h) if larp_game::settings::ui_half_res() && any_size() && w <= 2560 && h <= 1440 => {
+                // Single-plane native UI when larp-ultrawide is active: disables the redundant
+                // 4K UI plane backbuffers & 4K overlay targets (~200-350 MB VRAM saved) while
+                // larp-ultrawide's ui_cave + hud_stubs keep 4K HUD & pause-map proportions intact.
+                write(block, 0x638, Kind::Bool, 0.0);
+                if first {
+                    tracing::info!(
+                        width = w,
+                        height = h,
+                        "ui layout: native single-plane UI active (LARP_UI_HALF=1; 4K UI plane disabled)"
+                    );
+                }
+            }
+            (w, h) if larp_game::settings::ui_half_res() => {
+                let (ui_w, ui_h) = larp_game::settings::ui_plane(w, h);
+                write(block, 0x638, Kind::Bool, 1.0);
+                write(block, 0x63C, Kind::U32, ui_w as f64);
+                write(block, 0x640, Kind::U32, ui_h as f64);
+                if first {
+                    tracing::info!(
+                        width = w,
+                        height = h,
+                        ui_width = ui_w,
+                        ui_height = ui_h,
+                        "ui layout: half-resolution UI plane active (LARP_UI_HALF=1)"
+                    );
+                }
+            }
             _ => {
                 write(block, 0x638, Kind::Bool, 1.0);
                 write(block, 0x63C, Kind::U32, 3840.0);

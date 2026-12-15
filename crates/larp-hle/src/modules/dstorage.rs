@@ -645,7 +645,8 @@ fn work(scheduler: &'static Scheduler) {
         // names a level whose copy is not queued. Its hold on the buffer's
         // memory goes with it.
         if let Some(into) = job.into.take() {
-            larp_gpu::mips::landed(into, result.is_ok());
+            let source_path = job.request.source_path();
+            larp_gpu::mips::landed_from(into, result.is_ok(), source_path);
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before
@@ -967,6 +968,14 @@ impl QueuedRequest {
             add_ref_instance(file);
         }
         Self { request }
+    }
+
+    /// The lowercase file path this request reads from (if file-backed and
+    /// still holding its reference, before `release_file`).
+    fn source_path(&self) -> Option<&str> {
+        let file = self.request.file_source()?;
+        // SAFETY: this queued request holds the file reference until release_file.
+        unsafe { &*file }.state.id.as_ref().map(|id| id.path.as_ref())
     }
 
     #[cfg(windows)]

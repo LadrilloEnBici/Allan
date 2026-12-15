@@ -794,6 +794,17 @@ mod gdiplus {
     }
 }
 
+/// Decodes a `.png`, `.jpg`, `.jpeg`, or `.bmp` image into tightly packed
+/// top-down `RGBA8` bytes `(width, height, rgba)`. Clamps the long edge to
+/// `max_dim` (pass `16384` for full resolution).
+pub fn decode_image_rgba(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h, mut px) = gdiplus::decode_full_bgra(path, max_dim)?;
+    for chunk in px.chunks_exact_mut(4) {
+        chunk.swap(0, 2); // BGRA -> RGBA
+    }
+    Some((w, h, px))
+}
+
 fn upload_slide_texture(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,

@@ -17,7 +17,7 @@ Allan runs Xbox Series games on Windows x64 using Direct3D 12. This [VODKA](http
 ## Quick Start
 
 1. Download `allan_win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases/latest) and verify the ZIP against the checksum (`Get-FileHash -Algorithm SHA256 .\allan_win64.zip`).
-2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v51.exe** beside `allan.exe`.
+2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v52.exe** beside `allan.exe`.
 3. Set **Game Folder** to your game directory. In **Runtimes**, install the required SDK and any optional components you use.
 4. Run **PC Setup** to check Windows and NVIDIA settings. Use **Auto-Config** to choose **Balanced** or **High FPS**.
 5. Select **Prepare Shaders**, then **Play**. Choose **Pause → Settings → Controls → Classic** in game so keyboard prompts match your bindings.

@@ -540,6 +540,7 @@ fn hand_out(t: &At, kind: Kind, texinfo: usize, class: Class, first: u32, size: 
         cpu_read,
         shifted,
         content: t.content(texinfo),
+        name_hash: hash,
     };
     let handle = layer::hand_out(&range);
     if cpu_read {

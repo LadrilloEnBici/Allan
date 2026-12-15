@@ -7933,10 +7933,11 @@ impl Host {
         static PENDING: std::sync::Mutex<Option<PendingDefrag>> = std::sync::Mutex::new(None);
         static LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-        const DEFRAG_COOLDOWN_MS: u64 = 15_000;
-        const DEFRAG_EMPTY_PENALTY_MS: u64 = 15_000;
+        const DEFRAG_COOLDOWN_MS: u64 = 45_000;
+        const DEFRAG_EMERGENCY_COOLDOWN_MS: u64 = 20_000;
+        const DEFRAG_EMPTY_PENALTY_MS: u64 = 60_000;
         const DEFRAG_MAX_BYTES: u64 = 12 << 20;
-        const DEFRAG_MIN_BYTES: u64 = 1 << 20;
+        const DEFRAG_MIN_BYTES: u64 = 4 << 20;
         const DEFRAG_MAX_ALLOCS: u32 = 16;
 
         let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -7968,17 +7969,19 @@ impl Host {
         if !crate::cardmem::defrag_enabled() {
             return;
         }
-        let now = now_ms();
-        let last = LAST_MS.load(Ordering::Relaxed);
-        if now < last.saturating_add(DEFRAG_COOLDOWN_MS) {
-            return;
-        }
         let Some(f) = crate::cardmem::figures() else {
             return;
         };
-        // Only run defragmentation passes when VRAM actually reaches >=90% of budget
-        // so normal gameplay incurs zero extra CopyResource / SRV remake overhead.
-        if f.budget == 0 || f.used < (f.budget / 100 * 90) {
+        // Only run defragmentation passes when VRAM reaches >=94% of budget (with
+        // a 45 s normal cooldown, dropping to 20 s only under actual >=100% overflow)
+        // so city traversal avoids repeated synchronous CopyResource / SRV remake hitches.
+        if f.budget == 0 || f.used < (f.budget / 100 * 94) {
+            return;
+        }
+        let now = now_ms();
+        let last = LAST_MS.load(Ordering::Relaxed);
+        let cooldown = if f.used >= f.budget { DEFRAG_EMERGENCY_COOLDOWN_MS } else { DEFRAG_COOLDOWN_MS };
+        if now < last.saturating_add(cooldown) {
             return;
         }
         let Some((pool_idx, _slack)) = crate::texheap::pick_fragmented_pool() else {

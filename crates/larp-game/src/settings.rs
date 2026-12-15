@@ -282,9 +282,9 @@ pub fn title_lists(width: u32, height: u32) -> bool {
 /// 3840x2400 at 16:10), which on Series S its patches size the plane's
 /// target to. (`uiResolution` itself stays 3840x2160: `larp_hle`
 /// `ui_layout`.)
-/// Whether optional half-resolution UI plane (`LARP_UI_HALF=1`, from Whiskey)
-/// is active to save ~350-420 MB of VRAM on 6-8 GB GPUs.
-fn ui_half_res() -> bool {
+/// Whether optional half-resolution / native-plane UI (`LARP_UI_HALF=1`, from Whiskey)
+/// is active to reclaim ~200-350 MB of VRAM on 6-8 GB GPUs.
+pub fn ui_half_res() -> bool {
     std::env::var("LARP_UI_HALF")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
 }

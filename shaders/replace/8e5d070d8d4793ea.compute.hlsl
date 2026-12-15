@@ -956,6 +956,8 @@ void comp_main()
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                    uint allan_tl_1 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                    uint allan_vs_1 = view_shifts.Load<uint>(min(allan_tl_1, 2097151u) * 4u);
                                                     while (rq.Proceed())
                                                     {
                                                         // The title's stop (console 0x1D14, v_cmp_le_u32 s69, v36; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -1033,8 +1035,8 @@ void comp_main()
                                                             _18718 = _18661;
                                                         }
                                                         uint _18720 = (_18716 + (16777215u & _18616)) * 116u;
-                                                        uint _18725 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                        uint _18733 = view_shifts.Load<uint>((min((min(_18725, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                        uint _18725 = allan_tl_1;
+                                                        uint _18733 = allan_vs_1;
                                                         uint _18734 = _18720 + _18733;
                                                         uint _18737 = min(_18725, 999999u);
                                                         uint _18744 = heap_ByteAddressBuffer(_18737).Load<uint>((min(((_18734 < _18733) ? _18720 : _18734), 2147483584u) >> 2u) * 4 + 0);
@@ -1194,8 +1196,8 @@ void comp_main()
                                                                         _18963 = asuint(((rqc_geom << 8u))) >> 8u;
                                                                     }
                                                                     uint _18965 = (_18963 + (16383u & _18616)) * 116u;
-                                                                    uint _18970 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                    uint _18978 = view_shifts.Load<uint>((min((min(_18970, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                    uint _18970 = allan_tl_1;
+                                                                    uint _18978 = allan_vs_1;
                                                                     uint _18979 = _18965 + _18978;
                                                                     uint _18982 = min(_18970, 999999u);
                                                                     uint _18990 = _18965 + 4u;
@@ -1409,8 +1411,8 @@ void comp_main()
                                                                         _19578 = asuint(_19575);
                                                                     }
                                                                     uint _19579 = _18965 + 52u;
-                                                                    uint _19584 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                    uint _19592 = view_shifts.Load<uint>((min((min(_19584, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                    uint _19584 = allan_tl_1;
+                                                                    uint _19592 = allan_vs_1;
                                                                     uint _19593 = _19579 + _19592;
                                                                     uint _19596 = min(_19584, 999999u);
                                                                     float _19604 = _16032 * _16032;
@@ -2799,6 +2801,8 @@ void comp_main()
                                                         RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                         RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                        uint allan_tl_2 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                        uint allan_vs_2 = view_shifts.Load<uint>(min(allan_tl_2, 2097151u) * 4u);
                                                         while (rq.Proceed())
                                                         {
                                                             // The title's stop (console 0x5314, v_cmp_le_u32 s69, v33; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -2877,8 +2881,8 @@ void comp_main()
                                                             }
                                                             uint _24256 = _24253 + (16777215u & _24153);
                                                             uint _24257 = _24256 * 116u;
-                                                            uint _24262 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                            uint _24270 = view_shifts.Load<uint>((min((min(_24262, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                            uint _24262 = allan_tl_2;
+                                                            uint _24270 = allan_vs_2;
                                                             uint _24271 = _24257 + _24270;
                                                             uint _24274 = min(_24262, 999999u);
                                                             uint _24281 = heap_ByteAddressBuffer(_24274).Load<uint>((min(((_24271 < _24270) ? _24257 : _24271), 2147483584u) >> 2u) * 4 + 0);
@@ -3164,8 +3168,8 @@ void comp_main()
                                                                             _24696 = asuint(((rqc_geom << 8u))) >> 8u;
                                                                         }
                                                                         uint _24698 = (_24696 + (16383u & _24153)) * 116u;
-                                                                        uint _24703 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _24711 = view_shifts.Load<uint>((min((min(_24703, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _24703 = allan_tl_2;
+                                                                        uint _24711 = allan_vs_2;
                                                                         uint _24712 = _24698 + _24711;
                                                                         uint _24715 = min(_24703, 999999u);
                                                                         uint _24723 = _24698 + 4u;
@@ -3379,8 +3383,8 @@ void comp_main()
                                                                             _25311 = asuint(_25308);
                                                                         }
                                                                         uint _25312 = _24698 + 52u;
-                                                                        uint _25317 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _25325 = view_shifts.Load<uint>((min((min(_25317, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _25317 = allan_tl_2;
+                                                                        uint _25325 = allan_vs_2;
                                                                         uint _25326 = _25312 + _25325;
                                                                         uint _25329 = min(_25317, 999999u);
                                                                         float _25337 = _21552 * _21552;
@@ -3704,6 +3708,8 @@ void comp_main()
                                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                     rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                                    uint allan_tl_3 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                                    uint allan_vs_3 = view_shifts.Load<uint>(min(allan_tl_3, 2097151u) * 4u);
                                                                     while (rq.Proceed())
                                                                     {
                                                                         // The title's stop (console 0x696C, v_cmp_le_u32 s69, v33; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -3770,8 +3776,8 @@ void comp_main()
                                                                             _28582 = asuint(((rqc_geom << 8u))) >> 8u;
                                                                         }
                                                                         uint _28584 = (_28582 + (16777215u & _28482)) * 116u;
-                                                                        uint _28589 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _28597 = view_shifts.Load<uint>((min((min(_28589, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _28589 = allan_tl_3;
+                                                                        uint _28597 = allan_vs_3;
                                                                         uint _28598 = _28584 + _28597;
                                                                         uint _28601 = min(_28589, 999999u);
                                                                         uint _28608 = heap_ByteAddressBuffer(_28601).Load<uint>((min(((_28598 < _28597) ? _28584 : _28598), 2147483584u) >> 2u) * 4 + 0);
@@ -3903,8 +3909,8 @@ void comp_main()
                                                                                         _28831 = asuint(((rqc_geom << 8u))) >> 8u;
                                                                                     }
                                                                                     uint _28833 = (_28831 + (16383u & _28482)) * 116u;
-                                                                                    uint _28838 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                                    uint _28846 = view_shifts.Load<uint>((min((min(_28838, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                                    uint _28838 = allan_tl_3;
+                                                                                    uint _28846 = allan_vs_3;
                                                                                     uint _28847 = _28833 + _28846;
                                                                                     uint _28850 = min(_28838, 999999u);
                                                                                     uint _28858 = _28833 + 4u;
@@ -4118,8 +4124,8 @@ void comp_main()
                                                                                         _29446 = asuint(_29443);
                                                                                     }
                                                                                     uint _29447 = _28833 + 52u;
-                                                                                    uint _29452 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                                    uint _29460 = view_shifts.Load<uint>((min((min(_29452, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                                    uint _29452 = allan_tl_3;
+                                                                                    uint _29460 = allan_vs_3;
                                                                                     uint _29461 = _29447 + _29460;
                                                                                     uint _29464 = min(_29452, 999999u);
                                                                                     float _29472 = _25911 * _25911;
@@ -5543,6 +5549,8 @@ void comp_main()
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                    uint allan_tl_4 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                    uint allan_vs_4 = view_shifts.Load<uint>(min(allan_tl_4, 2097151u) * 4u);
                                                     while (rq.Proceed())
                                                     {
                                                         // The title's stop (console 0x3384, v_cmp_le_u32 s69, v35; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -5614,8 +5622,8 @@ void comp_main()
                                                             _4002 = _3946;
                                                         }
                                                         uint _4004 = (_4001 + (16383u & asuint(_3898))) * 116u;
-                                                        uint _4010 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                        uint _4018 = view_shifts.Load<uint>((min((min(_4010, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                        uint _4010 = allan_tl_4;
+                                                        uint _4018 = allan_vs_4;
                                                         uint _4019 = _4004 + _4018;
                                                         uint _4022 = min(_4010, 999999u);
                                                         uint _4029 = heap_ByteAddressBuffer(_4022).Load<uint>((min(((_4019 < _4018) ? _4004 : _4019), 2147483584u) >> 2u) * 4 + 0);
@@ -5653,8 +5661,8 @@ void comp_main()
                                                                     else
                                                                     {
                                                                         uint _4040 = _4004 + 4u;
-                                                                        uint _4045 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _4053 = view_shifts.Load<uint>((min((min(_4045, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _4045 = allan_tl_4;
+                                                                        uint _4053 = allan_vs_4;
                                                                         uint _4054 = _4040 + _4053;
                                                                         uint _4057 = min(_4045, 999999u);
                                                                         uint _4065 = _4004 + 12u;
@@ -5865,8 +5873,8 @@ void comp_main()
                                                                             _4661 = asuint(_4658);
                                                                         }
                                                                         uint _4662 = _4004 + 52u;
-                                                                        uint _4667 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _4675 = view_shifts.Load<uint>((min((min(_4667, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _4667 = allan_tl_4;
+                                                                        uint _4675 = allan_vs_4;
                                                                         uint _4676 = _4662 + _4675;
                                                                         uint _4679 = min(_4667, 999999u);
                                                                         float _4687 = _1286 * _1286;
@@ -7303,6 +7311,8 @@ void comp_main()
                                                         RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                         RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                         rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                        uint allan_tl_5 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                        uint allan_vs_5 = view_shifts.Load<uint>(min(allan_tl_5, 2097151u) * 4u);
                                                         while (rq.Proceed())
                                                         {
                                                             // The title's stop (console 0x87D4, v_cmp_le_u32 s69, v33; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -7380,8 +7390,8 @@ void comp_main()
                                                             }
                                                             uint _9370 = _9367 + (16383u & asuint(_9265));
                                                             uint _9371 = _9370 * 116u;
-                                                            uint _9376 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                            uint _9384 = view_shifts.Load<uint>((min((min(_9376, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                            uint _9376 = allan_tl_5;
+                                                            uint _9384 = allan_vs_5;
                                                             uint _9385 = _9371 + _9384;
                                                             uint _9388 = min(_9376, 999999u);
                                                             uint _9395 = heap_ByteAddressBuffer(_9388).Load<uint>((min(((_9385 < _9384) ? _9371 : _9385), 2147483584u) >> 2u) * 4 + 0);
@@ -7429,8 +7439,8 @@ void comp_main()
                                                                         else
                                                                         {
                                                                             uint _9404 = _9371 + 4u;
-                                                                            uint _9409 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                            uint _9417 = view_shifts.Load<uint>((min((min(_9409, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                            uint _9409 = allan_tl_5;
+                                                                            uint _9417 = allan_vs_5;
                                                                             uint _9418 = _9404 + _9417;
                                                                             uint _9421 = min(_9409, 999999u);
                                                                             uint _9429 = _9371 + 12u;
@@ -7644,8 +7654,8 @@ void comp_main()
                                                                                 _10016 = asuint(_10013);
                                                                             }
                                                                             uint _10017 = _9371 + 52u;
-                                                                            uint _10022 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                            uint _10030 = view_shifts.Load<uint>((min((min(_10022, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                            uint _10022 = allan_tl_5;
+                                                                            uint _10030 = allan_vs_5;
                                                                             uint _10031 = _10017 + _10030;
                                                                             uint _10034 = min(_10022, 999999u);
                                                                             float _10042 = _6675 * _6675;
@@ -8134,6 +8144,8 @@ void comp_main()
                                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                     rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _802, rq_ray);
+                                                                    uint allan_tl_6 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
+                                                                    uint allan_vs_6 = view_shifts.Load<uint>(min(allan_tl_6, 2097151u) * 4u);
                                                                     while (rq.Proceed())
                                                                     {
                                                                         // The title's stop (console 0x9D34, v_cmp_le_u32 s69, v33; s69 = cb +0x1AC, _1133): a lane whose count has
@@ -8199,8 +8211,8 @@ void comp_main()
                                                                             _13499 = asuint(((rqc_geom << 8u))) >> 8u;
                                                                         }
                                                                         uint _13501 = (_13499 + (16383u & asuint(_13397))) * 116u;
-                                                                        uint _13506 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                        uint _13514 = view_shifts.Load<uint>((min((min(_13506, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                        uint _13506 = allan_tl_6;
+                                                                        uint _13514 = allan_vs_6;
                                                                         uint _13515 = _13501 + _13514;
                                                                         uint _13518 = min(_13506, 999999u);
                                                                         uint _13525 = heap_ByteAddressBuffer(_13518).Load<uint>((min(((_13515 < _13514) ? _13501 : _13515), 2147483584u) >> 2u) * 4 + 0);
@@ -8235,8 +8247,8 @@ void comp_main()
                                                                                     else
                                                                                     {
                                                                                         uint _13534 = _13501 + 4u;
-                                                                                        uint _13539 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                                        uint _13547 = view_shifts.Load<uint>((min((min(_13539, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                                        uint _13539 = allan_tl_6;
+                                                                                        uint _13547 = allan_vs_6;
                                                                                         uint _13548 = _13534 + _13547;
                                                                                         uint _13551 = min(_13539, 999999u);
                                                                                         uint _13559 = _13501 + 12u;
@@ -8450,8 +8462,8 @@ void comp_main()
                                                                                             _14146 = asuint(_14143);
                                                                                         }
                                                                                         uint _14147 = _13501 + 52u;
-                                                                                        uint _14152 = table_lists.Load<uint>((_1110 >> 2u) * 4 + 0);
-                                                                                        uint _14160 = view_shifts.Load<uint>((min((min(_14152, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+                                                                                        uint _14152 = allan_tl_6;
+                                                                                        uint _14160 = allan_vs_6;
                                                                                         uint _14161 = _14147 + _14160;
                                                                                         uint _14164 = min(_14152, 999999u);
                                                                                         float _14172 = _10832 * _10832;
@@ -9800,7 +9812,7 @@ void comp_main()
                                             float _31503 = _31499 + float(int(_31488));
                                             float _31504 = _31501 * _31501;
                                             float _31507 = _31500 + float(int(_31461));
-                                            float _31510 = rsqrt(mad(_31507, _31507, mad(_31503, _31503, _31504)));
+                                            float _31510 = rsqrt(mad(_31507, _31507, mad(_31503, _31503, (_31501 == 0.0f) ? 0.0f : _31504)));
                                             float _31511 = _31510 * _31507;
                                             float _31516 = clamp(((_31510 == 0.0f) || (_31507 == 0.0f)) ? 0.0f : _31511, 0.0f, 1.0f);
                                             uint _31517 = asuint(_31516);
@@ -9851,7 +9863,7 @@ void comp_main()
                                             float _31549 = _31545 + float(int(_31488));
                                             float _31550 = _31547 * _31547;
                                             float _31553 = _31546 + float(int(_31535));
-                                            float _31556 = rsqrt(mad(_31553, _31553, mad(_31549, _31549, _31550)));
+                                            float _31556 = rsqrt(mad(_31553, _31553, mad(_31549, _31549, (_31547 == 0.0f) ? 0.0f : _31550)));
                                             float _31557 = _31556 * _31553;
                                             float _31562 = clamp(((_31556 == 0.0f) || (_31553 == 0.0f)) ? 0.0f : _31557, 0.0f, 1.0f);
                                             uint _31563 = asuint(_31562);
@@ -9902,7 +9914,7 @@ void comp_main()
                                             float _31596 = _31592 + float(int(_31488));
                                             float _31597 = _31594 * _31594;
                                             float _31600 = _31593 + float(int(_31461));
-                                            float _31603 = rsqrt(mad(_31600, _31600, mad(_31596, _31596, _31597)));
+                                            float _31603 = rsqrt(mad(_31600, _31600, mad(_31596, _31596, (_31594 == 0.0f) ? 0.0f : _31597)));
                                             float _31604 = _31603 * _31600;
                                             float _31609 = clamp(((_31603 == 0.0f) || (_31600 == 0.0f)) ? 0.0f : _31604, 0.0f, 1.0f);
                                             uint _31610 = asuint(_31609);
@@ -9948,7 +9960,7 @@ void comp_main()
                                             float _31641 = _31637 + float(int(_31488));
                                             float _31642 = _31639 * _31639;
                                             float _31645 = _31638 + float(int(_31535));
-                                            float _31648 = rsqrt(mad(_31645, _31645, mad(_31641, _31641, _31642)));
+                                            float _31648 = rsqrt(mad(_31645, _31645, mad(_31641, _31641, (_31639 == 0.0f) ? 0.0f : _31642)));
                                             float _31649 = _31648 * _31645;
                                             float _31654 = clamp(((_31648 == 0.0f) || (_31645 == 0.0f)) ? 0.0f : _31649, 0.0f, 1.0f);
                                             uint _31655 = asuint(_31654);
@@ -10524,9 +10536,9 @@ void comp_main()
                                 uint _32901 = 1600u + _32876;
                                 float _32908 = asfloat(heap_ByteAddressBuffer(_32867).Load<uint>((min(((_32901 < _32876) ? 1600u : _32901), 2147483584u) >> 2u) * 4 + 0));
                                 uint _32909 = 1680u + _32876;
-                                float _32917 = _31913 - (_31990);
-                                float _32918 = _31926 - (_31980);
-                                float _32919 = _31915 - (_31973);
+                                float _32917 = _31913 - ((_832 == 0.0f) ? 0.0f : _31990);
+                                float _32918 = _31926 - ((_836 == 0.0f) ? 0.0f : _31980);
+                                float _32919 = _31915 - ((_828 == 0.0f) ? 0.0f : _31973);
                                 uint _32921 = asuint(mad(_32908, _32917, asfloat(heap_ByteAddressBuffer(_32867).Load<uint>((min(((_32877 < _32876) ? 1588u : _32877), 2147483584u) >> 2u) * 4 + 0))));
                                 uint _32923 = asuint(mad(asfloat(heap_ByteAddressBuffer(_32867).Load<uint>((min(((_32909 < _32876) ? 1680u : _32909), 2147483584u) >> 2u) * 4 + 0)), _32918, asfloat(heap_ByteAddressBuffer(_32867).Load<uint>((min(((_32893 < _32876) ? 1596u : _32893), 2147483584u) >> 2u) * 4 + 0))));
                                 uint _32925 = asuint(mad(_32908, _32919, asfloat(heap_ByteAddressBuffer(_32867).Load<uint>((min(((_32885 < _32876) ? 1592u : _32885), 2147483584u) >> 2u) * 4 + 0))));
@@ -10700,10 +10712,10 @@ void comp_main()
                                                     float _33077 = _33073 * _33073;
                                                     bool _33078 = _33073 == 0.0f;
                                                     float _33080 = _33075 + float(int(_33039));
-                                                    float _33083 = rsqrt(mad(_33080, _33080, mad(_33076, _33076, _33077)));
+                                                    float _33083 = rsqrt(mad(_33080, _33080, mad(_33076, _33076, _33078 ? 0.0f : _33077)));
                                                     float _33084 = _33083 * _33073;
                                                     bool _33085 = _33083 == 0.0f;
-                                                    float _33087 = _33084;
+                                                    float _33087 = (_33085 || _33078) ? 0.0f : _33084;
                                                     float _33088 = _33083 * _33076;
                                                     float _33092 = _33083 * _33080;
                                                     float _33096 = (-0.0f) - _828;
@@ -10760,10 +10772,10 @@ void comp_main()
                                                     float _33140 = _33137 * _33137;
                                                     bool _33141 = _33137 == 0.0f;
                                                     float _33143 = _33136 + float(int(_33125));
-                                                    float _33146 = rsqrt(mad(_33143, _33143, mad(_33139, _33139, _33140)));
+                                                    float _33146 = rsqrt(mad(_33143, _33143, mad(_33139, _33139, _33141 ? 0.0f : _33140)));
                                                     float _33147 = _33146 * _33137;
                                                     bool _33148 = _33146 == 0.0f;
-                                                    float _33150 = _33147;
+                                                    float _33150 = (_33148 || _33141) ? 0.0f : _33147;
                                                     float _33151 = _33146 * _33139;
                                                     float _33155 = _33146 * _33143;
                                                     float _33159 = (-0.0f) - _828;
@@ -10820,10 +10832,10 @@ void comp_main()
                                                     float _33204 = _33201 * _33201;
                                                     bool _33205 = _33201 == 0.0f;
                                                     float _33207 = _33200 + float(int(_33039));
-                                                    float _33210 = rsqrt(mad(_33207, _33207, mad(_33203, _33203, _33204)));
+                                                    float _33210 = rsqrt(mad(_33207, _33207, mad(_33203, _33203, _33205 ? 0.0f : _33204)));
                                                     float _33211 = _33210 * _33201;
                                                     bool _33212 = _33210 == 0.0f;
-                                                    float _33214 = _33211;
+                                                    float _33214 = (_33212 || _33205) ? 0.0f : _33211;
                                                     float _33215 = _33210 * _33203;
                                                     float _33219 = _33210 * _33207;
                                                     float _33223 = (-0.0f) - _828;
@@ -10875,10 +10887,10 @@ void comp_main()
                                                     float _33266 = _33263 * _33263;
                                                     bool _33267 = _33263 == 0.0f;
                                                     float _33269 = _33262 + float(int(_33125));
-                                                    float _33272 = rsqrt(mad(_33269, _33269, mad(_33265, _33265, _33266)));
+                                                    float _33272 = rsqrt(mad(_33269, _33269, mad(_33265, _33265, _33267 ? 0.0f : _33266)));
                                                     float _33273 = _33272 * _33263;
                                                     bool _33274 = _33272 == 0.0f;
-                                                    float _33276 = _33273;
+                                                    float _33276 = (_33274 || _33267) ? 0.0f : _33273;
                                                     float _33277 = _33272 * _33265;
                                                     float _33281 = _33272 * _33269;
                                                     float _33285 = (-0.0f) - _828;
@@ -11520,7 +11532,7 @@ void comp_main()
                             uint _37016 = min((((_169 + 512u) >> 5u) << 2u), 2147483584u);
                             float _37020 = mad(asfloat(_37012), float(_243), float(_242));
                             float _37021 = 3.0f * _37020;
-                            uint _37025 = uint(_37021);
+                            uint _37025 = uint((_37020 == 0.0f) ? 0.0f : _37021);
                             bool _37026 = 0u == _36934;
                             uint _37158;
                             uint _37159;
@@ -11541,11 +11553,11 @@ void comp_main()
                                 uint _37066 = _37065 >> _37061;
                                 uint _37067 = _37061 - 1u;
                                 uint _37118 = 1023u & _31172;
-                                uint _37134 = (((uint(_37036) << 16u) | (_31170 << 27u)) | ((0u != _36935) ? 32768u : 0u)) | (32767u & ((_36932 & 4294901760u) | (f32tof16(asfloat(_31792)) & 65535u)));
+                                uint _37134 = (((uint((_37035 == 0.0f) ? 0.0f : _37036) << 16u) | (_31170 << 27u)) | ((0u != _36935) ? 32768u : 0u)) | (32767u & ((_36932 & 4294901760u) | (f32tof16(asfloat(_31792)) & 65535u)));
                                 uint _37143 = min(table_lists.Load<uint>((_37016 >> 2u) * 4 + 0), 999999u);
                                 heap_RWBuffer_float4(_37143)[min(_37025, 134217727u)] = asfloat(_37134).xxxx;
                                 heap_RWBuffer_float4(_37143)[min((1u + _37025), 134217727u)] = asfloat(((130048u & (_31183 << 10u)) | (_31174 << 17u)) | _37118).xxxx;
-                                heap_RWBuffer_float4(_37143)[min((2u + _37025), 134217727u)] = asfloat(((((((0u != _31181) ? 2147483648u : 0u) | ((0u != _31177) ? 1073741824u : 0u)) | uint(_37030)) | (268433408u & (_31178 << 11u))) | ((0u != _31176) ? 536870912u : 0u)) | ((0u != _36931) ? 268435456u : 0u)).xxxx;
+                                heap_RWBuffer_float4(_37143)[min((2u + _37025), 134217727u)] = asfloat(((((((0u != _31181) ? 2147483648u : 0u) | ((0u != _31177) ? 1073741824u : 0u)) | uint((_37029 == 0.0f) ? 0.0f : _37030)) | (268433408u & (_31178 << 11u))) | ((0u != _31176) ? 536870912u : 0u)) | ((0u != _36931) ? 268435456u : 0u)).xxxx;
                                 heap_RWBuffer_float4(min(table_lists.Load<uint>((min((((_169 + 448u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[min(uint(_37020), 134217727u)] = asfloat(_31171).xxxx;
                                 _37158 = _37134;
                                 _37159 = _37134;

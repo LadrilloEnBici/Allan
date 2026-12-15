@@ -15,6 +15,7 @@ mod pieces;
 mod run;
 mod shader;
 mod subrender;
+mod texmod;
 mod translate;
 mod weather;
 
@@ -172,6 +173,42 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Decode one `.dds` file or a dumped texture directory into PNGs (and optional contact sheets).
+    DecodeDds {
+        input: PathBuf,
+        /// Output directory for PNG files (defaults to `<input>/previews` for directories).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also generate numbered 5x5 contact sheet grids (`sheet_001.png`, ...).
+        #[arg(long)]
+        sheets: bool,
+    },
+    /// Encode a PNG/JPG image into a DX10 `.dds` texture mod with optional full mipmap chain.
+    EncodeDds {
+        input: PathBuf,
+        /// Destination `.dds` file path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Target DXGI format (`bc7_srgb`, `bc7`, `bc1_srgb`, `bc3_srgb`, `bc5`, `rgba8`, or numeric DXGI ID).
+        #[arg(long, default_value = "bc7_srgb")]
+        format: String,
+        /// Optional target width (resizes if different from input).
+        #[arg(long)]
+        width: Option<u32>,
+        /// Optional target height (resizes if different from input).
+        #[arg(long)]
+        height: Option<u32>,
+        /// Write only mip 0 instead of a full mipmap chain.
+        #[arg(long)]
+        no_mips: bool,
+    },
+    /// Write a 3-panel UV alignment overlay comparison `[Original | 50/50 Blend | Replacement]`.
+    BlendCompare {
+        original: PathBuf,
+        replacement: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -278,6 +315,20 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::DecodeDds { input, out, sheets } => texmod::decode_dds(&input, out.as_deref(), sheets),
+        Command::EncodeDds {
+            input,
+            out,
+            format,
+            width,
+            height,
+            no_mips,
+        } => texmod::encode_dds(&input, &out, &format, width, height, no_mips),
+        Command::BlendCompare {
+            original,
+            replacement,
+            out,
+        } => texmod::blend_compare(&original, &replacement, &out),
     }
 }
 

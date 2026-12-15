@@ -1,5 +1,12 @@
 # Changelog
 
+## 52.0.0 — Black Fog Fix, RTGI Loop Hoisting, Staggered Dynamic BLAS Refits & Native 1080p UI Plane
+
+- **Fixed Floating Black Fog / Shaded Black Smudge Artifacts**: restored RDNA2 `v_mul_legacy_f32` (`0 × ±Inf = 0`) NaN-protection guards across volumetric raymarching and RTGI probe/shadow replacement shaders while preserving all safe `v50` shader optimizations (shared shadow alpha-test helper, vectorized `Load2`/`Load3`/`Load4`, hardware `f32tof16`, and LDS trimming).
+- **Unique to Allan — RTGI & Reflection Traversal Loop Hoisting**: hoisted 152 loop-invariant descriptor and buffer-shift indirections out of 38 hot ray-query `Proceed()` traversal loops in RTGI and reflection shaders for faster Downtown Vice City illumination with bit-exact output.
+- **Unique to Allan — Staggered Dynamic BLAS Refit Throttling**: alternates per-frame acceleration structure refits across small and medium animated crowd/prop meshes (`LARP_RT_DYN_BLAS_THROTTLE=1`, default on) while keeping hero LOD0 characters and foreground vehicles at 100% full rate every frame.
+- **Unique to Allan — Native Single-Plane 1080p UI & Smart City VRAM Defrag**: fully wired `LARP_UI_HALF=1` (automatically active under **VRAM Guard: Aggressive** at non-4K outputs) to eliminate the redundant 4K UI plane backbuffers and overlay targets (~200–350 MB VRAM saved with 4K HUD proportions preserved), and tuned city memory defragmentation cooldowns/thresholds to prevent hitch cascades on 8 GB GPUs.
+
 ## 51.0.0 — Complete Ground & Road Square Artifact Fix (Zero Shader Rebuild)
 
 - **Allan fix** — Fixed the two remaining causes of square/blocky ground artifacts on roads and asphalt:

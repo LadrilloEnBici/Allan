@@ -234,6 +234,7 @@ struct VramGuardProfile {
     auto_texture_drop: u32,
     pressure_relief: bool,
     vram_defrag: bool,
+    ui_half: bool,
 }
 
 fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
@@ -246,6 +247,7 @@ fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
             auto_texture_drop: 1,
             pressure_relief: true,
             vram_defrag: true,
+            ui_half: false,
         }),
         "aggressive" => Some(VramGuardProfile {
             card_budget_cap_mb: 6400,
@@ -255,6 +257,7 @@ fn vram_guard_profile(mode: &str) -> Option<VramGuardProfile> {
             auto_texture_drop: 2,
             pressure_relief: true,
             vram_defrag: true,
+            ui_half: true,
         }),
         _ => None,
     }
@@ -324,6 +327,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_ASYNC_COMPUTE",
     "LARP_SCAN_RTGI",
     "LARP_CARD_TIMES",
+    "LARP_UI_HALF",
     "LARP_MFG_MENU_KEY",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
@@ -760,6 +764,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .env("LARP_AUTO_TEXTURE_DROP", profile.auto_texture_drop.to_string())
             .env("LARP_VRAM_PRESSURE_RELIEF", if profile.pressure_relief { "1" } else { "0" })
             .env("LARP_VRAM_DEFRAG", if profile.vram_defrag { "1" } else { "0" });
+        // Reclaim ~200-350 MB of VRAM on 6-8 GB cards by disabling/halving the redundant
+        // 4K UI overlay plane whenever playing at non-4K outputs.
+        let is_4k = matches!(
+            launch.resolution.as_str(),
+            "3840x2160" | "3840x2400" | "5120x1440"
+        ) || (launch.resolution == DEFAULT && effective_console == "series-x");
+        if profile.ui_half && !is_4k {
+            child.env("LARP_UI_HALF", "1");
+        }
     }
     let effective_card_budget = match (launch.card_budget, vram_guard) {
         (Some(custom), Some(profile)) => Some(custom.min(profile.card_budget_cap_mb)),
@@ -1558,6 +1571,7 @@ mod tests {
         assert_eq!(vars["LARP_AUTO_TEXTURE_DROP"], "2");
         assert_eq!(vars["LARP_VRAM_PRESSURE_RELIEF"], "1");
         assert_eq!(vars["LARP_VRAM_DEFRAG"], "1");
+        assert_eq!(vars.get("LARP_UI_HALF").map(String::as_str), Some("1"));
 
         config.launch.card_budget = Some(5500);
         let child = prepare_command(&config, &root, Kind::Play).unwrap();

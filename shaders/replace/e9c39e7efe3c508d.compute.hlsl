@@ -142,7 +142,7 @@ float2 spvUnpackHalf2x16(uint value)
 // The candidate body of site 0 (console C 0x2798 .. J 0x29dc): the walk's, as the translation has it,
 // with what it reads of the walk from the query (header). Arguments: a0 _205, a1 _1744, a2 _3416, a3 _1753, a4 _3417, a5 _1740, a6 _3415, a7 _64.
 
-// Allan v50 RT-DXIL Super-Optimizer: shared alpha-test candidate body replacing 2-36 duplicated siteN_commits copies.
+// Allan v50/v52 RT-DXIL Super-Optimizer: shared alpha-test candidate body replacing 2-36 duplicated siteN_commits copies.
 // Hoists table_lists/view_shifts lookups (5+5 -> 1+1 on early-out, 3+3 full), vectorizes the 2x4 UV matrix into 2 Load4s,
 // and replaces the 86-op software FP16 conversion with 2 hardware ops (f16tof32(f32tof16(alpha))).
 bool allan_rt_shadow_commits(
@@ -6650,7 +6650,7 @@ void comp_main()
                                                         float _28995 = _28982 * _28982;
                                                         float _28998 = _28993 * _28960;
                                                         float _29001 = ((_28993 == 0.0f) || _28980) ? 0.0f : _28998;
-                                                        _29008 = asuint(clamp(sqrt(mad(_29001, _29001, mad(_28986, _28986, _28995))), 0.0f, 1.0f));
+                                                        _29008 = asuint(clamp(sqrt(mad(_29001, _29001, mad(_28986, _28986, (_28982 == 0.0f) ? 0.0f : _28995))), 0.0f, 1.0f));
                                                         _29009 = asuint(_29001);
                                                         _29010 = asuint(_28975);
                                                         _29011 = asuint(_28993);
@@ -6814,7 +6814,7 @@ void comp_main()
                                                         float _29439 = 20.0f * mad((_29420 || (_29405 == 0.0f)) ? 0.0f : _29424, asfloat((1u == (1u & _29395)) ? 3212836864u : 1065353216u), mad((_29370 || (_29359 == 0.0f)) ? 0.0f : _29374, asfloat((1u == (1u & _29344)) ? 3212836864u : 1065353216u), ((_29309 == 0.0f) || (_29319 == 0.0f)) ? 0.0f : _29320));
                                                         float _29440 = 20.0f * mad((_29420 || (_29417 == 0.0f)) ? 0.0f : _29428, asfloat((1u == (1u & _29396)) ? 3212836864u : 1065353216u), mad((_29370 || (_29360 == 0.0f)) ? 0.0f : _29379, asfloat((1u == (1u & _29343)) ? 3212836864u : 1065353216u), ((_29318 == 0.0f) || (_29331 == 0.0f)) ? 0.0f : _29332));
                                                         float _29441 = _29438 * _29438;
-                                                        _63581 = asuint(clamp(sqrt(mad(_29440, _29440, mad(_29439, _29439, _29441))), 0.0f, 1.0f));
+                                                        _63581 = asuint(clamp(sqrt(mad(_29440, _29440, mad(_29439, _29439, (_29438 == 0.0f) ? 0.0f : _29441))), 0.0f, 1.0f));
                                                     }
                                                     _63582 = _63581;
                                                 }
@@ -7019,7 +7019,7 @@ void comp_main()
                         float _29651 = asfloat((_201 ? (_15349 ? false : _15422) : (_15349 ? false : (_15410 && _15422))) ? _29582 : asuint(max(1.5f, asfloat(_29582))));
                         float _29652 = 0.02083333395421504974365234375f * _29651;
                         heap_RWTexture2D_float4(min(table_lists.Load<uint>((_132 >> 2u) * 4 + 0), 999999u))[uint2(_144, _146)] = asfloat((((((0.0f == _29552) && _29578) ? 128u : 0u) | ((0u != _29493) ? 2u : 0u)) | ((_29578 && (1.0f == _29552)) ? 32u : 0u)) | _29630).xxxx;
-                        float _29663 = asfloat(_29578 ? 0u : asuint(_29652));
+                        float _29663 = asfloat(_29578 ? 0u : asuint((_29651 == 0.0f) ? 0.0f : _29652));
                         heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_97 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_144, _146)] = float4(_29663, asfloat(_29578 ? 0u : 1065353216u), _29663, _29663);
                         _63543 = _29494;
                         _63546 = _29495;
@@ -13102,7 +13102,7 @@ void comp_main()
                                                         float _57901 = _57889 * _57889;
                                                         float _57904 = _57899 * _57868;
                                                         float _57907 = ((_57899 == 0.0f) || _57887) ? 0.0f : _57904;
-                                                        float _57910 = mad(_57907, _57907, mad(_57893, _57893, _57901));
+                                                        float _57910 = mad(_57907, _57907, mad(_57893, _57893, (_57889 == 0.0f) ? 0.0f : _57901));
                                                         _57915 = asuint(_57910);
                                                         _57916 = asuint(_57907);
                                                         _57917 = asuint(clamp(sqrt(_57910), 0.0f, 1.0f));
@@ -13276,7 +13276,7 @@ void comp_main()
                                                         float _58350 = _58345 * _58345;
                                                         float _58353 = 20.0f * mad((_58328 || (_58326 == 0.0f)) ? 0.0f : _58336, asfloat((1u == (1u & _58305)) ? 3212836864u : 1065353216u), mad((_58279 || (_58269 == 0.0f)) ? 0.0f : _58288, asfloat((1u == (1u & _58252)) ? 3212836864u : 1065353216u), ((_58227 == 0.0f) || (_58240 == 0.0f)) ? 0.0f : _58241));
                                                         _62496 = asuint(_58348);
-                                                        _62498 = asuint(clamp(sqrt(mad(_58353, _58353, mad(_58348, _58348, _58350))), 0.0f, 1.0f));
+                                                        _62498 = asuint(clamp(sqrt(mad(_58353, _58353, mad(_58348, _58348, (_58345 == 0.0f) ? 0.0f : _58350))), 0.0f, 1.0f));
                                                     }
                                                     _62497 = _62496;
                                                     _62499 = _62498;
@@ -13438,7 +13438,7 @@ void comp_main()
                         float _58552 = asfloat((_201 ? (_44340 ? false : _44411) : (_44340 ? false : (_44399 && _44411))) ? _58484 : asuint(max(1.5f, asfloat(_58484))));
                         float _58553 = 0.02083333395421504974365234375f * _58552;
                         heap_RWTexture2D_float4(min(table_lists.Load<uint>((_132 >> 2u) * 4 + 0), 999999u))[uint2(_144, _146)] = asfloat((((((0.0f == _58455) && _58482) ? 128u : 0u) | ((0u != _58401) ? 2u : 0u)) | (((1.0f == _58455) && _58482) ? 32u : 0u)) | _58531).xxxx;
-                        float _58563 = asfloat(_58482 ? 0u : asuint(_58553));
+                        float _58563 = asfloat(_58482 ? 0u : asuint((_58552 == 0.0f) ? 0.0f : _58553));
                         heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_97 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_144, _146)] = float4(_58563, asfloat(_58482 ? 0u : 1065353216u), _58563, _58563);
                     }
                     _64896 = _64895;

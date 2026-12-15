@@ -275,15 +275,25 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
     // VODKA (`hosted`) sizes this block itself (apps/larp hooks' backbuffer_budget).
     if !hosted {
-        let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
+        let ui_half = std::env::var("LARP_UI_HALF")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+            && rx <= 2560
+            && ry <= 1440;
+        let mut pool_s = if ui_half {
+            // Single-plane native UI (`uiOverlay = false`): no separate 4K UI backbuffer pair.
+            ((rx as u64 * ry as u64 * 12 + 0x200000 + 0xffff) & !0xffff).max(0x1800000) as u32
+        } else {
+            (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32
+        };
         let mut pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
         // A fork may have sized these already (Dar***'s Series X 1440 output: 94 MB): take its `mov eax/ecx` as the
-        // expected bytes and never shrink either pool. A grown Series X pool also holds the UI plane's two buffers, as
-        // Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so size it by the same rule.
+        // expected bytes and never shrink either pool (unless LARP_UI_HALF explicitly disabled the 4K UI plane).
         let cur_pool = read(0x247ad45, 10)?;
         let expected_pool = if cur_pool[0] == 0xb8 && cur_pool[5] == 0xb9 {
             let cur_x = u32::from_le_bytes(cur_pool[6..10].try_into().unwrap());
-            pool_s = pool_s.max(u32::from_le_bytes(cur_pool[1..5].try_into().unwrap()));
+            if !ui_half {
+                pool_s = pool_s.max(u32::from_le_bytes(cur_pool[1..5].try_into().unwrap()));
+            }
             pool_x = pool_x.max(cur_x);
             if cur_x > 0x4000000 {
                 pool_x = pool_x.max(pool_s);

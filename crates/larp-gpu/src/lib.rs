@@ -124,6 +124,8 @@ pub mod rt;
 pub mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
+pub mod tex_codec;
+pub mod tex_replace;
 pub mod sharpen;
 mod memory;
 mod shadow;

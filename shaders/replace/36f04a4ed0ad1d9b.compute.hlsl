@@ -317,7 +317,7 @@ void comp_main()
             float _524 = mad(_522, _510, 1.0f);
             float _527 = (-0.0f) - trunc(_506);
             float _528 = mad(2.3283064365386962890625e-10f, _492, _527);
-            float _534 = mad(_519, _519, mad(_503, _503, _513));
+            float _534 = mad(_519, _519, mad(_503, _503, _514 ? 0.0f : _513));
             uint _535 = asuint(_534);
             uint _538 = (_499 >> 23u) & 255u;
             bool _543 = _538 == 255u;
@@ -2725,7 +2725,7 @@ void comp_main()
                                     float _2485 = _2371 + asfloat(_2451);
                                     float _2486 = 0.3333333432674407958984375f * _2483;
                                     float _2490 = 0.3333333432674407958984375f * _2485;
-                                    float4 _2503 = heap_Texture2D_float4(NonUniformResourceIndex(min(((raw_4_416.Load<uint>((min(_2466, 2147483584u) >> 2u) * 4 + 0) << 5u) >> 5u), 606782u))).SampleLevel(_62, float2(_2486, _2490), 0.0f);
+                                    float4 _2503 = heap_Texture2D_float4(NonUniformResourceIndex(min(((raw_4_416.Load<uint>((min(_2466, 2147483584u) >> 2u) * 4 + 0) << 5u) >> 5u), 606782u))).SampleLevel(_62, float2((_2483 == 0.0f) ? 0.0f : _2486, (_2485 == 0.0f) ? 0.0f : _2490), 0.0f);
                                     float _2505 = _2503.x;
                                     float _2506 = _2503.y;
                                     float _2507 = _2503.z;
@@ -2798,14 +2798,14 @@ void comp_main()
                                     float _2748 = _2741.z + _2734.z;
                                     float4 _2751 = heap_Texture1D_float4(NonUniformResourceIndex(_2731)).Load(int2(_2726 + uint(_2745), 0u));
                                     float _2755 = 0.3333333432674407958984375f * _2505;
-                                    float _2757 = _2755;
+                                    float _2757 = (_2505 == 0.0f) ? 0.0f : _2755;
                                     float _2758 = _2746 + _2751.x;
                                     float _2759 = _2748 + _2751.z;
                                     float _2760 = _2747 + _2751.y;
                                     float _2761 = 0.3333333432674407958984375f * _2506;
-                                    float _2763 = _2761;
+                                    float _2763 = (_2506 == 0.0f) ? 0.0f : _2761;
                                     float _2764 = 0.3333333432674407958984375f * _2507;
-                                    float _2766 = _2764;
+                                    float _2766 = (_2507 == 0.0f) ? 0.0f : _2764;
                                     float _2767 = _2757 * _2758;
                                     float _2773 = _2763 * _2760;
                                     float _2779 = _2766 * _2759;

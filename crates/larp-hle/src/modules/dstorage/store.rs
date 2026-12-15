@@ -484,7 +484,7 @@ fn write(store: &Store, mut files: Files) {
 /// A file the title opened, as the store tells it apart: its path as the
 /// title gave it (lower case), its size and its modification time.
 pub(crate) struct FileId {
-    path: Box<str>,
+    pub(super) path: Box<str>,
     path_hash: u64,
     pub(super) size: u64,
     time: u64,

@@ -1225,7 +1225,41 @@ fn read_late(late: &Late, by_drain: bool) {
         if check_on() {
             hash = Some(hash_runs(tiled, &late.shape.runs));
         }
-        crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
+        let ok = crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts);
+        if ok && crate::tex_replace::active() {
+            let ld = late.shape.layout.desc;
+            let host_fmt = late.hosted.desc.Format.0 as u32;
+            if let Some(info) = crate::tex_replace::format_info(host_fmt) {
+                let tex_id = crate::tex_replace::TexIdentity {
+                    content: None,
+                    name_hash: 0,
+                    is_loaded: true,
+                    full_width: ld.width,
+                    full_height: ld.height,
+                    full_mips: ld.mips,
+                    slices: late.shape.layout.slices,
+                };
+                let batch: Vec<crate::tex_replace::DetiledPiece> = f
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        let (_, _, row_bytes, _) = crate::tex_replace::mip_layout(ld.width, ld.height, p.mip, info);
+                        crate::tex_replace::DetiledPiece {
+                            level: p.mip,
+                            slice: p.slice,
+                            footprint: p.footprint,
+                            rows: p.rows,
+                            row_bytes: u64::from(row_bytes),
+                        }
+                    })
+                    .collect();
+                // SAFETY: `at` points to writable upload memory covering every part in `f.parts`.
+                unsafe {
+                    crate::tex_replace::process_batch(&tex_id, host_fmt, &batch, at);
+                }
+            }
+        }
+        ok
     });
     let counted = if by_drain { 0 } else { f.total };
     if !settle(Bytes::Read(detiled.then_some((buffer, offset)), counted)) {
@@ -3915,6 +3949,40 @@ fn feed_made(
                     add(EVENT_LOST, 1);
                 }
                 continue;
+            }
+            if crate::tex_replace::active() {
+                // SAFETY: live D3D12 resource.
+                let host_fmt = unsafe { host.texture.GetDesc() }.Format.0 as u32;
+                if let Some(info) = crate::tex_replace::format_info(host_fmt) {
+                    let ld = layout.desc;
+                    let tex_id = crate::tex_replace::TexIdentity {
+                        content: None,
+                        name_hash: 0,
+                        is_loaded: true,
+                        full_width: ld.width,
+                        full_height: ld.height,
+                        full_mips: ld.mips,
+                        slices: layout.slices,
+                    };
+                    let batch: Vec<crate::tex_replace::DetiledPiece> = f
+                        .parts
+                        .iter()
+                        .map(|p| {
+                            let (_, _, row_bytes, _) = crate::tex_replace::mip_layout(ld.width, ld.height, p.mip, info);
+                            crate::tex_replace::DetiledPiece {
+                                level: p.mip,
+                                slice: p.slice,
+                                footprint: p.footprint,
+                                rows: p.rows,
+                                row_bytes: u64::from(row_bytes),
+                            }
+                        })
+                        .collect();
+                    // SAFETY: `data` points to writable upload memory covering every part in `f.parts`.
+                    unsafe {
+                        crate::tex_replace::process_batch(&tex_id, host_fmt, &batch, data);
+                    }
+                }
             }
             let copies = f
                 .parts

@@ -319,6 +319,8 @@ pub struct Range {
     /// What names its content but the first level ([`Name`]); none where
     /// the front end found no file record for the texinfo.
     pub content: Option<Content>,
+    /// The title's `tex_mip_texinfo_name_hash(texinfo)` (0 for loaded textures).
+    pub name_hash: u64,
 }
 
 /// A mip texture's content but its first level: the hash of its mip file's
@@ -1164,6 +1166,12 @@ fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize,
 /// queued, and the changes this completes are completed here. The request's
 /// hold on the buffer's memory goes at the end.
 pub fn landed(into: Destination, ok: bool) {
+    landed_from(into, ok, None);
+}
+
+/// Like [`landed`], also carrying the source file path from DirectStorage so
+/// texture mods and the dumper know which `.ttpf` archive produced this read.
+pub fn landed_from(into: Destination, ok: bool, source_file: Option<&str>) {
     let Destination::Buffer(hold) = into else { return };
     if hold.len == 0 {
         return;
@@ -1171,7 +1179,17 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change {
+            id: u64,
+            shape: Arc<Shape>,
+            hosted: Arc<Hosted>,
+            new: (u32, u32),
+            cpu: bool,
+            image: Image,
+            origin: (Kind, bool),
+            content: Option<Content>,
+            name_hash: u64,
+        },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
@@ -1231,10 +1249,17 @@ pub fn landed(into: Destination, ok: bool) {
         let id = b.change?;
         let cpu = r.range.cpu_read;
         let origin = (r.range.kind, r.range.shifted);
+        let content = r.range.content;
+        let name_hash = r.range.name_hash;
+        if ok
+            && let (Some(c), Some(sf)) = (content, source_file)
+        {
+            crate::tex_replace::register_path_name(c.path, sf);
+        }
         let c = r.changes.iter_mut().find(|c| c.id == id)?;
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin, content, name_hash }));
         }
         // (Nothing to detile: the change goes on without it.)
         c.open -= 1;
@@ -1261,14 +1286,24 @@ pub fn landed(into: Destination, ok: bool) {
     let (id, d, shape, new, origin) = match work {
         Work::Check(check, image) => {
             let image = shifted_image(image);
-            let d = detile(&check.shape, &check.hosted, check.new, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true);
+            let d = detile(&check.shape, &check.hosted, check.new, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true, None);
             // (Its upload is not queued: the found texture stays as it is.)
             compare(&check, handle, &d.hashes);
             return;
         }
-        Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+        Work::Change { id, shape, hosted, new, cpu, image, origin, content, name_hash } => {
             let image = shifted_image(image);
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            let ld = shape.layout().desc;
+            let tex_id = crate::tex_replace::TexIdentity {
+                content,
+                name_hash,
+                is_loaded: false,
+                full_width: ld.width,
+                full_height: ld.height,
+                full_mips: ld.mips,
+                slices: shape.layout().slices,
+            };
+            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), Some(&tex_id));
             if d.upload.is_some() {
                 made_ahead(&hosted);
             }
@@ -1555,6 +1590,7 @@ fn detile(
     image: Option<&(larp_formats::texture::Layout, u32)>,
     count: usize,
     hashes: bool,
+    tex_id: Option<&crate::tex_replace::TexIdentity>,
 ) -> Detiled {
     let _zone = larp_tracy::zone!("mips: detile a read");
     let mut d = Detiled {
@@ -1636,6 +1672,24 @@ fn detile(
         if !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
+        }
+        if crate::tex_replace::active()
+            && let Some(tex_id) = tex_id
+        {
+            let batch: Vec<crate::tex_replace::DetiledPiece> = these
+                .iter()
+                .map(|&&(level, slice, _, footprint, rows, row_bytes)| crate::tex_replace::DetiledPiece {
+                    level,
+                    slice,
+                    footprint,
+                    rows,
+                    row_bytes,
+                })
+                .collect();
+            // SAFETY: `data` points to writable upload memory covering every footprint in `these`.
+            unsafe {
+                crate::tex_replace::process_batch(tex_id, hosted.desc().Format.0 as u32, &batch, data);
+            }
         }
         for &&(level, slice, sub, f, rows, row_bytes) in &these {
             d.done.push((level, slice));
@@ -2237,6 +2291,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         cpu_read: false,
         shifted: false,
         content: None,
+        name_hash: 0,
     };
     let mut record = Record {
         range,
@@ -2424,7 +2479,16 @@ fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, 
 fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes: &[u8]) -> (Option<Op>, Option<Unsent>) {
     let layout = shape.layout();
     let mips = layout.desc.mips;
-    let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false);
+    let tex_id = crate::tex_replace::TexIdentity {
+        content: None,
+        name_hash: 0,
+        is_loaded: true,
+        full_width: layout.desc.width,
+        full_height: layout.desc.height,
+        full_mips: mips,
+        slices: layout.slices,
+    };
+    let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false, Some(&tex_id));
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
     let missing = ((mips * slices) as usize).saturating_sub(d.done.len());
     if d.misplaced || missing > 0 {
