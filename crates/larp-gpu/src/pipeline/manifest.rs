@@ -159,6 +159,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_POSITIONS",
     "LARP_RT_FAST_TRACE",
     "LARP_RT_COMPACT_REHYDRATED",
+    "LARP_RT_DYN_BLAS_THROTTLE",
+    "LARP_HEAP_SCATTER",
     "LARP_VBAR_SCRATCH_MB",
 ];
 /// Nor do those with these prefixes.

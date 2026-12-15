@@ -937,10 +937,11 @@ pub const SETTINGS: &[Setting] = &[
         key: "vrs_mode",
         page: Page::Allan,
         label: "Variable Rate Shading (VRS)",
-        about: "Adaptive / City SRI (Tier 2): ultrawide-aware 16x16 contrast+motion VRS across G-Buffer & 3D passes (focal edges stay 1x1). 1x2/2x2: flat Tier 1.",
+        about: "Edge-Locked / Adaptive / City SRI (Tier 2): 16x16 contrast+motion VRS on 1-2 RT depth passes (G-Buffer, foliage, UI & edges stay 1x1). 1x2/2x2: flat Tier 1.",
         target: Target::VrsMode,
         choices: &[
             c("off", 0.0),
+            c("edge-locked", 5.0),
             c("adaptive", 3.0),
             c("adaptive-city", 4.0),
             c("1x2", 1.0),

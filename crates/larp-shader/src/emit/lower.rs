@@ -3320,6 +3320,17 @@ fn unsupported(offset: usize, what: Why) -> Stop {
     Stop::Fail(ShaderError::Unsupported { offset, what })
 }
 
+/// Whether a pixel program exports depth, stencil, or coverage mask (either via
+/// `DB_SHADER_CONTROL` bits 0..2 / bit 8 or via an explicit output signature
+/// semantic), which forbids `ForceEarlyDepthStencil`.
+pub(super) fn ps_exports_depth_or_mask(io: &StageIo, outputs: &[SigElement]) -> bool {
+    // Z_EXPORT_ENABLE, STENCIL_TEST_VAL_EXPORT_ENABLE,
+    // STENCIL_OP_VAL_EXPORT_ENABLE, MASK_EXPORT_ENABLE.
+    const EXPORTS: u32 = 0b111 | 1 << 8;
+    let hw_exports = matches!(io, StageIo::Ps { db_shader_control, .. } if db_shader_control & EXPORTS != 0);
+    hw_exports || outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+}
+
 /// Whether the console runs a pixel program's depth and stencil tests
 /// before the program (`DB_SHADER_CONTROL` bit 12, DEPTH_BEFORE_SHADER:
 /// what HLSL's `[earlydepthstencil]` sets), and the host can be told the
@@ -3330,16 +3341,10 @@ fn unsupported(offset: usize, what: Why) -> Stop {
 /// stores through unordered views is stored for pixels the test rejects.
 pub(super) fn early_depth(io: &StageIo, outputs: &[SigElement]) -> bool {
     const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
-    // Z_EXPORT_ENABLE, STENCIL_TEST_VAL_EXPORT_ENABLE,
-    // STENCIL_OP_VAL_EXPORT_ENABLE, MASK_EXPORT_ENABLE.
-    const EXPORTS: u32 = 0b111 | 1 << 8;
     let StageIo::Ps { db_shader_control, .. } = io else {
         return false;
     };
-    // Coverage, depth, depth less-equal, depth greater-equal, stencil ref.
-    db_shader_control & DEPTH_BEFORE_SHADER != 0
-        && db_shader_control & EXPORTS == 0
-        && !outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+    db_shader_control & DEPTH_BEFORE_SHADER != 0 && !ps_exports_depth_or_mask(io, outputs)
 }
 
 impl<'a> Lower<'a> {
@@ -3374,6 +3379,8 @@ impl<'a> Lower<'a> {
                 half: false,
             });
         }
+        s.quad_mask = quad_mask;
+        s.exports_depth_or_mask = ps_exports_depth_or_mask(&x.native.io, &x.outputs);
         if !quad_mask && early_depth(&x.native.io, &x.outputs) {
             s.flags |= flags::EARLY_DEPTH;
         }

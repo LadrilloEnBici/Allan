@@ -809,7 +809,7 @@ void comp_main()
                                     float _1175 = mad(9.9999997473787516355514526367188e-05f, _471, _661);
                                     _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                                     float _1180 = asfloat(_1066);
-                                    bool _1214 = ((((((0.0f <= _1180) && (!(isnan(_1174) || isnan(_1174)))) && (!(isnan(_1175) || isnan(_1175)))) && (!(isnan(_1172) || isnan(_1172)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+                                    bool _1214 = ((((((0.0f <= _1180) && (!isnan(_1174))) && (!isnan(_1175))) && (!isnan(_1172))) && (!isnan(_460))) && (!isnan(_471))) && (!isnan(_476));
                                     if (_1214)
                                     {
                                         RayDesc _10ident = {float3(_1174, _1175, _1172), 0.0f, float3(_460, _471, _476), _1180};
@@ -848,7 +848,7 @@ void comp_main()
                                         // The title's stop: a pass counted (0xa6c), the walk left where the count has reached the cap
                                         // (`s_cmp_le_u32 s32, s43` at 0xa74) with its flag set (0xa80-0xa94).
                                         _1218 += 1u;
-                                        if (_cap <= _1218)
+                                        if (min(_cap, 24u) <= _1218)
                                         {
                                             _1183.Abort();
                                             _capped1 = true;
@@ -1450,10 +1450,10 @@ void comp_main()
                                         uint _1489 = (countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u;
                                         _48[_1489] = 4294967295u;
                                         float _1491 = asfloat(_1384);
-                                        bool _1512 = !(isnan(_460) || isnan(_460));
-                                        bool _1517 = !(isnan(_471) || isnan(_471));
-                                        bool _1522 = !(isnan(_476) || isnan(_476));
-                                        bool _1523 = ((((((0.0f <= _1491) && (!(isnan(_1485) || isnan(_1485)))) && (!(isnan(_1486) || isnan(_1486)))) && (!(isnan(_1487) || isnan(_1487)))) && _1512) && _1517) && _1522;
+                                        bool _1512 = !isnan(_460);
+                                        bool _1517 = !isnan(_471);
+                                        bool _1522 = !isnan(_476);
+                                        bool _1523 = ((((((0.0f <= _1491) && (!isnan(_1485))) && (!isnan(_1486))) && (!isnan(_1487))) && _1512) && _1517) && _1522;
                                         if (_1523)
                                         {
                                             RayDesc _11ident = {float3(_1485, _1486, _1487), 0.0f, float3(_460, _471, _476), _1491};
@@ -1506,7 +1506,7 @@ void comp_main()
                                             // The title's stop: a pass counted (0x1738), the walk left where the count has reached the cap
                                             // (`s_cmp_gt_u32 s32, s44` at 0x18fc goes on below it).
                                             _1526 += 1u;
-                                            if (_cap <= _1526)
+                                            if (min(_cap, 24u) <= _1526)
                                             {
                                                 _1492.Abort();
                                                 _4439 = false;
@@ -1843,7 +1843,7 @@ void comp_main()
                                                     float _1616 = mad(_1609, _471, _1486);
                                                     float _1617 = mad(_1609, _476, _1487);
                                                     _48[_1489] = 4294967295u;
-                                                    bool _1637 = ((((((0.0f <= _1610) && (!(isnan(_1615) || isnan(_1615)))) && (!(isnan(_1616) || isnan(_1616)))) && (!(isnan(_1617) || isnan(_1617)))) && _1512) && _1517) && _1522;
+                                                    bool _1637 = ((((((0.0f <= _1610) && (!isnan(_1615))) && (!isnan(_1616))) && (!isnan(_1617))) && _1512) && _1517) && _1522;
                                                     if (_1637)
                                                     {
                                                         RayDesc _12ident = {float3(_1615, _1616, _1617), 0.0f, float3(_460, _471, _476), _1610};
@@ -1886,7 +1886,7 @@ void comp_main()
                                                         // The title's stop: a pass counted (0x22e8), the walk left where the count has reached the cap
                                                         // (`s_cmp_gt_u32 s32, s42` at 0x24ac goes on below it).
                                                         _1640 += 1u;
-                                                        if (_cap <= _1640)
+                                                        if (min(_cap, 24u) <= _1640)
                                                         {
                                                             _1618.Abort();
                                                             _4440 = false;
@@ -2530,7 +2530,7 @@ void comp_main()
                             else
                             {
                                 _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
-                                bool _2013 = (((((!(isnan(_658) || isnan(_658))) && (!(isnan(_661) || isnan(_661)))) && (!(isnan(_664) || isnan(_664)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+                                bool _2013 = (((((!isnan(_658)) && (!isnan(_661))) && (!isnan(_664))) && (!isnan(_460))) && (!isnan(_471))) && (!isnan(_476));
                                 if (_2013)
                                 {
                                     RayDesc _13ident = {float3(_658, _661, _664), 0.0f, float3(_460, _471, _476), 10000.0f};
@@ -2567,7 +2567,7 @@ void comp_main()
                                     // The title's stop: a pass counted (0x31bc), the walk left where the count has reached the cap
                                     // (`s_cmp_le_u32 s32, s36` at 0x31c4) with its flag set (0x31d0-0x31e8).
                                     _2017 += 1u;
-                                    if (_cap <= _2017)
+                                    if (min(_cap, 24u) <= _2017)
                                     {
                                         _1984.Abort();
                                         _capped4 = true;
@@ -2703,7 +2703,7 @@ void comp_main()
                                 if (0u == (_1936 | _2128))
                                 {
                                     _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
-                                    bool _2203 = (((((!(isnan(_658) || isnan(_658))) && (!(isnan(_661) || isnan(_661)))) && (!(isnan(_664) || isnan(_664)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+                                    bool _2203 = (((((!isnan(_658)) && (!isnan(_661))) && (!isnan(_664))) && (!isnan(_460))) && (!isnan(_471))) && (!isnan(_476));
                                     if (_2203)
                                     {
                                         RayDesc _14ident = {float3(_658, _661, _664), 0.0f, float3(_460, _471, _476), 10000.0f};
@@ -2739,7 +2739,7 @@ void comp_main()
                                         // The title's stop: a pass counted (0x3bc4), the walk left where the count has reached the cap
                                         // (`s_cmp_le_u32 s32, s23` at 0x3bcc) with its flag set (0x3be0-0x3c00).
                                         _2206 += 1u;
-                                        if (_cap <= _2206)
+                                        if (min(_cap, 24u) <= _2206)
                                         {
                                             _2174.Abort();
                                             _capped5 = true;

@@ -35,7 +35,7 @@ static const uint RAW_MAX_OFFSET   = 2147483584u;
 
 uint table_word(uint table_base, uint byte_off)
 {
-    return t_tables.Load(((table_base + byte_off) >> 5u) << 2u);
+    return WaveReadLaneFirst(t_tables.Load(((table_base + byte_off) >> 5u) << 2u));
 }
 
 ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
@@ -52,7 +52,7 @@ ByteAddressBuffer open_raw(uint table_base, uint byte_off, out uint base_off)
 {
     uint w = table_word(table_base, byte_off);
     bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
+    base_off = hi ? (w << 4u) : WaveReadLaneFirst(t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u));
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
     ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
     return buf;

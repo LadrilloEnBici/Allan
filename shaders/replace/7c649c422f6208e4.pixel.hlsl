@@ -40,7 +40,7 @@ static const uint RAW_MAX_OFFSET = 2147483584u;
 
 uint table_word(uint table_base, uint byte_off)
 {
-    return t_tables.Load(((table_base + byte_off) >> 5u) << 2u);
+    return WaveReadLaneFirst(t_tables.Load(((table_base + byte_off) >> 5u) << 2u));
 }
 
 uint view_slot(uint table_base, uint byte_off)
@@ -60,7 +60,7 @@ ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
 
 uint raw_shift(uint word)
 {
-    return t_shifts.Load(min(word, SHIFT_MAX_SLOT) << 2u);
+    return WaveReadLaneFirst(t_shifts.Load(min(word, SHIFT_MAX_SLOT) << 2u));
 }
 
 #define CB4(off) asfloat(cb.Load4(min(cbBase + (off##u), RAW_MAX_OFFSET)))

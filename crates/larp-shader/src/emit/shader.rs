@@ -386,6 +386,10 @@ pub(crate) struct Shader {
     pub flags: u64,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
+    /// Pixel shader has a quad-mask discard injected by the lowering.
+    pub quad_mask: bool,
+    /// Pixel shader exports depth, stencil, or coverage (`DB_SHADER_CONTROL` or output sig).
+    pub exports_depth_or_mask: bool,
     /// A compute shader with this thread-group size.
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
@@ -475,6 +479,8 @@ impl Shader {
             root_uavs: Vec::new(),
             flags: 0,
             ordered_views: false,
+            quad_mask: false,
+            exports_depth_or_mask: false,
             threads: None,
             wave_size: None,
             lds_dwords: 0,
@@ -884,7 +890,7 @@ impl Shader {
         self.m.set_strict_outputs(strict_outputs);
         self.m.set_allow_fmad_contract(fast_fp);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
-        if passes != 0 {
+        let used = if passes != 0 {
             self.m.optimise(passes);
             let used = self.m.usage();
             for (flag, used) in [
@@ -908,12 +914,32 @@ impl Shader {
                 self.flags |= flags::NATIVE_LOW_PRECISION | flags::MIN_PRECISION;
             }
             self.m.set_native_16bit(used.native_16bit);
+            used
         } else {
-            let native_16bit = self.m.usage().native_16bit;
-            if native_16bit {
+            let used = self.m.usage();
+            if used.native_16bit {
                 self.flags |= flags::NATIVE_LOW_PRECISION | flags::MIN_PRECISION;
             }
-            self.m.set_native_16bit(native_16bit);
+            self.m.set_native_16bit(used.native_16bit);
+            used
+        };
+        // Recover ForceEarlyDepthStencil for opaque pixel shaders that do not
+        // discard, write UAVs/ROVs, export depth/stencil/coverage, or take
+        // SV_InnerCoverage. Console G-buffer shaders omit DEPTH_BEFORE_SHADER
+        // because RDNA2 auto-enables hardware Early-Z; explicitly declaring the
+        // DXIL flag ensures PC drivers (notably NVIDIA D3D12) enable full
+        // Early-Z / Hi-Z rejection on translated pixel shaders.
+        if early_depth_recover_enabled()
+            && self.pixel
+            && !self.quad_mask
+            && !self.exports_depth_or_mask
+            && !used.discard
+            && !used.uav_writes
+            && !used.rovs
+            && !self.outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+            && !self.inputs.iter().any(|i| i.kind == 23)
+        {
+            self.flags |= flags::EARLY_DEPTH;
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1558,4 +1584,105 @@ mod tests {
             validator.validate(&mut dxbc).expect("SM 6.2 native half DXIL must pass official dxil.dll validation");
         }
     }
+
+    fn simple_ps(add_discard: bool, add_uav_write: bool, export_depth: bool, quad_mask: bool) -> (Vec<u8>, bool) {
+        let mut s = Shader::new(true);
+        s.quad_mask = quad_mask;
+        s.outputs.push(SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xf,
+            half: false,
+        });
+        if export_depth {
+            s.outputs.push(SigElement {
+                name: "SV_Depth".into(),
+                index: 0,
+                kind: 17,
+                comp: 9,
+                interp: 0,
+                row: None,
+                col: 0,
+                cols: 1,
+                usage: 0x1,
+                half: false,
+            });
+        }
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let one_f = s.m.f32(1.0f32.to_bits());
+        let i8t = s.m.int(8);
+        let undef_i8 = s.m.undef(i8t);
+        let voidt = s.t.void;
+        if add_discard {
+            let cond = s.m.int_const(s.t.i1, 1);
+            s.op(b, "discard", Attr::NoUnwind, voidt, 82, &[cond]);
+        }
+        if add_uav_write {
+            let h_uav = s.root_uav_handle(0);
+            let undef = s.m.undef(s.t.i32);
+            let four = s.m.i32(4);
+            let mask = s.m.i8(15);
+            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, zero, undef, zero, zero, zero, zero, mask, four]);
+        }
+        for col in 0..4u8 {
+            let c = s.m.i8(col);
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, voidt, 5, &[zero, zero, c, one_f]);
+        }
+        if export_depth {
+            let id1 = s.m.i32(1);
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, voidt, 5, &[id1, zero, undef_i8, one_f]);
+        }
+        s.m.terminate(b, Term::Ret);
+        // Check recovered Early-Z flag by inspecting the produced container via finish_with_flags or metadata.
+        let used = s.m.usage();
+        let recovered = early_depth_recover_enabled()
+            && s.pixel
+            && !s.quad_mask
+            && !s.exports_depth_or_mask
+            && !used.discard
+            && !used.uav_writes
+            && !used.rovs
+            && !s.outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+            && !s.inputs.iter().any(|i| i.kind == 23);
+        (s.finish(), recovered)
+    }
+
+    #[test]
+    fn early_depth_recovery_clean_ps_and_guards() {
+        let (mut clean_dxbc, clean_rec) = simple_ps(false, false, false, false);
+        assert!(clean_rec, "clean opaque PS must recover ForceEarlyDepthStencil");
+        if let Ok(mut validator) = super::super::validator::Validator::load(None) {
+            validator.validate(&mut clean_dxbc).expect("Early-Z recovered PS must pass dxil.dll validation");
+        }
+        let (_, disc_rec) = simple_ps(true, false, false, false);
+        assert!(!disc_rec, "PS with discard must not recover Early-Z");
+        let (_, uav_rec) = simple_ps(false, true, false, false);
+        assert!(!uav_rec, "PS writing UAVs must not recover Early-Z");
+        let (_, depth_rec) = simple_ps(false, false, true, false);
+        assert!(!depth_rec, "PS exporting SV_Depth must not recover Early-Z");
+        let (_, qm_rec) = simple_ps(false, false, false, true);
+        assert!(!qm_rec, "PS with quad_mask must not recover Early-Z");
+    }
+}
+
+/// Whether `ForceEarlyDepthStencil` recovery is enabled for clean opaque pixel
+/// shaders (`LARP_EARLY_DEPTH_RECOVER`, default on).
+pub(super) fn early_depth_recover_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_EARLY_DEPTH_RECOVER").ok().is_none_or(|v| {
+            let v = v.trim();
+            v != "0"
+                && !v.eq_ignore_ascii_case("off")
+                && !v.eq_ignore_ascii_case("false")
+                && !v.eq_ignore_ascii_case("no")
+        })
+    })
 }

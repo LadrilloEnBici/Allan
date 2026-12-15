@@ -441,7 +441,7 @@ impl Config {
         ensure!(
             matches!(
                 options.vrs_mode.as_str(),
-                "off" | "adaptive" | "adaptive-city" | "1x2" | "2x2"
+                "off" | "edge-locked" | "adaptive" | "adaptive-city" | "1x2" | "2x2"
             ),
             "Choose a supported VRS mode"
         );

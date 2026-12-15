@@ -357,9 +357,16 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| retired(n)) {
-            tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
-            continue;
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if retired(name) {
+                tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
+                continue;
+            }
+            // Auxiliary Allan feature sidecars shipped inside shader-replace/ (not title shader hashes).
+            if name == "vrs_hashes.toml" || name.starts_with("neural_denoiser") {
+                tracing::debug!(file = %path.display(), "shader replacement helper asset ignored by hash loader");
+                continue;
+            }
         }
         match load(&path) {
             Ok((key, file)) => {

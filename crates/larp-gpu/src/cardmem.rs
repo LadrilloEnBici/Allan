@@ -424,7 +424,9 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
-const BOUNCE_FRAMES: u32 = 300;
+/// Window after lowering within which a re-raise counts as an oscillation bounce
+/// and doubles the subsequent calm hold time (`LOWER_FRAMES << bounces`, up to 3600 frames).
+const BOUNCE_FRAMES: u32 = 600;
 const MOST_BOUNCES: u32 = 3;
 
 impl Default for Pressure {
@@ -434,7 +436,13 @@ impl Default for Pressure {
 }
 
 impl Pressure {
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure = Pressure {
+        level: 0,
+        hot: 0,
+        calm: 0,
+        bounces: 0,
+        since_lower: u32::MAX,
+    };
 
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);

@@ -254,6 +254,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2x2" | "2" => Some(2.0),
             "adaptive" | "tier2" | "auto" | "smart" | "3" => Some(3.0),
             "adaptive-city" | "city" | "adaptive_city" | "tier2-city" | "4" => Some(4.0),
+            "edge-locked" | "edge_locked" | "lossless" | "5" => Some(5.0),
             _ => None,
         },
         Target::CityGovernor => match text.trim().to_ascii_lowercase().as_str() {
@@ -387,6 +388,7 @@ fn ours(target: Target, value: Option<f64>) {
                 Some(2) => larp_gpu::vrs::Mode::Rate2x2,
                 Some(3) => larp_gpu::vrs::Mode::Adaptive,
                 Some(4) => larp_gpu::vrs::Mode::AdaptiveCity,
+                Some(5) => larp_gpu::vrs::Mode::EdgeLocked,
                 _ => larp_gpu::vrs::Mode::Off,
             };
             larp_gpu::vrs::ask_mode(mode);

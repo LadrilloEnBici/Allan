@@ -3285,8 +3285,17 @@ static HEAP_SCATTER: OnceLock<Option<HeapScatter>> = OnceLock::new();
 fn heap_scatter_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_HEAP_SCATTER")
-            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+        // Default ON in Allan v53: coalesces hundreds of tiny per-frame heapfeed
+        // copies into a single graphics-queue compute scatter inside PreludeSends,
+        // eliminating ~3-4 ms/frame copy-queue fence stalls. Opt out via `LARP_HEAP_SCATTER=0`.
+        let on = match std::env::var("LARP_HEAP_SCATTER").ok().as_deref().map(str::trim) {
+            Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
+            _ => true,
+        };
+        if on {
+            tracing::info!("heapfeed: GPU compute scatter upload active (LARP_HEAP_SCATTER=0 disables)");
+        }
+        on
     })
 }
 
@@ -7481,7 +7490,7 @@ impl Host {
         copies: &[CopyUp<&ID3D12Resource>],
         prelude: Option<&mut PreludeSends>,
     ) -> bool {
-        if copies.len() < 64 || !heap_scatter_on() {
+        if copies.len() < 16 || !heap_scatter_on() {
             return false;
         }
         let dst = copies[0].to;
@@ -12556,39 +12565,23 @@ impl HostList {
         }
         let at = *used;
         *used += room;
-        // Read as a constant buffer (a root view) and through a raw view (a
-        // table's constants): every read state a shader's buffer takes on this
-        // command list type (Issue #206: omit PIXEL_SHADER_RESOURCE on COMPUTE).
-        let constants = if self.compute {
-            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
-                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-        } else {
-            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
-                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-        };
         self.note_gpu_work();
+        // Scoped Enhanced Buffer Barriers (VODKA v0.7.4 7e11294): eliminates legacy
+        // NULL-resource UAV drains while keeping GPU-written shadow data visible to CopyBufferRegion.
+        crate::barriers::card_copy_before(self, &shadow.buffer, buffer, *readable);
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {
-            if *readable {
-                self.list.ResourceBarrier(&[transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            }
-            // What shaders of this list wrote to the copy before, first.
-            self.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                ..Default::default()
-            }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
-            self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
-            *readable = true;
-            self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
-                std::ptr::from_ref(shadow) as usize,
-                address as usize,
-                (address + len) as usize,
-            ));
-            Some((buffer.clone(), at))
         }
+        crate::barriers::card_copy_after(self, buffer);
+        *readable = true;
+        self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
+            std::ptr::from_ref(shadow) as usize,
+            address as usize,
+            (address + len) as usize,
+        ));
+        Some((buffer.clone(), at))
     }
 
     /// [`copy_late`], at a title buffer copy the submission's plan takes to

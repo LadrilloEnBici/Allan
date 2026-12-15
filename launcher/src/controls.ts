@@ -270,10 +270,11 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vrsMode',
     label: 'Variable Rate Shading (VRS)',
     description:
-      'Adaptive / City SRI (Tier 2): ultrawide-aware 16×16 contrast+motion VRS across G-Buffer & 3D passes — sharp focal edges stay 1×1 (live in F10).',
+      'Edge-Locked / Adaptive / City SRI (Tier 2): 16×16 contrast+motion VRS on 1–2 RT depth passes while keeping G-Buffer, foliage, HUD & sharp edges native 1×1 (live in F10).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
+      ['edge-locked', 'Edge-Locked'],
       ['adaptive', 'Adaptive'],
       ['adaptive-city', 'City SRI'],
       ['1x2', '1×2'],

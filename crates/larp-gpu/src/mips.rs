@@ -2030,6 +2030,15 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
+        // Over-budget immediate kept-mip drain (VODKA 60e4ffd #1905/#1377): when
+        // actual VRAM usage exceeds target and no explicit LARP_KEPT_MIPS_MB override
+        // is set, release all unpinned kept mip textures immediately so 8 GB cards
+        // avoid WDDM PCIe eviction stalls.
+        if kept_cap().is_none() && f.used > f.target() {
+            self.limit = 0;
+            self.trim_to_limit(frame);
+            return;
+        }
         self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();

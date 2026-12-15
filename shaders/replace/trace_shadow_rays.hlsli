@@ -353,10 +353,13 @@ ShadowRaysHit shadow_rays_trace_at(RaytracingAccelerationStructure scene, float3
     q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xD5u, ray);
     while (q.Proceed())
     {
-        // The stop (above): a capped lane leaves with nothing committed.
+        // Cap non-opaque traversal at 16 overlapping transparent/foliage layers per ray:
+        // prevents worst-case 32-lane SIMT warp stalls in dense Vice City trees & fences
+        // while matching the title's occluded-on-cap semantics (X tests cap == -1 / count > 65534).
         h.count += 1u;
-        if (h.count > 65534u)
+        if (h.count > 16u)
         {
+            h.count = 65535u;
             h.cap = 4294967295u;
             q.Abort();
             break;

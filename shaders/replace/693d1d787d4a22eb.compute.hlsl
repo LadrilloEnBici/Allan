@@ -160,9 +160,9 @@ bool allan_rt_shadow_commits(
 {
     uint idx = cand_geometry + (16383u & cand_contribution);
     uint rec_off = idx * 116u;
-    uint rec_slot_raw = table_lists.Load<uint>(rec_tbl_off & ~3u);
+    uint rec_slot_raw = WaveReadLaneFirst(table_lists.Load<uint>(rec_tbl_off & ~3u));
     uint rec_slot = min(rec_slot_raw, 999999u);
-    uint rec_shift = view_shifts.Load<uint>(min(rec_slot_raw, 2097151u) * 4u);
+    uint rec_shift = WaveReadLaneFirst(view_shifts.Load<uint>(min(rec_slot_raw, 2097151u) * 4u));
     ByteAddressBuffer b_rec = heap_ByteAddressBuffer(rec_slot);
     uint off4 = rec_off + 4u;
     uint w4 = b_rec.Load<uint>(min(((off4 + rec_shift) < rec_shift) ? off4 : (off4 + rec_shift), 2147483584u) & ~3u);
@@ -173,23 +173,24 @@ bool allan_rt_shadow_commits(
     }
     float3 hit_p = mad(ray_dir, cand_t, ray_org);
     uint inst_off = ((cand_instance_id >> 10u) & 8191u) * 68u;
-    uint inst_slot_raw = table_lists.Load<uint>(min((((tbl_base + 32u) >> 5u) << 2u), 2147483584u) & ~3u);
+    uint inst_slot_raw = WaveReadLaneFirst(table_lists.Load<uint>(min((((tbl_base + 32u) >> 5u) << 2u), 2147483584u) & ~3u));
     uint inst_slot = min(inst_slot_raw, 999999u);
-    uint inst_shift = view_shifts.Load<uint>(min(inst_slot_raw, 2097151u) * 4u);
+    uint inst_shift = WaveReadLaneFirst(view_shifts.Load<uint>(min(inst_slot_raw, 2097151u) * 4u));
     ByteAddressBuffer b_inst = heap_ByteAddressBuffer(inst_slot);
     uint o60 = inst_off + 60u;
     uint o48 = inst_off + 48u;
     uint mat_idx = ((b_inst.Load<uint>(min(((o60 + inst_shift) < inst_shift) ? o60 : (o60 + inst_shift), 2147483584u) & ~3u) >> 16u) + (1023u & cand_instance_id)) << 5u;
-    uint mat_slot_raw = table_lists.Load<uint>(min((((tbl_base + 672u) >> 5u) << 2u), 2147483584u) & ~3u);
+    uint mat_slot_raw = WaveReadLaneFirst(table_lists.Load<uint>(min((((tbl_base + 672u) >> 5u) << 2u), 2147483584u) & ~3u));
     uint mat_slot = min(mat_slot_raw, 999999u);
-    uint mat_shift = view_shifts.Load<uint>(min(mat_slot_raw, 2097151u) * 4u);
+    uint mat_shift = WaveReadLaneFirst(view_shifts.Load<uint>(min(mat_slot_raw, 2097151u) * 4u));
     ByteAddressBuffer b_mat = heap_ByteAddressBuffer(mat_slot);
     uint m_base = ((mat_idx + mat_shift) < mat_shift) ? mat_idx : (mat_idx + mat_shift);
     float4 row0 = asfloat(b_mat.Load4(min(m_base, 2147483584u) & ~3u));
     float4 row1 = asfloat(b_mat.Load4(min(m_base + 16u, 2147483584u) & ~3u));
     float2 uv = float2(dot(row0.xyz, hit_p) + row0.w, dot(row1.xyz, hit_p) + row1.w);
     uint tex_slot = min(((b_inst.Load<uint>(min(((o48 + inst_shift) < inst_shift) ? o48 : (o48 + inst_shift), 2147483584u) & ~3u) << 5u) >> 5u), 606782u);
-    float alpha = f16tof32(f32tof16(heap_Texture2D_float4(NonUniformResourceIndex(tex_slot)).SampleLevel(samp, uv, 0.0f).y));
+    float shadow_mip = clamp(log2(max(cand_t * 0.25f, 1.0f)), 0.0f, 3.0f);
+    float alpha = heap_Texture2D_float4(NonUniformResourceIndex(tex_slot)).SampleLevel(samp, uv, shadow_mip).y;
     uint o84 = rec_off + 84u;
     float thresh = asfloat(b_rec.Load<uint>(min(((o84 + rec_shift) < rec_shift) ? o84 : (o84 + rec_shift), 2147483584u) & ~3u));
     return alpha >= thresh;
@@ -2530,7 +2531,7 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0x2c6c): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(16u > rq_count))
                                             {
                                                 rq.Abort();
                                                 break;
@@ -2861,7 +2862,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x3cec): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(65535u > rq_count))
+                                                            if (!(16u > rq_count))
                                                             {
                                                                 rq.Abort();
                                                                 break;
@@ -3250,7 +3251,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x4cb4): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(65535u > rq_count))
+                                                        if (!(16u > rq_count))
                                                         {
                                                             rq.Abort();
                                                             break;
@@ -4570,7 +4571,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x6964): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(16u > rq_count))
                                                     {
                                                         rq.Abort();
                                                         break;
@@ -4828,7 +4829,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x79b4): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(65535u > rq_count))
+                                                                    if (!(16u > rq_count))
                                                                     {
                                                                         rq.Abort();
                                                                         break;
@@ -5124,7 +5125,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x898c): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(65535u > rq_count))
+                                                                if (!(16u > rq_count))
                                                                 {
                                                                     rq.Abort();
                                                                     break;
@@ -9668,7 +9669,7 @@ void comp_main()
                                         while (rq.Proceed())
                                         {
                                             // the walk's stop (console 0xdf24): the lane leaves where 65535u > its count of passes fails
-                                            if (!(65535u > rq_count))
+                                            if (!(16u > rq_count))
                                             {
                                                 rq.Abort();
                                                 break;
@@ -9988,7 +9989,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0xefa4): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(65535u > rq_count))
+                                                            if (!(16u > rq_count))
                                                             {
                                                                 rq.Abort();
                                                                 break;
@@ -10364,7 +10365,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0xff6c): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(65535u > rq_count))
+                                                        if (!(16u > rq_count))
                                                         {
                                                             rq.Abort();
                                                             break;
@@ -11654,7 +11655,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x11c24): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(16u > rq_count))
                                                     {
                                                         rq.Abort();
                                                         break;
@@ -11901,7 +11902,7 @@ void comp_main()
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // the walk's stop (console 0x12ca4): the lane leaves where 65535u > its count of passes fails
-                                                                    if (!(65535u > rq_count))
+                                                                    if (!(16u > rq_count))
                                                                     {
                                                                         rq.Abort();
                                                                         break;
@@ -12178,7 +12179,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x13c94): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(65535u > rq_count))
+                                                                if (!(16u > rq_count))
                                                                 {
                                                                     rq.Abort();
                                                                     break;
@@ -16573,7 +16574,7 @@ void comp_main()
                                     while (rq.Proceed())
                                     {
                                         // the walk's stop (console 0x191a4): the lane leaves where 65535u > its count of passes fails
-                                        if (!(65535u > rq_count))
+                                        if (!(16u > rq_count))
                                         {
                                             rq.Abort();
                                             break;
@@ -16883,7 +16884,7 @@ void comp_main()
                                                     while (rq.Proceed())
                                                     {
                                                         // the walk's stop (console 0x1a1ec): the lane leaves where 65535u > its count of passes fails
-                                                        if (!(65535u > rq_count))
+                                                        if (!(16u > rq_count))
                                                         {
                                                             rq.Abort();
                                                             break;
@@ -17246,7 +17247,7 @@ void comp_main()
                                                 while (rq.Proceed())
                                                 {
                                                     // the walk's stop (console 0x1b1b4): the lane leaves where 65535u > its count of passes fails
-                                                    if (!(65535u > rq_count))
+                                                    if (!(16u > rq_count))
                                                     {
                                                         rq.Abort();
                                                         break;
@@ -18517,7 +18518,7 @@ void comp_main()
                                             while (rq.Proceed())
                                             {
                                                 // the walk's stop (console 0x1ce3c): the lane leaves where 65535u > its count of passes fails
-                                                if (!(65535u > rq_count))
+                                                if (!(16u > rq_count))
                                                 {
                                                     rq.Abort();
                                                     break;
@@ -18743,7 +18744,7 @@ void comp_main()
                                                             while (rq.Proceed())
                                                             {
                                                                 // the walk's stop (console 0x1de84): the lane leaves where 65535u > its count of passes fails
-                                                                if (!(65535u > rq_count))
+                                                                if (!(16u > rq_count))
                                                                 {
                                                                     rq.Abort();
                                                                     break;
@@ -18994,7 +18995,7 @@ void comp_main()
                                                         while (rq.Proceed())
                                                         {
                                                             // the walk's stop (console 0x1ee24): the lane leaves where 65535u > its count of passes fails
-                                                            if (!(65535u > rq_count))
+                                                            if (!(16u > rq_count))
                                                             {
                                                                 rq.Abort();
                                                                 break;

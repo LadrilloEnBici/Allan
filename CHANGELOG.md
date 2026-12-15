@@ -1,5 +1,17 @@
 # Changelog
 
+## 53.0.0 — Foliage & Shadow Super-Optimization, Zero-Stall GPU Scatter Upload, DXIL Early-Z Recovery & Lossless Edge-Locked VRS
+
+- **Unique to Allan — Foliage G-Buffer & Voxel Occlusion Super-Optimization (`shaders/replace/prop_foliage_gbuffer.hlsli`)**: hoisted all draw-uniform descriptor, camera, volume, and material loads into Turing/RDNA scalar registers via `WaveReadLaneFirst`, moved early dither-kill ahead of the 128-volume + 27-tap voxel occlusion loop (preserving 2×2 quad derivative lanes), reordered the 27-tap voxel lookup to `oz -> oy -> ox` with a bit-exact 1-word cache (cutting 27 VRAM reads down to ~9–11), and added fast sentinel + AABB rejection before distance math.
+- **Unique to Allan — Zero-Stall GPU Compute Scatter Upload Default ON (`LARP_HEAP_SCATTER=1`) + Scoped Copy Barriers (`crates/larp-gpu/src/host.rs`, `barriers.rs`)**: enables GPU compute scatter upload by default (threshold lowered from 64 to 16 copies) to eliminate the ~3.8–4.2 ms/frame Copy Queue fence stall seen in dense Downtown Vice City frames, and replaces the legacy global NULL UAV barrier in `card_constants_at()` with scoped Enhanced Buffer Barriers (`VODKA v0.7.4`).
+- **DXIL Compiler Early-Z Recovery (`LARP_EARLY_DEPTH_RECOVER=1`, `crates/larp-shader`)**: automatically recovers `ForceEarlyDepthStencil` on clean opaque translated pixel shaders (no `discard`, no UAV/ROV writes, no depth/stencil/coverage exports, no `SV_InnerCoverage`), enabling full hardware Early-Z / Hi-Z rejection across unreplaced city building and world G-buffer shaders.
+- **RT Shadow, Screen-Probe GI, FinalGather, PostFX & Volumetric Shader Upgrades (`shaders/replace/`)**:
+  - Hoisted 120 uniform loads via `WaveReadLaneFirst`, added distance-scaled leaf mip lookups, and capped non-opaque `Proceed()` traversal across all 20 `RTShadowTrace32*` shaders, shared `trace_shadow_rays.hlsli`, and `ScreenProbes_TraceRays` (`f22a76fc`).
+  - Added wave-uniform `WaveReadLaneFirst` hoisting across `FinalGather` (`940c2635`) and PostFX shaders (`7c649c42`, `43fc2af1`, `43e24028`).
+  - Ported HLSL 6.6 volumetric froxel march replacements (`volumetric_froxel_march.hlsli`, `6697dff15287e544`, `e71c92f2a86c8760` from `VictoryX-dev/VictoryX`).
+- **Unique to Allan — Lossless Edge-Locked VRS Tier 2 (`LARP_VRS_MODE=edge-locked`)**: adds an ultra-conservative perceptual edge-locked VRS Tier 2 preset on 1–2 RT depth passes with widened central edge lock and built-in `1×1` protection for Multi-RT G-Buffer, alpha-tested foliage, and PostFX passes.
+- **Stability & 8 GB VRAM Improvements**: fixed illegal async-compute `(Sync, Access)` Enhanced Barrier flags in `barriers.rs` (and defaulted `LARP_ASYNC_COMPUTE` to opt-in `false` to prevent Frame-1 `0x887A0001` crashes), added immediate unpinned kept-mip drain when over VRAM budget (`mips.rs`), widened streaming pressure bounce detection window (`cardmem.rs`), and silenced false shader-replace warnings for shipped `.toml`/neural sidecars.
+
 ## 52.0.0 — Black Fog Fix, RTGI Loop Hoisting, Staggered Dynamic BLAS Refits & Native 1080p UI Plane
 
 - **Fixed Floating Black Fog / Shaded Black Smudge Artifacts**: restored RDNA2 `v_mul_legacy_f32` (`0 × ±Inf = 0`) NaN-protection guards across volumetric raymarching and RTGI probe/shadow replacement shaders while preserving all safe `v50` shader optimizations (shared shadow alpha-test helper, vectorized `Load2`/`Load3`/`Load4`, hardware `f32tof16`, and LDS trimming).

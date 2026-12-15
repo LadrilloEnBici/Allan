@@ -511,7 +511,10 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
             continue;
         };
         let lower = name.to_ascii_lowercase();
-        if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
+        if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok()
+            || lower == "vrs_hashes.toml"
+            || lower.starts_with("neural_denoiser")
+        {
             audit.vodka_files += 1;
         } else {
             if lower == ".shader-pack-version" {

@@ -1,12 +1,16 @@
-# Allan — Variable Rate Shading (LARP_VRS_MODE=off|1x2|2x2)
+# Allan — Variable Rate Shading (LARP_VRS_MODE=off|edge-locked|adaptive|adaptive-city|1x2|2x2)
 #
-# Configuracion opcional por hash de pixel shader (16 digitos hex en minuscula).
-# - Si `include_hashes` esta vacio (por defecto), Allan aplica VRS automaticamente
-#   solo a pases 3D con depth activo y 1-2 render targets (volumetricos, particulas,
-#   humo, agua, transparencias), manteniendo UI, HUD, post-procesado, sombras y
-#   G-Buffer en 1x1 nitido.
-# - Si agregas hashes en `include_hashes`, VRS se aplica UNICAMENTE a esos shaders.
-# - Cualquier hash en `exclude_hashes` fuerza siempre 1x1.
+# Optional per-pixel-shader hash overrides (16 lowercase hex digits).
+# - When `include_hashes` is empty (default), Allan applies VRS strictly to 1-2 RT
+#   3D depth passes (deferred lighting, volumetrics, particles, smoke, water, decals,
+#   transparents), keeping Multi-RT G-Buffer, UI, HUD, post-FX, and shadows crisp 1x1.
+# - Any hash in `exclude_hashes` is always forced to native 1x1.
 
 include_hashes = []
-exclude_hashes = []
+exclude_hashes = [
+  "6539386abadf88c7", # PS_PropFoliageDeferredTo_GBuffer (alpha-tested foliage)
+  "64ea0f3428db6a24", # PS_PropFoliageDeferredTo_GBuffer variant (alpha-tested foliage)
+  "7c649c422f6208e4", # PostFX tonemap / final composite
+  "43fc2af1f70920f1", # PostFX grading / bloom pass
+  "43e24028d4a1faef", # PostFX secondary pass
+]

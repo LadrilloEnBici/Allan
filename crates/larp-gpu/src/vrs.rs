@@ -40,6 +40,10 @@ use crate::host::{HostList, transition};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
+    /// Ultra-conservative Tier-2 SRI: locks edges, faces, wires, text, foliage, and
+    /// road grain strictly to 1x1 while shading smooth uniform tiles (sky, fog,
+    /// flat lighting regions, fast pans) at 1x2 / 2x1 / 2x2 with zero visual loss.
+    EdgeLocked,
     Adaptive,
     /// Stronger Tier-2 Adaptive SRI with ultrawide periphery boost tuned for dense city blocks.
     AdaptiveCity,
@@ -50,6 +54,7 @@ pub enum Mode {
 impl Mode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "edge-locked" | "edge_locked" | "lossless" | "ultra-safe" => Mode::EdgeLocked,
             "adaptive-city" | "city" | "adaptive_city" | "tier2-city" => Mode::AdaptiveCity,
             "adaptive" | "tier2" | "auto" | "smart" => Mode::Adaptive,
             "1x2" => Mode::Rate1x2,
@@ -61,7 +66,7 @@ impl Mode {
     pub fn shading_rate(self) -> D3D12_SHADING_RATE {
         match self {
             Mode::Off => D3D12_SHADING_RATE_1X1,
-            Mode::Adaptive | Mode::AdaptiveCity | Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
+            Mode::EdgeLocked | Mode::Adaptive | Mode::AdaptiveCity | Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
             Mode::Rate2x2 => D3D12_SHADING_RATE_2X2,
         }
     }
@@ -69,6 +74,7 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Mode::Off => "off",
+            Mode::EdgeLocked => "edge-locked",
             Mode::Adaptive => "adaptive",
             Mode::AdaptiveCity => "adaptive-city",
             Mode::Rate1x2 => "1x2",
@@ -78,12 +84,13 @@ impl Mode {
 
     #[inline]
     pub fn is_adaptive(self) -> bool {
-        matches!(self, Mode::Adaptive | Mode::AdaptiveCity)
+        matches!(self, Mode::EdgeLocked | Mode::Adaptive | Mode::AdaptiveCity)
     }
 
     #[inline]
     fn base_aggression(self) -> f32 {
         match self {
+            Mode::EdgeLocked => 0.68,
             Mode::AdaptiveCity => 1.32,
             _ => 1.0,
         }
@@ -118,6 +125,7 @@ fn encode_mode(m: Mode) -> u8 {
         Mode::Rate2x2 => 2,
         Mode::Adaptive => 3,
         Mode::AdaptiveCity => 4,
+        Mode::EdgeLocked => 5,
     }
 }
 
@@ -127,6 +135,7 @@ fn decode_mode(v: u8) -> Mode {
         2 => Mode::Rate2x2,
         3 => Mode::Adaptive,
         4 => Mode::AdaptiveCity,
+        5 => Mode::EdgeLocked,
         _ => Mode::Off,
     }
 }
@@ -431,7 +440,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 uv = (float2(tid.xy) + 0.5) / max(float2(float(g_sri_w), float(g_sri_h)), float2(1.0, 1.0));
     float ecc = length((uv - float2(0.5, 0.5)) * float2(1.15, 0.95));
     float periph = 1.0 + smoothstep(0.46, 0.70, ecc) * 0.16;
-    float aggr = clamp(g_aggression, 0.75, 1.18) * periph;
+    float base_aggr = clamp(g_aggression, 0.60, 1.35);
+    float aggr = base_aggr * periph;
 
     // Conservative motion-adaptive thresholds: textured asphalt/ground stays 1x1;
     // 2x2 is reserved strictly for uniform sky/fog or fast motion.
@@ -447,13 +457,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // Eliminate 16x16 chessboard seams on textured ground/roads in the central
-    // viewport: subtle ground grain (lrange > 0.032) stays strictly native 1x1;
-    // only truly uniform sky/fog (lrange <= 0.020) or fast pans may use 2x2.
-    if (ecc < 0.52 && speed < 6.0) {
-        if (lrange > 0.032) {
+    // viewport: subtle ground grain stays strictly native 1x1; only truly uniform
+    // sky/fog or fast pans may use 2x2. Edge-Locked mode (base_aggr < 0.85) widens
+    // the focal lock zone and tightens luma-range tolerance for lossless sharpness.
+    float lock_ecc = (base_aggr < 0.85) ? 0.62 : 0.52;
+    float lock_spd = (base_aggr < 0.85) ? 7.0 : 6.0;
+    float lock_rng = (base_aggr < 0.85) ? 0.024 : 0.032;
+    float lock_2x2 = (base_aggr < 0.85) ? 0.015 : 0.020;
+    if (ecc < lock_ecc && speed < lock_spd) {
+        if (lrange > lock_rng) {
             coarse_x = false;
             coarse_y = false;
-        } else if (coarse_x && coarse_y && lrange > 0.020) {
+        } else if (coarse_x && coarse_y && lrange > lock_2x2) {
             coarse_x = false;
         }
     }
@@ -828,7 +843,11 @@ pub(crate) fn update_adaptive_sri(
         },
     };
 
-    let aggression = (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.55);
+    let aggression = if eff == Mode::EdgeLocked {
+        (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.60, 0.84)
+    } else {
+        (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.35)
+    };
     let params = SriParams {
         render_w: render[0],
         render_h: render[1],
@@ -929,6 +948,20 @@ pub(crate) fn decide_draw(
     }
 }
 
+/// Built-in pixel shaders that must ALWAYS stay native 1x1 regardless of
+/// `vrs_hashes.toml` (alpha-tested foliage cutouts and PostFX composites).
+#[inline]
+fn builtin_excluded(ps: &str) -> bool {
+    matches!(
+        ps,
+        "6539386abadf88c7"
+            | "64ea0f3428db6a24"
+            | "7c649c422f6208e4"
+            | "43fc2af1f70920f1"
+            | "43e24028d4a1faef"
+    )
+}
+
 fn decide_adaptive(
     pixel_hash: Option<&str>,
     target_count: usize,
@@ -938,7 +971,7 @@ fn decide_adaptive(
     let Some(ps) = pixel_hash else {
         return false;
     };
-    if !has_depth || target_count == 0 {
+    if !has_depth || target_count == 0 || builtin_excluded(ps) {
         return false;
     }
     if let Some(c) = cfg {
@@ -969,7 +1002,7 @@ fn decide_apply(
     let Some(ps) = pixel_hash else {
         return false;
     };
-    if !has_depth || target_count == 0 {
+    if !has_depth || target_count == 0 || builtin_excluded(ps) {
         return false;
     }
     if let Some(c) = cfg {
@@ -996,8 +1029,16 @@ pub fn status() -> String {
         format!("Off (Tier {tier} ready)")
     } else if m.is_adaptive() && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
         let frames = SRI_FRAMES.load(Ordering::Relaxed);
-        let tag = if m == Mode::AdaptiveCity { "City SRI" } else { "Adaptive SRI" };
-        let aggr = (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.55);
+        let tag = match m {
+            Mode::EdgeLocked => "Edge-Locked SRI",
+            Mode::AdaptiveCity => "City SRI",
+            _ => "Adaptive SRI",
+        };
+        let aggr = if m == Mode::EdgeLocked {
+            (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.60, 0.84)
+        } else {
+            (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.35)
+        };
         format!(
             "Tier-2 {tag} ({}x{} · {:.2}x · {} draws · {} frames)",
             HOST_TILE_SIZE.load(Ordering::Relaxed),
@@ -1024,6 +1065,10 @@ mod tests {
     fn parse_modes_and_toml_lists() {
         assert_eq!(Mode::parse(""), Mode::Off);
         assert_eq!(Mode::parse("off"), Mode::Off);
+        assert_eq!(Mode::parse("edge-locked"), Mode::EdgeLocked);
+        assert_eq!(Mode::parse("edge_locked"), Mode::EdgeLocked);
+        assert_eq!(Mode::parse("lossless"), Mode::EdgeLocked);
+        assert!(Mode::EdgeLocked.is_adaptive());
         assert_eq!(Mode::parse("adaptive"), Mode::Adaptive);
         assert_eq!(Mode::parse("adaptive-city"), Mode::AdaptiveCity);
         assert_eq!(Mode::parse("city"), Mode::AdaptiveCity);
@@ -1065,6 +1110,10 @@ mod tests {
         assert!(decide_apply(Mode::Rate2x2, ps, 2, true, None));
         assert!(decide_adaptive(ps, 1, true, None));
         assert!(decide_adaptive(ps, 2, true, None));
+        // Built-in alpha-tested foliage and PostFX hashes always stay 1x1
+        assert!(!decide_adaptive(Some("6539386abadf88c7"), 1, true, None));
+        assert!(!decide_adaptive(Some("64ea0f3428db6a24"), 1, true, None));
+        assert!(!decide_adaptive(Some("7c649c422f6208e4"), 1, true, None));
         // Explicit exclude always forces 1x1
         let mut cfg = HashConfig::default();
         cfg.exclude.insert("0123456789abcdef".into());

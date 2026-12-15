@@ -1325,6 +1325,78 @@ pub(crate) fn copy_buffer_after(list: &HostList, dst: &ID3D12Resource) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+/// Scoped Enhanced Buffer Barriers before a card-side constant snapshot copy
+/// (`shadow -> card_constants`, ported from VODKA v0.7.4 `7e11294`), replacing
+/// legacy NULL-resource UAV barriers that drained the entire GPU.
+pub(crate) fn card_copy_before(
+    list: &HostList,
+    src: &ID3D12Resource,
+    dst: &ID3D12Resource,
+    dst_was_readable: bool,
+) {
+    const SYNC_DRAW: u32 = 0x2;
+    const SYNC_CLEAR_UAV: u32 = 0x8000;
+    const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
+    let shader_sync = if list.compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
+    let dst_read_sync = if list.compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
+    let writer_sync = shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
+    let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+    let mut barriers = [
+        Buffer { sync: [0, 0], access: [0, 0], resource: std::ptr::null_mut(), offset: 0, size: u64::MAX },
+        Buffer { sync: [0, 0], access: [0, 0], resource: std::ptr::null_mut(), offset: 0, size: u64::MAX },
+    ];
+    let mut count = 0usize;
+    if dst_was_readable {
+        barriers[count] = Buffer {
+            sync: [dst_read_sync, SYNC_COPY],
+            access: [ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST],
+            resource: dst.as_raw(),
+            offset: 0,
+            size: u64::MAX,
+        };
+        count += 1;
+    }
+    barriers[count] = Buffer {
+        sync: [writer_sync, SYNC_COPY],
+        access: [writer_access, ACCESS_COPY_SOURCE],
+        resource: src.as_raw(),
+        offset: 0,
+        size: u64::MAX,
+    };
+    count += 1;
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: count as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+    };
+    list.note_gpu_barrier_work();
+    // SAFETY: an open list; `src` and `dst` are live borrowed buffers.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Scoped Enhanced Buffer Barrier after a card-side constant snapshot copy
+/// (`dst` becomes readable as CBV / raw SRV without full-GPU sync).
+pub(crate) fn card_copy_after(list: &HostList, dst: &ID3D12Resource) {
+    const SYNC_DRAW: u32 = 0x2;
+    const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
+    let dst_read_sync = if list.compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
+    let barrier = Buffer {
+        sync: [SYNC_COPY, dst_read_sync],
+        access: [ACCESS_COPY_DEST, ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE],
+        resource: dst.as_raw(),
+        offset: 0,
+        size: u64::MAX,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: (&barrier as *const Buffer).cast() },
+    };
+    list.note_gpu_barrier_work();
+    // SAFETY: an open list; `dst` is a live borrowed buffer.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
@@ -1349,9 +1421,11 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// Sanitizes an enhanced-barrier `D3D12_BARRIER_SYNC` mask for a
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` command list (`LARP_ASYNC_COMPUTE=1`).
 fn compute_sync(sync: u32) -> u32 {
-    // Valid on COMPUTE: ALL, COMPUTE_SHADING, COPY, EXECUTE_INDIRECT,
-    // BUILD/COPY/EMIT_POSTBUILD_INFO RTAS, CLEAR_UAV, SPLIT.
-    const VALID: u32 = 0x1 | 0x80 | 0x200 | 0x800 | 0x80_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x8000_0000;
+    // Valid D3D12_BARRIER_SYNC bits on COMPUTE:
+    // ALL(0x1), COMPUTE_SHADING(0x80), RAYTRACING(0x100), COPY(0x200),
+    // EXECUTE_INDIRECT(0x800), EMIT_RTAS_POSTBUILD_INFO(0x4000),
+    // CLEAR_UAV(0x8000), BUILD_RTAS(0x80_0000), COPY_RTAS(0x100_0000), SPLIT(0x8000_0000).
+    const VALID: u32 = 0x1 | 0x80 | 0x100 | 0x200 | 0x800 | 0x4000 | 0x8000 | 0x80_0000 | 0x100_0000 | 0x8000_0000;
     if sync == SYNC_NONE || sync == SYNC_ALL {
         return sync;
     }
@@ -1364,6 +1438,31 @@ fn compute_sync(sync: u32) -> u32 {
     } else {
         kept
     }
+}
+
+/// Ensures every access bit in `access` is paired with a D3D12-legal `sync` bit on a
+/// `D3D12_COMMAND_LIST_TYPE_COMPUTE` list (prevents illegal pairs like
+/// `(SYNC_COPY, ACCESS_SHADER_RESOURCE)` or `(SYNC_COMPUTE_SHADING, ACCESS_COPY_DEST)`).
+fn compute_sync_for_access(sync: u32, access: u32) -> u32 {
+    if sync == SYNC_ALL || sync == SYNC_NONE || access == ACCESS_NO_ACCESS || access == ACCESS_COMMON {
+        return sync;
+    }
+    let mut out = sync;
+    if access & (ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS | 0x2) != 0
+        && out & (SYNC_COMPUTE_SHADING | 0x100) == 0
+    {
+        out |= SYNC_COMPUTE_SHADING;
+    }
+    if access & (ACCESS_COPY_SOURCE | ACCESS_COPY_DEST) != 0 && out & SYNC_COPY == 0 {
+        out |= SYNC_COPY;
+    }
+    if access & ACCESS_INDIRECT_ARGUMENT != 0 && out & SYNC_EXECUTE_INDIRECT == 0 {
+        out |= SYNC_EXECUTE_INDIRECT;
+    }
+    if access & (0x10_0000 | 0x20_0000) != 0 && out & (0x100 | 0x80_0000 | 0x100_0000 | SYNC_COMPUTE_SHADING) == 0 {
+        out |= SYNC_ALL;
+    }
+    out
 }
 
 /// Sanitizes one `(sync, access)` side of a global barrier for a
@@ -1386,7 +1485,7 @@ fn compute_global_side(sync: u32, access: u32) -> (u32, u32) {
         // accidentally turn it into ACCESS_COMMON on a compute queue (#206).
         (SYNC_NONE, ACCESS_NO_ACCESS)
     } else {
-        (sync, kept)
+        (compute_sync_for_access(sync, kept), kept)
     }
 }
 
@@ -1436,12 +1535,12 @@ fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) 
         return if is_common_layout {
             (sync, ACCESS_COMMON, layout)
         } else {
-            (sync, layout_mask, layout)
+            (compute_sync_for_access(sync, layout_mask), layout_mask, layout)
         };
     }
     let kept = access & layout_mask;
     if kept != 0 {
-        (sync, kept, layout)
+        (compute_sync_for_access(sync, kept), kept, layout)
     } else if is_common_layout {
         (sync, ACCESS_COMMON, layout)
     } else {
