@@ -864,8 +864,65 @@ fn twin_barrier_actions(from: u32, to: u32, flags: u32) -> (bool, Option<bool>) 
     (emit_global, copy)
 }
 
-/// Deduplicates exact duplicate `Global` barriers in place and collapses the
-/// slice to `[FULL]` when `FULL` is already present.
+/// Expands D3D12 composite sync bits (`SYNC_ALL_SHADING`, `SYNC_DRAW`, `NON_PIXEL_SHADING`)
+/// so subsumption checks recognize when one barrier's stage scope already covers another.
+#[inline]
+fn expand_sync(sync: u32) -> u32 {
+    const VERTEX_SHADING: u32 = 0x8;
+    const PIXEL_SHADING: u32 = 0x10;
+    const NON_PIXEL_SHADING: u32 = 0x2000;
+    const DRAW: u32 = 0x2;
+    const DRAW_BITS: u32 = 0x4 | VERTEX_SHADING | PIXEL_SHADING | SYNC_DEPTH_STENCIL | 0x40;
+    let mut s = sync;
+    if s & SYNC_ALL_SHADING != 0 {
+        s |= VERTEX_SHADING | PIXEL_SHADING | SYNC_COMPUTE_SHADING | NON_PIXEL_SHADING;
+    }
+    if s & NON_PIXEL_SHADING != 0 {
+        s |= VERTEX_SHADING | SYNC_COMPUTE_SHADING;
+    }
+    if s & DRAW != 0 {
+        s |= DRAW_BITS;
+    }
+    s
+}
+
+#[inline]
+fn sync_covers(sup: u32, sub: u32) -> bool {
+    if sup & SYNC_ALL != 0 {
+        return true;
+    }
+    if sub & SYNC_ALL != 0 {
+        return false;
+    }
+    let sup_e = expand_sync(sup);
+    let sub_e = expand_sync(sub);
+    (sub_e & !sup_e) == 0
+}
+
+#[inline]
+fn access_covers(sup: u32, sub: u32) -> bool {
+    if sup == ACCESS_COMMON {
+        return true;
+    }
+    if sub == ACCESS_COMMON || sub == ACCESS_NO_ACCESS || sup == ACCESS_NO_ACCESS {
+        return false;
+    }
+    (sub & !sup) == 0
+}
+
+/// True when global barrier `sup` orders and flushes a strict superset (or equal)
+/// of the stages and accesses of `sub` within the same `Barrier()` call.
+#[inline]
+fn global_subsumes(sup: Global, sub: Global) -> bool {
+    sync_covers(sup.sync[0], sub.sync[0])
+        && sync_covers(sup.sync[1], sub.sync[1])
+        && access_covers(sup.access[0], sub.access[0])
+        && access_covers(sup.access[1], sub.access[1])
+}
+
+/// Deduplicates exact duplicate `Global` barriers and drops entries strictly
+/// subsumed by a wider barrier in the same `Barrier()` call (including `[FULL]`),
+/// preserving exact memory ordering while reducing redundant L2 flushes/stalls.
 fn dedup_globals(kept: &mut Vec<Global>) {
     if kept.len() <= 1 {
         return;
@@ -878,10 +935,20 @@ fn dedup_globals(kept: &mut Vec<Global>) {
     let mut write = 0;
     for read in 0..kept.len() {
         let g = kept[read];
-        if !kept[..write].contains(&g) {
-            kept[write] = g;
-            write += 1;
+        // Skip if already subsumed by any kept entry.
+        if kept[..write].iter().any(|&prev| global_subsumes(prev, g)) {
+            continue;
         }
+        // Remove any previously kept entry strictly subsumed by this wider `g`.
+        let mut keep = 0;
+        for i in 0..write {
+            if !global_subsumes(g, kept[i]) {
+                kept[keep] = kept[i];
+                keep += 1;
+            }
+        }
+        kept[keep] = g;
+        write = keep + 1;
     }
     kept.truncate(write);
 }
@@ -1412,7 +1479,8 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         && unsafe { list7.GetType() }
             == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if on_compute {
-        let g: Vec<Global> = globals.iter().filter_map(sanitize_compute_global).collect();
+        let mut g: Vec<Global> = globals.iter().filter_map(sanitize_compute_global).collect();
+        dedup_globals(&mut g);
         let t: Vec<Texture> = textures.iter().map(sanitize_compute_texture).collect();
         let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
         let mut count = 0;
@@ -2385,6 +2453,24 @@ mod tests {
         let mut single = vec![a];
         dedup_globals(&mut single);
         assert_eq!(single, vec![a]);
+
+        // Subsumption: wider ALL_SHADING + COMMON barrier subsumes COMPUTE -> PIXEL UAV/SRV.
+        let narrow = Global {
+            sync: [SYNC_COMPUTE_SHADING, 0x10], // COMPUTE -> PIXEL
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let wide = Global {
+            sync: [SYNC_ALL_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+        };
+        let mut subsumed = vec![narrow, wide, a];
+        dedup_globals(&mut subsumed);
+        assert_eq!(subsumed, vec![wide]);
+
+        // Disjoint indirect barrier is NOT subsumed by ALL_SHADING.
+        let mut mixed = vec![wide, b, narrow];
+        dedup_globals(&mut mixed);
+        assert_eq!(mixed, vec![wide, b]);
     }
 }
 

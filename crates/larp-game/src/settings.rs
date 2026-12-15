@@ -72,7 +72,7 @@ pub enum Target {
     RtBypassGiIntensity,
     /// Allan RT Bypass / Radiance Cascades HDR soft-clamp (0.05..0.50).
     RtBypassHdrClamp,
-    /// Allan Hardware VRS mode (`larp_gpu::vrs`): 0 off, 1 1x2, 2 2x2.
+    /// Allan Hardware VRS mode (`larp_gpu::vrs`): 0 off, 1 1x2, 2 2x2, 3 adaptive Tier-2 SRI.
     VrsMode,
     /// Allan Cold L0 RAM offload (`larp_gpu::cardmem`): 0 off, 1 on.
     OffloadColdL0,
@@ -84,8 +84,10 @@ pub enum Target {
     SkipRtBuild,
     /// Allan SM 6.10 LinAlg Neural Denoiser (`LARP_NEURAL_DENOISER`): 0 off, 1 on.
     NeuralDenoiser,
-    /// Allan Temporal Half-Rate / Third-Rate RT (`LARP_RT_HALF_RATE`): 0 off, 1 half, 2 third.
+    /// Allan Phase-Staggered / Temporal RT (`LARP_RT_HALF_RATE`): 0 off, 1 half, 2 third, 3 balanced, 4 staggered.
     RtHalfRate,
+    /// Allan Far-Field TLAS Smart Bypass (`LARP_RT_SKIP_FAR`): 0 off, 1 on.
+    RtSkipFar,
     /// Allan HDR Render Target R11G11B10F downgrade (`LARP_DOWNGRADE_FP16_RT`): 0 off, 1 on.
     DowngradeFp16Rt,
     /// Allan True D3D12 Async Compute queue (`LARP_ASYNC_COMPUTE`): 0 off, 1 on.
@@ -137,6 +139,7 @@ impl Target {
             Target::SkipRtBuild => Some("off"),
             Target::NeuralDenoiser => Some("off"),
             Target::RtHalfRate => Some("off"),
+            Target::RtSkipFar => Some("off"),
             Target::DowngradeFp16Rt => Some("off"),
             Target::AsyncCompute => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
@@ -175,6 +178,7 @@ impl Target {
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
             | Target::RtHalfRate
+            | Target::RtSkipFar
             | Target::DowngradeFp16Rt
             | Target::AsyncCompute
             | Target::CrowdDensity
@@ -834,12 +838,28 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "rt_half_rate",
         page: Page::Allan,
-        label: "Temporal RT Trace Rate",
-        about: "Traces heavy screen-space RTGI/reflection dispatches every 2nd (half) or 3rd (third) frame using temporal history.",
+        label: "RT Phase Scheduler",
+        about: "Balanced: near RT shadows 100%, RTGI & reflections alternate. Staggered: shadows vs GI/reflections alternate (flat frametimes).",
         target: Target::RtHalfRate,
-        choices: &[c("off", 0.0), c("half", 1.0), c("third", 2.0)],
+        choices: &[
+            c("off", 0.0),
+            c("balanced", 3.0),
+            c("staggered", 4.0),
+            c("half", 1.0),
+            c("third", 2.0),
+        ],
         when: When::Now,
         env: Some("LARP_RT_HALF_RATE"),
+    },
+    Setting {
+        key: "rt_skip_far",
+        page: Page::Allan,
+        label: "Far-Field TLAS Bypass",
+        about: "Bypasses verified 4-10 km far-field TLAS slots (scene1/scene2) in RT shadows, ScreenProbes & VBuffer while keeping near RT 100% intact.",
+        target: Target::RtSkipFar,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_RT_SKIP_FAR"),
     },
     Setting {
         key: "volumetrics_half_rate",
@@ -875,9 +895,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "vrs_mode",
         page: Page::Allan,
         label: "Variable Rate Shading (VRS)",
-        about: "Hardware shading rate on heavy 3D depth passes (volumetrics, particles, smoke, water); UI & G-Buffer stay 1x1.",
+        about: "Adaptive (Tier 2 SRI): content-aware 16x16 contrast+motion VRS across G-Buffer & 3D passes (edges stay 1x1). 1x2/2x2: flat Tier 1.",
         target: Target::VrsMode,
-        choices: &[c("off", 0.0), c("1x2", 1.0), c("2x2", 2.0)],
+        choices: &[c("off", 0.0), c("adaptive", 3.0), c("1x2", 1.0), c("2x2", 2.0)],
         when: When::Now,
         env: Some("LARP_VRS_MODE"),
     },

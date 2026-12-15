@@ -369,6 +369,16 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
+            if let (Some(c_res), Some(m_res)) = (host[0], host[2]) {
+                crate::vrs::update_adaptive_sri(
+                    list,
+                    state,
+                    c_res.as_raw(),
+                    m_res.as_raw(),
+                    title.render,
+                    title.vectors_scale,
+                );
+            }
             let rc_color = if let (Some(c_res), Some(d_res)) = (host[0], host[1]) {
                 crate::radiance_cascades::record(
                     list,

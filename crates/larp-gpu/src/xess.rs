@@ -531,6 +531,7 @@ pub(crate) fn dispatch(
         }
         return Err(());
     };
+    crate::vrs::update_adaptive_sri(list, state, color.as_raw(), vectors.as_raw(), d.render, d.vectors_scale);
     let exposure = crate::dlss::input_resource(list, d.exposure);
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
     let flags = match s.initialised {

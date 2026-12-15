@@ -1,5 +1,12 @@
 # Changelog
 
+## 47.0.0 — Adaptive Tier-2 VRS, Phase-Staggered RT Scheduler, Far-Field TLAS Bypass & Global Barrier Subsumption
+
+- **Unique to Allan** — Added **Hardware VRS Tier-2 Adaptive Shading Rate Image (`LARP_VRS_MODE=adaptive`, live in `F10`)**: runs a ~0.05 ms compute pass over HDR color + motion vectors each frame to shade sharp edges, faces, and UI at `1×1` while shading flat surfaces (sky, roads, walls, shadows) and fast-moving tiles at `2×1` / `1×2` / `2×2` across both G-Buffer and forward 3D passes.
+- **Unique to Allan** — Added **Phase-Staggered RT Scheduler (`LARP_RT_HALF_RATE=balanced|staggered`, live in `F10`)**: `Balanced` keeps near RT shadows at 100% every frame while alternating RTGI (`ScreenProbes`/`IrradianceCache`) and RT Reflections (`RaytraceVBuffer`/`PPR`) + distant shadows; `Staggered Turbo` alternates RT shadows (even) against RTGI + reflections (odd) for flat, stutter-free frametimes and clean DLSS FG pacing.
+- **Unique to Allan** — Added **Far-Field TLAS Smart Bypass (`LARP_RT_SKIP_FAR=1`, live in `F10`)**: bypasses verified 4–10 km far-field TLAS slots (`scene1`/`scene2`, including `RAY_FLAG_FORCE_NON_OPAQUE` site-7 loops) while keeping all near-field shadows, reflections, cars, and interiors 100% hardware RT.
+- **Unique to Allan** — Extended TLAS `INSTANCES` culling to prune giant distant scaled structures/foliage clusters past `LARP_RT_MAX_DIST` (preserving terrain anchors and <30 m interior shells) and upgraded `D3D12_GLOBAL_BARRIER` deduplication to subsume narrower redundant barriers within the same `Barrier()` call.
+
 ## 46.0.0 — External FG (Lossless Scaling) Tab, Mods Manager, Press A Loading Prompt & Texheap Retry Fix
 
 - **Unique to Allan** — Added an **External FG** section in the launcher sidebar with a step-by-step **Lossless Scaling (LSFG 3.0)** & **Dual-GPU / iGPU Offload** guide for laptops and multi-GPU PCs, direct Steam link, live dGPU/iGPU topology detection, and a 1-click **Prepare Allan for Lossless Scaling** button.

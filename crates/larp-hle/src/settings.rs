@@ -252,6 +252,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "off" | "0" => Some(0.0),
             "1x2" | "1" => Some(1.0),
             "2x2" | "2" => Some(2.0),
+            "adaptive" | "tier2" | "auto" | "smart" | "3" => Some(3.0),
             _ => None,
         },
         Target::FramePacing => match text.trim().to_ascii_lowercase().as_str() {
@@ -268,6 +269,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "off" | "0" | "full" => Some(0.0),
             "half" | "1" | "2" | "2x" | "1/2" => Some(1.0),
             "third" | "3" | "3x" | "1/3" => Some(2.0),
+            "balanced" | "smart" => Some(3.0),
+            "staggered" | "turbo" | "interleaved" => Some(4.0),
             _ => None,
         },
         Target::OffloadColdL0
@@ -275,6 +278,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralDenoiser
         | Target::DowngradeFp16Rt
         | Target::AsyncCompute
+        | Target::RtSkipFar
         | Target::VolumetricsHalfRate => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
@@ -359,6 +363,7 @@ fn ours(target: Target, value: Option<f64>) {
             let mode = match value.map(|v| v.round() as i32) {
                 Some(1) => larp_gpu::vrs::Mode::Rate1x2,
                 Some(2) => larp_gpu::vrs::Mode::Rate2x2,
+                Some(3) => larp_gpu::vrs::Mode::Adaptive,
                 _ => larp_gpu::vrs::Mode::Off,
             };
             larp_gpu::vrs::ask_mode(mode);
@@ -370,10 +375,13 @@ fn ours(target: Target, value: Option<f64>) {
             let mode = match value.map(|v| v.round() as i32) {
                 Some(1) => larp_gpu::rt_throttle::Mode::Half,
                 Some(2) => larp_gpu::rt_throttle::Mode::Third,
+                Some(3) => larp_gpu::rt_throttle::Mode::Balanced,
+                Some(4) => larp_gpu::rt_throttle::Mode::Staggered,
                 _ => larp_gpu::rt_throttle::Mode::Off,
             };
             larp_gpu::rt_throttle::ask_mode(mode);
         }
+        Target::RtSkipFar => larp_gpu::rt::ask_skip_far(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Gamma => larp_gpu::planes::ask_gamma(value.map(|v| v.round().clamp(0.0, 30.0) as u32)),
@@ -412,8 +420,9 @@ fn ours_status(target: Target) -> String {
                 "Standard hardware RT lighting active.".into()
             }
         }
-        Target::VrsMode => format!("Active VRS shading rate: {}.", larp_gpu::vrs::mode().label()),
+        Target::VrsMode => larp_gpu::vrs::status(),
         Target::RtHalfRate => larp_gpu::rt_throttle::status(),
+        Target::RtSkipFar => larp_gpu::rt::skip_far_status(),
         Target::VolumetricsHalfRate => larp_gpu::rt_throttle::volumetrics_status(),
         Target::DowngradeFp16Rt => if larp_gpu::resource::downgrade_fp16_rt_enabled() {
             "Active: alpha-free HDR targets use 32-bit R11G11B10F.".into()
@@ -800,6 +809,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
             | Target::RtHalfRate
+            | Target::RtSkipFar
             | Target::DowngradeFp16Rt
             | Target::AsyncCompute
             | Target::DrawScale
@@ -851,6 +861,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
             | Target::RtHalfRate
+            | Target::RtSkipFar
             | Target::DowngradeFp16Rt
             | Target::AsyncCompute
             | Target::DrawScale

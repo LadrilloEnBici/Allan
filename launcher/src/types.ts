@@ -77,6 +77,7 @@ export interface LaunchOptions {
   foliagePreset: string
   rtMaxDist: string
   rtFoliage: string
+  rtSkipFar: boolean
   igpuOffload: boolean
   rtBypass: string
   rtBypassGiIntensity: number

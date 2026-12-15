@@ -79,6 +79,7 @@ pub struct LaunchOptions {
     pub foliage_preset: String,
     pub rt_max_dist: String,
     pub rt_foliage: String,
+    pub rt_skip_far: bool,
     pub igpu_offload: bool,
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
@@ -138,6 +139,7 @@ impl Default for LaunchOptions {
             foliage_preset: "performance".into(),
             rt_max_dist: "50".into(),
             rt_foliage: "off".into(),
+            rt_skip_far: false,
             igpu_offload: false,
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
@@ -350,8 +352,11 @@ impl Config {
             "Choose a supported Selective RT Foliage mode"
         );
         ensure!(
-            matches!(options.rt_half_rate.as_str(), "off" | "half" | "third"),
-            "Choose a supported Temporal RT Trace Rate"
+            matches!(
+                options.rt_half_rate.as_str(),
+                "off" | "balanced" | "staggered" | "half" | "third"
+            ),
+            "Choose a supported RT Phase Scheduler mode"
         );
         ensure!(
             matches!(
@@ -420,7 +425,7 @@ impl Config {
             "Choose a ray tracing mode"
         );
         ensure!(
-            matches!(options.vrs_mode.as_str(), "off" | "1x2" | "2x2"),
+            matches!(options.vrs_mode.as_str(), "off" | "adaptive" | "1x2" | "2x2"),
             "Choose a supported VRS mode"
         );
         ensure!(

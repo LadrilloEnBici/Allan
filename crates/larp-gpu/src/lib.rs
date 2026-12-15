@@ -119,7 +119,7 @@ pub mod resource;
 pub mod root;
 pub mod rootsize;
 mod renderopt;
-mod rt;
+pub mod rt;
 mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;

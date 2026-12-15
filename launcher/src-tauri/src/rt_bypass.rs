@@ -357,6 +357,10 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
         ),
         ("rt_half_rate", options.rt_half_rate.clone()),
         (
+            "rt_skip_far",
+            if options.rt_skip_far { "on" } else { "off" }.into(),
+        ),
+        (
             "downgrade_fp16_rt",
             if options.downgrade_fp16_rt { "on" } else { "off" }.into(),
         ),

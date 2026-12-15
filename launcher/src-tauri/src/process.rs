@@ -289,6 +289,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT",
     "LARP_RT_MAX_DIST",
     "LARP_RT_FOLIAGE",
+    "LARP_RT_SKIP_FAR",
     "LARP_IGPU_OFFLOAD",
     "LARP_NO_MODS",
     "LARP_SMALL_PC_HEAPS",
@@ -621,6 +622,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if !gtx1660_nort && launch.rt_foliage != "off" {
         child.env("LARP_RT_FOLIAGE", &launch.rt_foliage);
+    }
+    if !gtx1660_nort && launch.rt_skip_far {
+        child.env("LARP_RT_SKIP_FAR", "1");
     }
     if launch.igpu_offload {
         child.env("LARP_IGPU_OFFLOAD", "1");

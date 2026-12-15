@@ -96,7 +96,7 @@
 //! instance array).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -205,6 +205,88 @@ fn rt_foliage_mode() -> u32 {
         }
         mode
     })
+}
+
+static LIVE_SKIP_FAR: AtomicU8 = AtomicU8::new(u8::MAX);
+static FAR_TLAS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether Far-Field TLAS Smart Bypass is active (`LARP_RT_SKIP_FAR=1`, live-toggleable
+/// via [`ask_skip_far`]). Binds the empty TLAS on verified 4–10 km far-field structure
+/// slots (`scene1`/`scene2`) so Turing RT Cores focus 100% on near-field shadows,
+/// reflections, interiors, and GI without walking far-field BVHs or `FORCE_NON_OPAQUE`
+/// site-7 loops (zero shader rebuild).
+pub fn skip_far() -> bool {
+    let raw = LIVE_SKIP_FAR.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return raw != 0;
+    }
+    let initial = env_flag("LARP_RT_SKIP_FAR");
+    let _ = LIVE_SKIP_FAR.compare_exchange(u8::MAX, u8::from(initial), Ordering::AcqRel, Ordering::Acquire);
+    let active = LIVE_SKIP_FAR.load(Ordering::Relaxed) != 0;
+    if active {
+        tracing::info!("host ray tracing: Far-Field TLAS Smart Bypass active (LARP_RT_SKIP_FAR=1)");
+    }
+    active
+}
+
+/// Updates Far-Field TLAS Smart Bypass live from the in-game `F10` menu.
+pub fn ask_skip_far(on: bool) {
+    LIVE_SKIP_FAR.store(u8::from(on), Ordering::Relaxed);
+}
+
+/// Status string for the in-game `F10` menu.
+pub fn skip_far_status() -> String {
+    if skip_far() {
+        format!(
+            "Active: bypassing far-field TLAS slots ({} binds skipped).",
+            FAR_TLAS_SKIPPED.load(Ordering::Relaxed)
+        )
+    } else {
+        "Off (tracing full 4-10 km far-field TLAS structures).".into()
+    }
+}
+
+/// Verified per-shader Far-Field TLAS view slot index (`k` in `t<SLOT_RTAS + k>`)
+/// audited directly against every `shaders/replace/*.views` & `.hlsl` header.
+/// Near/primary and inside-sphere TLAS slots (`scene0`, `RaytraceVBuffer` `scene1`)
+/// are NEVER matched here so indoor reflections, shadows, and GI stay 100% intact.
+fn is_far_tlas_view(hash: &str, view: u32) -> bool {
+    match (hash, view) {
+        // RTShadowTrace32* (12 of 36 ray sites trace scene1 = far 4 km TLAS)
+        ("1250dc0656b3c091", 1)
+        | ("43ce3255529b200a", 1)
+        | ("693d1d787d4a22eb", 1)
+        | ("7ec122fc9eedf367", 1)
+        | ("9ad3577822ed8af2", 1)
+        | ("c2d3fdeffa839418", 1)
+        | ("d50c03da6d935d87", 1)
+        | ("e9c39e7efe3c508d", 1)
+        | ("fb515ca95d694c18", 1)
+        | ("ffd9788ba9fec033", 1)
+        // RaytraceShadows_Shared, Distant RT Shadows, IrradianceCache_ShadowTrace_WithFar, GatherAlphaVBuffer_WithFar
+        | ("51ada146938b49a2", 1)
+        | ("17829ac71aab4e8d", 1)
+        | ("a1b20bc47e3c9597", 1)
+        | ("b0f711280e298008", 1)
+        | ("f607780aa8e502d0", 1)
+        | ("36f04a4ed0ad1d9b", 1)
+        // LeakPlug distant shadow far view (k=2)
+        | ("afeea48bbb9913ad", 2)
+        | ("e8c962358d862e3f", 2)
+        // RaytraceVBuffer_*_WithFar site 7 (k=2: RAY_FLAG_FORCE_NON_OPAQUE, tMax=10000!)
+        | ("381ef16494cc782d", 2)
+        | ("6d7fe7745ab9c6d8", 2)
+        | ("8e5d070d8d4793ea", 2)
+        // ScreenProbes_TraceRays_*_WithFar sites 4 & 5 (k=2: RAY_FLAG_FORCE_NON_OPAQUE)
+        | ("306e8053bb5c7b83", 2)
+        | ("f22a76fcb967ee59", 2)
+        | ("ca91c1392fd098a4", 2)
+        | ("d5f6125b52723fc9", 2)
+        // Primary_GatherVBuffer_WithFar & IrradianceCache_GatherVBuffer_WithFar far view (k=2)
+        | ("3592426e3e9142d8", 2)
+        | ("b58eb3ca6ee46427", 2) => true,
+        _ => false,
+    }
 }
 
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
@@ -1549,8 +1631,6 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(larp_shader::emit::sites::program)) {
         with(&BOUND_TOPS, |m| m.insert((k, view), t));
     }
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = view;
     let ready = made();
     let Some(ready) = ready else {
         count(hash, P_DROPPED);
@@ -1565,6 +1645,12 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     };
     list.note_rt_read();
     let pool = ready.copies.gpu;
+    if skip_far() && is_far_tlas_view(hash, view) {
+        FAR_TLAS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        list.keep(&ready.empty);
+        count(hash, P_BOUND_EMPTY);
+        return Some((ready.empty_gpu, pool));
+    }
     if let Some(title) = title
         && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
     {
@@ -5177,18 +5263,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (!bad_xform && (max_dist_sq > 0.0 || foliage_mode > 0u)) {
         float3 pos = float3(asfloat(d0.w), asfloat(d1.w), asfloat(d2.w));
         float max_scale_sq = max(dot(r0, r0), max(dot(r1, r1), dot(r2, r2)));
-        // Keep large scaled building/interior shells intact so indoor mirrors & floors never lose walls.
-        if (max_scale_sq <= 2.25) {
-            float3 cam = float3(asfloat(cam_x_bits), asfloat(cam_y_bits), asfloat(cam_z_bits));
-            float3 diff = pos - cam;
-            // Works identically for both camera-relative TLASes (origin=0) and world-space TLASes (origin=cam),
-            // and automatically preserves world-origin anchored chunks (terrain/sky).
-            float d_world = dot(diff, diff);
-            float d_rel = dot(pos, pos);
-            float dist_sq = min(d_world, d_rel);
+        float3 cam = float3(asfloat(cam_x_bits), asfloat(cam_y_bits), asfloat(cam_z_bits));
+        float3 diff = pos - cam;
+        // Works identically for both camera-relative TLASes (origin=0) and world-space TLASes (origin=cam),
+        // and automatically preserves world-origin anchored chunks (terrain/sky).
+        float d_world = dot(diff, diff);
+        float d_rel = dot(pos, pos);
+        float dist_sq = min(d_world, d_rel);
+        // Protect world-origin terrain anchors (d_rel < 1m) and nearby large building/interior
+        // shells (<30m) so indoor mirrors, walls & floors never pop, while still culling giant
+        // distant scaled structures and foliage clusters past max_dist.
+        bool large_near_shell = (max_scale_sq > 2.25) && (d_rel < 1.0 || dist_sq < 900.0);
+        if (!large_near_shell) {
             if (max_dist_sq > 0.0 && dist_sq > max_dist_sq) {
                 culled = true;
-            } else {
+            } else if (max_scale_sq <= 2.25) {
                 if (max_dist_sq > 0.0 && fwd_valid != 0u && dist_sq > 324.0) {
                     // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
                     // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
@@ -5210,6 +5299,9 @@ void main(uint3 id : SV_DispatchThreadID) {
                         d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
                     }
                 }
+            } else if (foliage_mode > 0u && dist_sq > 900.0) {
+                // Distant scaled foliage/prop clusters (>30m): force hardware-opaque to skip Any-Hit.
+                d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
             }
         }
     }
@@ -6447,5 +6539,43 @@ mod triangles_shader_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+
+    #[test]
+    fn far_tlas_slots_and_instances_shader_compile() {
+        // Near & inside-sphere views must NEVER be bypassed.
+        assert!(!is_far_tlas_view("1250dc0656b3c091", 0));
+        assert!(!is_far_tlas_view("8e5d070d8d4793ea", 0));
+        assert!(!is_far_tlas_view("8e5d070d8d4793ea", 1));
+        assert!(!is_far_tlas_view("306e8053bb5c7b83", 0));
+        assert!(!is_far_tlas_view("306e8053bb5c7b83", 1));
+        // Verified far-field TLAS views MUST be matched.
+        assert!(is_far_tlas_view("1250dc0656b3c091", 1));
+        assert!(is_far_tlas_view("8e5d070d8d4793ea", 2));
+        assert!(is_far_tlas_view("306e8053bb5c7b83", 2));
+        assert!(is_far_tlas_view("b58eb3ca6ee46427", 2));
+
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: valid static HLSL source string & entry point.
+        let res = unsafe {
+            D3DCompile(
+                INSTANCES.as_ptr().cast(),
+                INSTANCES.len(),
+                s!("rt_instances.hlsl"),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_0"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        assert!(res.is_ok(), "INSTANCES shader failed to compile: {res:?}");
+        let blob = code.expect("compiled INSTANCES DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
     }
 }

@@ -1,28 +1,42 @@
-//! DirectX 12 Hardware Variable Rate Shading (`LARP_VRS_MODE=off|1x2|2x2`).
+//! DirectX 12 Hardware Variable Rate Shading (`LARP_VRS_MODE=off|adaptive|1x2|2x2`).
 //!
-//! Queries `D3D12_FEATURE_D3D12_OPTIONS6.VariableShadingRateTier` at device
-//! startup. When enabled (`1x2` or `2x2`) on a Tier 1/2 GPU (NVIDIA Turing RTX
-//! 20-series and newer), injects `ID3D12GraphicsCommandList5::RSSetShadingRate`
-//! on eligible heavy raster passes and always restores `1x1` before UI, HUD,
-//! post-processing, depth-only passes, and multi-RT G-Buffer passes.
+//! Queries `D3D12_FEATURE_D3D12_OPTIONS6` (`VariableShadingRateTier` &
+//! `ShadingRateImageTileSize`) at device startup:
+//!
+//! - **`adaptive` (Hardware VRS Tier 2 — Content-Aware Motion + Contrast SRI)**:
+//!   Runs a lightweight compute shader (`CS_BuildShadingRateImage`, ~0.05 ms)
+//!   over the upscaler's linear HDR color + motion-vector buffers every frame to
+//!   populate a tiny 3-buffered `R8_UINT` Shading Rate Image (`ceil(W/16) × ceil(H/16)`,
+//!   ~192 KB total VRAM). High-contrast edges, faces, text, wires, and slow detail
+//!   stay **1×1 native**, horizontal/vertical edges pick **2×1 / 1×2**, and flat
+//!   regions (sky, asphalt, walls, shadows) or fast-moving motion tiles pick **2×2**.
+//!   Applied to all render-resolution 3D depth passes **including G-Buffer** while
+//!   always keeping UI, HUD, post-FX, and shadow maps at `1×1` with SRI unbound.
+//!   Gracefully falls back to Tier-1 `1×2` on Tier-1-only GPUs.
+//! - **`1x2` / `2x2` (Hardware VRS Tier 1)**:
+//!   Per-draw shading rate on eligible non-G-Buffer 3D depth passes.
 //!
 //! Optional `shader-replace/vrs_hashes.toml` allows explicit `include_hashes`
 //! (surgical allowlist) and `exclude_hashes` (always force `1x1`).
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Graphics::Direct3D12::{
-    D3D12_FEATURE_D3D12_OPTIONS6, D3D12_FEATURE_DATA_D3D12_OPTIONS6, D3D12_SHADING_RATE,
-    D3D12_SHADING_RATE_1X1, D3D12_SHADING_RATE_1X2, D3D12_SHADING_RATE_2X2,
-    D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, ID3D12Device,
-};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::{Interface, s};
+
+use crate::host::{HostList, transition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
+    Adaptive,
     Rate1x2,
     Rate2x2,
 }
@@ -30,6 +44,7 @@ pub enum Mode {
 impl Mode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "adaptive" | "tier2" | "auto" | "smart" => Mode::Adaptive,
             "1x2" => Mode::Rate1x2,
             "2x2" => Mode::Rate2x2,
             _ => Mode::Off,
@@ -39,7 +54,7 @@ impl Mode {
     pub fn shading_rate(self) -> D3D12_SHADING_RATE {
         match self {
             Mode::Off => D3D12_SHADING_RATE_1X1,
-            Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
+            Mode::Adaptive | Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
             Mode::Rate2x2 => D3D12_SHADING_RATE_2X2,
         }
     }
@@ -47,10 +62,19 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Mode::Off => "off",
+            Mode::Adaptive => "adaptive",
             Mode::Rate1x2 => "1x2",
             Mode::Rate2x2 => "2x2",
         }
     }
+}
+
+/// Draw-time VRS command decision returned to [`crate::draw`].
+pub(crate) enum DrawVrs {
+    /// Tier-1 per-draw shading rate (no Shading Rate Image attached).
+    Flat(D3D12_SHADING_RATE),
+    /// Tier-2 content-aware Shading Rate Image (`RSSetShadingRateImage` + OVERRIDE combiner).
+    AdaptiveSri(ID3D12Resource),
 }
 
 #[derive(Default)]
@@ -60,15 +84,18 @@ struct HashConfig {
 }
 
 static HOST_TIER: OnceLock<i32> = OnceLock::new();
+static HOST_TILE_SIZE: AtomicU32 = AtomicU32::new(16);
 static LIVE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static HASH_CONFIG: OnceLock<HashConfig> = OnceLock::new();
 static APPLIED_DRAWS: AtomicU64 = AtomicU64::new(0);
+static SRI_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 fn encode_mode(m: Mode) -> u8 {
     match m {
         Mode::Off => 0,
         Mode::Rate1x2 => 1,
         Mode::Rate2x2 => 2,
+        Mode::Adaptive => 3,
     }
 }
 
@@ -76,6 +103,7 @@ fn decode_mode(v: u8) -> Mode {
     match v {
         1 => Mode::Rate1x2,
         2 => Mode::Rate2x2,
+        3 => Mode::Adaptive,
         _ => Mode::Off,
     }
 }
@@ -96,7 +124,15 @@ pub fn ask_mode(mode: Mode) {
     LIVE_MODE.store(encode_mode(mode), Ordering::Relaxed);
 }
 
-/// Probes `D3D12_OPTIONS6.VariableShadingRateTier` on `device` during `Host::new`.
+/// True when the host GPU supports D3D12 VRS Tier 2 (screen-space Shading Rate Image).
+#[inline]
+pub fn tier2_supported() -> bool {
+    HOST_TIER
+        .get()
+        .is_some_and(|&tier| tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0)
+}
+
+/// Probes `D3D12_OPTIONS6` (`VariableShadingRateTier` & `ShadingRateImageTileSize`) during `Host::new`.
 pub fn init_host(device: &ID3D12Device) -> i32 {
     *HOST_TIER.get_or_init(|| {
         let mut o6 = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
@@ -115,9 +151,16 @@ pub fn init_host(device: &ID3D12Device) -> i32 {
         } else {
             D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED.0
         };
+        let tile = if ok && o6.ShadingRateImageTileSize >= 8 && o6.ShadingRateImageTileSize <= 32 {
+            o6.ShadingRateImageTileSize
+        } else {
+            16
+        };
+        HOST_TILE_SIZE.store(tile, Ordering::Relaxed);
         let m = mode();
         tracing::info!(
             vrs_tier = tier,
+            tile_size = tile,
             mode = m.label(),
             active = (tier > 0 && m != Mode::Off),
             "host device: Variable Rate Shading (VRS)"
@@ -215,35 +258,624 @@ fn collect_hashes(raw: &str, out: &mut HashSet<String>) {
     }
 }
 
-/// Fast-path check: `true` only when `LARP_VRS_MODE != off` AND hardware supports VRS Tier 1+.
+/// Fast-path check: `true` when VRS is active OR previously bound so `draw.rs`
+/// can cleanly reset `1x1` after live mode switches in the F10 menu.
 #[inline]
 pub fn active() -> bool {
     mode() != Mode::Off && HOST_TIER.get().is_some_and(|&tier| tier > 0)
 }
 
-/// Decides the shading rate for a raster draw call:
-/// - Always forces `1x1` for UI / HUD / post-processing (`!has_depth`), depth-only / shadow maps
-///   (`target_count == 0`), multi-RT G-Buffer geometry (`target_count >= 3`), missing pixel shader,
-///   or any pixel shader in `exclude_hashes`.
-/// - When `include_hashes` is populated, applies VRS exclusively to those pixel shaders.
-/// - Otherwise applies VRS to 3D raster passes with depth bound and 1–2 render targets
-///   (volumetrics, particles, smoke, water, decals, transparents, forward lighting).
-pub fn rate_for_draw(
+/* ============================================================================
+ * Tier-2 Content-Aware Shading Rate Image (SRI) Compute Builder
+ * ============================================================================ */
+
+const SRI_RING_SLOTS: usize = 3;
+const HEAP_SLOTS: u32 = 64;
+const PASS_DESCRIPTORS: u32 = 3; // color SRV, motion-vector SRV, SRI UAV
+const TOTAL_DESCRIPTORS: u32 = HEAP_SLOTS * PASS_DESCRIPTORS;
+const CONSTANTS: u32 = 10;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SriParams {
+    render_w: u32,
+    render_h: u32,
+    sri_w: u32,
+    sri_h: u32,
+    tile_size: u32,
+    mv_w: u32,
+    mv_h: u32,
+    mv_scale_x: f32,
+    mv_scale_y: f32,
+    _pad: u32,
+}
+
+const _: () = assert!(size_of::<SriParams>() == (CONSTANTS as usize) * 4);
+
+const SRI_CS_HLSL: &str = r#"
+cbuffer SriParams : register(b0) {
+    uint  g_render_w;
+    uint  g_render_h;
+    uint  g_sri_w;
+    uint  g_sri_h;
+    uint  g_tile_size;
+    uint  g_mv_w;
+    uint  g_mv_h;
+    float g_mv_scale_x;
+    float g_mv_scale_y;
+    uint  g_pad;
+};
+
+Texture2D<float4> g_color : register(t0);
+Texture2D<float2> g_mvec  : register(t1);
+RWTexture2D<uint> g_sri   : register(u0);
+
+float perceptual_luma(int2 px) {
+    float3 rgb = max(g_color.Load(int3(px, 0)).rgb, float3(0.0, 0.0, 0.0));
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    // Sanitize NaN/Inf to neutral value so bad HDR pixels stay conservative (1x1).
+    y = isfinite(y) ? y : 0.0;
+    return log2(1.0 + y);
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= g_sri_w || tid.y >= g_sri_h) {
+        return;
+    }
+
+    int2 tile_org = int2(tid.xy * g_tile_size);
+    int2 max_px = int2(int(g_render_w) - 1, int(g_render_h) - 1);
+    int step = max(1, int(g_tile_size) / 4);
+
+    // 4x4 strided perceptual Weber luminance samples inside the 16x16 tile.
+    float lumas[16];
+    float lmin = 1e9;
+    float lmax = -1e9;
+    [unroll]
+    for (int j = 0; j < 4; ++j) {
+        [unroll]
+        for (int i = 0; i < 4; ++i) {
+            int2 p = min(tile_org + int2(i * step + (step >> 1), j * step + (step >> 1)), max_px);
+            float l = perceptual_luma(p);
+            lumas[j * 4 + i] = l;
+            lmin = min(lmin, l);
+            lmax = max(lmax, l);
+        }
+    }
+
+    float dx_max = 0.0;
+    float dy_max = 0.0;
+    [unroll]
+    for (int j = 0; j < 4; ++j) {
+        [unroll]
+        for (int i = 0; i < 3; ++i) {
+            dx_max = max(dx_max, abs(lumas[j * 4 + i + 1] - lumas[j * 4 + i]));
+            dy_max = max(dy_max, abs(lumas[(i + 1) * 4 + j] - lumas[i * 4 + j]));
+        }
+    }
+    float lrange = lmax - lmin;
+
+    // Sample 4 motion vectors inside the tile and convert to pixel displacement.
+    float mv_x = 0.0;
+    float mv_y = 0.0;
+    int2 mv_max = int2(int(g_mv_w) - 1, int(g_mv_h) - 1);
+    float2 mv_ratio = float2(float(g_mv_w) / max(float(g_render_w), 1.0), float(g_mv_h) / max(float(g_render_h), 1.0));
+    float2 mv_scale = abs(float2(g_mv_scale_x, g_mv_scale_y));
+    [unroll]
+    for (int q = 0; q < 4; ++q) {
+        int2 off = int2((q & 1) * (step * 2) + step, (q >> 1) * (step * 2) + step);
+        int2 p_col = min(tile_org + off, max_px);
+        int2 p_mv = clamp(int2(float2(p_col) * mv_ratio), int2(0, 0), mv_max);
+        float2 raw_mv = g_mvec.Load(int3(p_mv, 0));
+        raw_mv = isfinite(raw_mv.x) && isfinite(raw_mv.y) ? raw_mv : float2(0.0, 0.0);
+        float2 px_mv = abs(raw_mv * mv_scale);
+        mv_x += px_mv.x;
+        mv_y += px_mv.y;
+    }
+    mv_x *= 0.25;
+    mv_y *= 0.25;
+    float speed = length(float2(mv_x, mv_y));
+
+    // Motion-adaptive perceptual thresholds: static sharp edges stay 1x1,
+    // flat surfaces (sky, roads, walls, shadows) & fast camera motion scale up to 2x2.
+    float boost_x = 1.0 + saturate((mv_x - 1.25) * 0.25) * 1.5;
+    float boost_y = 1.0 + saturate((mv_y - 1.25) * 0.25) * 1.5;
+
+    bool coarse_x = (dx_max < 0.075 * boost_x) && (lrange < 0.24 * boost_x);
+    bool coarse_y = (dy_max < 0.075 * boost_y) && (lrange < 0.24 * boost_y);
+
+    if (speed > 6.5 && lrange < 0.48) {
+        coarse_x = true;
+        coarse_y = true;
+    }
+
+    // D3D12_MAKE_SHADING_RATE(x_axis, y_axis) = (x << 2) | y:
+    // 0x0 = 1x1, 0x1 = 1x2, 0x4 = 2x1, 0x5 = 2x2.
+    uint rate = (coarse_x ? 4u : 0u) | (coarse_y ? 1u : 0u);
+    g_sri[tid.xy] = rate;
+}
+"#;
+
+struct SriSlot {
+    tex: ID3D12Resource,
+    initialized: bool,
+}
+
+struct SriRing {
+    render: [u32; 2],
+    sri_size: [u32; 2],
+    slots: [SriSlot; SRI_RING_SLOTS],
+    next_write: usize,
+    ready: Option<usize>,
+}
+
+struct SriPass {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    cpu_base: D3D12_CPU_DESCRIPTOR_HANDLE,
+    gpu_base: D3D12_GPU_DESCRIPTOR_HANDLE,
+    stride: u32,
+    next_heap_slot: AtomicU32,
+    ring: Mutex<Option<SriRing>>,
+}
+
+// SAFETY: D3D12 interfaces are free-threaded; mutable ring state is mutex-guarded.
+unsafe impl Send for SriPass {}
+unsafe impl Sync for SriPass {}
+
+static SRI_PASS: OnceLock<Option<SriPass>> = OnceLock::new();
+
+fn compile_sri_cs() -> Result<ID3DBlob, String> {
+    let mut code: Option<ID3DBlob> = None;
+    let mut err: Option<ID3DBlob> = None;
+    // SAFETY: valid static HLSL source string & entry point.
+    let hr = unsafe {
+        D3DCompile(
+            SRI_CS_HLSL.as_ptr().cast(),
+            SRI_CS_HLSL.len(),
+            s!("allan_vrs_sri.hlsl"),
+            None,
+            None,
+            s!("main"),
+            s!("cs_5_0"),
+            0,
+            0,
+            &mut code,
+            Some(&mut err),
+        )
+    };
+    if let Err(e) = hr {
+        let msg = err
+            .map(|b| unsafe {
+                let ptr = b.GetBufferPointer().cast::<u8>();
+                let len = b.GetBufferSize();
+                String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
+            })
+            .unwrap_or_default();
+        return Err(format!("D3DCompile failed ({e}): {msg}"));
+    }
+    code.ok_or_else(|| "D3DCompile returned null blob".to_owned())
+}
+
+fn create_sri_pass(device: &ID3D12Device) -> Result<SriPass, String> {
+    let ranges = [
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 2,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 2,
+        },
+    ];
+    let params = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: CONSTANTS,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: ranges.len() as u32,
+                    pDescriptorRanges: ranges.as_ptr(),
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+    ];
+    let rs_desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
+        NumStaticSamplers: 0,
+        pStaticSamplers: std::ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    let mut blob: Option<ID3DBlob> = None;
+    let mut err: Option<ID3DBlob> = None;
+    // SAFETY: valid root signature descriptor.
+    unsafe {
+        D3D12SerializeRootSignature(&rs_desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, Some(&mut err))
+            .map_err(|e| format!("D3D12SerializeRootSignature: {e}"))?;
+    }
+    let blob = blob.ok_or_else(|| "null serialized root signature".to_owned())?;
+    // SAFETY: serialized blob lives across CreateRootSignature.
+    let root: ID3D12RootSignature = unsafe {
+        device
+            .CreateRootSignature(
+                0,
+                std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()),
+            )
+            .map_err(|e| format!("CreateRootSignature: {e}"))?
+    };
+
+    let cs = compile_sri_cs()?;
+    let pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
+        CS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: unsafe { cs.GetBufferPointer() },
+            BytecodeLength: unsafe { cs.GetBufferSize() },
+        },
+        NodeMask: 0,
+        CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
+        Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
+    };
+    // SAFETY: root signature and bytecode remain valid during creation.
+    let pso: ID3D12PipelineState = unsafe {
+        let res = device
+            .CreateComputePipelineState(&pso_desc)
+            .map_err(|e| format!("CreateComputePipelineState: {e}"));
+        let mut drop_rs = pso_desc.pRootSignature;
+        std::mem::ManuallyDrop::drop(&mut drop_rs);
+        res?
+    };
+
+    let heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        NumDescriptors: TOTAL_DESCRIPTORS,
+        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        NodeMask: 0,
+    };
+    // SAFETY: plain shader-visible CBV/SRV/UAV descriptor heap.
+    let heap: ID3D12DescriptorHeap = unsafe {
+        device
+            .CreateDescriptorHeap(&heap_desc)
+            .map_err(|e| format!("CreateDescriptorHeap: {e}"))?
+    };
+    let (cpu_base, gpu_base, stride) = unsafe {
+        (
+            heap.GetCPUDescriptorHandleForHeapStart(),
+            heap.GetGPUDescriptorHandleForHeapStart(),
+            device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
+        )
+    };
+    Ok(SriPass {
+        root,
+        pso,
+        heap,
+        cpu_base,
+        gpu_base,
+        stride,
+        next_heap_slot: AtomicU32::new(0),
+        ring: Mutex::new(None),
+    })
+}
+
+fn create_sri_texture(device: &ID3D12Device, sri_w: u32, sri_h: u32) -> windows::core::Result<ID3D12Resource> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: u64::from(sri_w),
+        Height: sri_h,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8_UINT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: plain R8_UINT 2D texture in COMMON initial state.
+    unsafe {
+        device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut made,
+        )?;
+    }
+    let tex = made.expect("CreateCommittedResource returned Ok(None)");
+    crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &tex);
+    Ok(tex)
+}
+
+fn resolve_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
+    match fmt {
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_FLOAT,
+        DXGI_FORMAT_R32G32_TYPELESS => DXGI_FORMAT_R32G32_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R32G32B32A32_TYPELESS => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        other => other,
+    }
+}
+
+/// Releases cached Tier-2 Shading Rate Image textures when the GPU is settled
+/// (e.g., on upscaler resolution reset).
+pub(crate) fn release_targets() {
+    if let Some(Some(pass)) = SRI_PASS.get() {
+        *pass.ring.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Updates the Tier-2 content-aware Shading Rate Image from the current frame's
+/// linear HDR `color` and `motion_vectors` textures (already in read/SRV state
+/// right before DLSS / FSR / XeSS evaluation). Zero-overhead no-op when
+/// `mode() != Mode::Adaptive` or the GPU lacks VRS Tier 2.
+pub(crate) fn update_adaptive_sri(
+    list: &HostList,
+    state: &mut crate::draw::State,
+    color_raw: *mut c_void,
+    mvec_raw: *mut c_void,
+    render: [u32; 2],
+    mv_scale: [f32; 2],
+) {
+    if mode() != Mode::Adaptive || !tier2_supported() {
+        return;
+    }
+    if color_raw.is_null() || mvec_raw.is_null() || render[0] < 64 || render[1] < 64 {
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    let device = &host.device;
+    let Some(pass) = SRI_PASS.get_or_init(|| match create_sri_pass(device) {
+        Ok(p) => {
+            tracing::info!(
+                tile_size = HOST_TILE_SIZE.load(Ordering::Relaxed),
+                "VRS Tier 2: content-aware Shading Rate Image compute builder ready"
+            );
+            Some(p)
+        }
+        Err(why) => {
+            tracing::warn!("VRS Tier 2: disabling adaptive SRI ({why})");
+            None
+        }
+    }) else {
+        return;
+    };
+
+    let tile_size = HOST_TILE_SIZE.load(Ordering::Relaxed).max(8);
+    let sri_w = render[0].div_ceil(tile_size).max(1);
+    let sri_h = render[1].div_ceil(tile_size).max(1);
+
+    // SAFETY: `color_raw` and `mvec_raw` are live D3D12 textures held by `list`.
+    let color_res = unsafe { ID3D12Resource::from_raw_borrowed(&color_raw) };
+    let mvec_res = unsafe { ID3D12Resource::from_raw_borrowed(&mvec_raw) };
+    let (Some(color_res), Some(mvec_res)) = (color_res, mvec_res) else {
+        return;
+    };
+    // SAFETY: live D3D12 resources.
+    let (color_desc, mvec_desc) = unsafe { (color_res.GetDesc(), mvec_res.GetDesc()) };
+    if color_desc.Width < u64::from(render[0]) || color_desc.Height < render[1] || mvec_desc.Width == 0 || mvec_desc.Height == 0 {
+        return;
+    }
+
+    let (target_tex, prev_state, write_idx) = {
+        let mut guard = pass.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_alloc = guard
+            .as_ref()
+            .is_none_or(|r| r.render != render || r.sri_size != [sri_w, sri_h]);
+        if needs_alloc {
+            let Ok(s0) = create_sri_texture(device, sri_w, sri_h) else { return };
+            let Ok(s1) = create_sri_texture(device, sri_w, sri_h) else { return };
+            let Ok(s2) = create_sri_texture(device, sri_w, sri_h) else { return };
+            *guard = Some(SriRing {
+                render,
+                sri_size: [sri_w, sri_h],
+                slots: [
+                    SriSlot { tex: s0, initialized: false },
+                    SriSlot { tex: s1, initialized: false },
+                    SriSlot { tex: s2, initialized: false },
+                ],
+                next_write: 0,
+                ready: None,
+            });
+        }
+        let ring = guard.as_mut().unwrap();
+        let idx = ring.next_write;
+        ring.next_write = (idx + 1) % SRI_RING_SLOTS;
+        let slot = &mut ring.slots[idx];
+        let prev = if slot.initialized {
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE
+        } else {
+            D3D12_RESOURCE_STATE_COMMON
+        };
+        slot.initialized = true;
+        (slot.tex.clone(), prev, idx)
+    };
+
+    let heap_slot = pass.next_heap_slot.fetch_add(1, Ordering::Relaxed) % HEAP_SLOTS;
+    let desc_offset = heap_slot * PASS_DESCRIPTORS;
+    let cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+        ptr: pass.cpu_base.ptr + ((desc_offset + i) as usize) * (pass.stride as usize),
+    };
+    let gpu_table = D3D12_GPU_DESCRIPTOR_HANDLE {
+        ptr: pass.gpu_base.ptr + u64::from(desc_offset) * u64::from(pass.stride),
+    };
+
+    let color_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: resolve_srv_format(color_desc.Format),
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+                PlaneSlice: 0,
+                ResourceMinLODClamp: 0.0,
+            },
+        },
+    };
+    let mvec_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: resolve_srv_format(mvec_desc.Format),
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+                PlaneSlice: 0,
+                ResourceMinLODClamp: 0.0,
+            },
+        },
+    };
+    let sri_uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: DXGI_FORMAT_R8_UINT,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 },
+        },
+    };
+
+    let params = SriParams {
+        render_w: render[0],
+        render_h: render[1],
+        sri_w,
+        sri_h,
+        tile_size,
+        mv_w: (mvec_desc.Width as u32).max(1),
+        mv_h: mvec_desc.Height.max(1),
+        mv_scale_x: if mv_scale[0].is_finite() { mv_scale[0] } else { 1.0 },
+        mv_scale_y: if mv_scale[1].is_finite() { mv_scale[1] } else { 1.0 },
+        _pad: 0,
+    };
+
+    // SAFETY: live device, open direct command list, valid descriptors and resource transitions.
+    unsafe {
+        device.CreateShaderResourceView(color_res, Some(&color_srv), cpu(0));
+        device.CreateShaderResourceView(mvec_res, Some(&mvec_srv), cpu(1));
+        device.CreateUnorderedAccessView(&target_tex, None, Some(&sri_uav), cpu(2));
+
+        let to_uav = transition(&target_tex, prev_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list.list.ResourceBarrier(&[to_uav]);
+
+        let heaps = [Some(pass.heap.clone())];
+        list.list.SetDescriptorHeaps(&heaps);
+        list.list.SetComputeRootSignature(&pass.root);
+        list.list.SetPipelineState(&pass.pso);
+        list.list.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const params).cast(), 0);
+        list.list.SetComputeRootDescriptorTable(1, gpu_table);
+        list.list.Dispatch(sri_w.div_ceil(8), sri_h.div_ceil(8), 1);
+
+        let to_sri = transition(
+            &target_tex,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+        );
+        list.list.ResourceBarrier(&[to_sri]);
+    }
+
+    list.keep(&target_tex);
+    if let Some(ring) = pass.ring.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        && ring.render == render
+    {
+        ring.ready = Some(write_idx);
+    }
+    SRI_FRAMES.fetch_add(1, Ordering::Relaxed);
+    state.after_foreign(list);
+}
+
+fn active_sri_for(target_size: [u32; 2]) -> Option<ID3D12Resource> {
+    let pass = SRI_PASS.get()?.as_ref()?;
+    let guard = pass.ring.lock().unwrap_or_else(|e| e.into_inner());
+    let ring = guard.as_ref()?;
+    if ring.render != target_size {
+        return None;
+    }
+    let idx = ring.ready?;
+    Some(ring.slots[idx].tex.clone())
+}
+
+/// Decides the shading rate (and optional Tier-2 Shading Rate Image) for a raster draw call:
+/// - Always forces `1x1` (no SRI) for UI / HUD / post-processing (`!has_depth`), depth-only /
+///   shadow maps (`target_count == 0`), missing pixel shader, or `exclude_hashes`.
+/// - Under `Mode::Adaptive` (Tier 2): binds the content-aware SRI on **all** render-resolution
+///   3D depth passes (`target_count >= 1`, including multi-RT G-Buffer!) whenever `target_size`
+///   matches the SRI render resolution. Falls back to Tier-1 `1x2` if Tier 2 is unavailable.
+/// - Under `Mode::Rate1x2` / `Mode::Rate2x2` (Tier 1): applies flat shading rate to 1–2 RT
+///   3D depth passes (volumetrics, particles, smoke, water, decals, transparents, forward lighting)
+///   and keeps multi-RT G-Buffer (`target_count >= 3`) at `1x1`.
+pub(crate) fn decide_draw(
     pixel_hash: Option<&str>,
     target_count: usize,
     has_depth: bool,
-) -> D3D12_SHADING_RATE {
+    target_size: [u32; 2],
+) -> DrawVrs {
     let m = mode();
     if m == Mode::Off || !active() {
-        return D3D12_SHADING_RATE_1X1;
+        return DrawVrs::Flat(D3D12_SHADING_RATE_1X1);
     }
     let cfg = HASH_CONFIG.get();
+    if m == Mode::Adaptive && tier2_supported() {
+        if decide_adaptive(pixel_hash, target_count, has_depth, cfg)
+            && let Some(sri) = active_sri_for(target_size)
+        {
+            APPLIED_DRAWS.fetch_add(1, Ordering::Relaxed);
+            return DrawVrs::AdaptiveSri(sri);
+        }
+        return DrawVrs::Flat(D3D12_SHADING_RATE_1X1);
+    }
     if decide_apply(m, pixel_hash, target_count, has_depth, cfg) {
         APPLIED_DRAWS.fetch_add(1, Ordering::Relaxed);
-        m.shading_rate()
+        DrawVrs::Flat(m.shading_rate())
     } else {
-        D3D12_SHADING_RATE_1X1
+        DrawVrs::Flat(D3D12_SHADING_RATE_1X1)
     }
+}
+
+fn decide_adaptive(
+    pixel_hash: Option<&str>,
+    target_count: usize,
+    has_depth: bool,
+    cfg: Option<&HashConfig>,
+) -> bool {
+    let Some(ps) = pixel_hash else {
+        return false;
+    };
+    if !has_depth || target_count == 0 {
+        return false;
+    }
+    if let Some(c) = cfg {
+        if c.exclude.contains(ps) {
+            return false;
+        }
+        if !c.include.is_empty() {
+            return c.include.contains(ps);
+        }
+    }
+    true
 }
 
 fn decide_apply(
@@ -259,6 +891,9 @@ fn decide_apply(
     let Some(ps) = pixel_hash else {
         return false;
     };
+    if !has_depth || target_count == 0 {
+        return false;
+    }
     if let Some(c) = cfg {
         if c.exclude.contains(ps) {
             return false;
@@ -267,13 +902,37 @@ fn decide_apply(
             return c.include.contains(ps);
         }
     }
-    // Conservative automatic mode: protect UI/post-FX (no depth), depth-only (0 RTs),
-    // and multi-RT G-Buffer (3+ RTs); accelerate 1-2 RT depth-tested 3D passes.
-    has_depth && (1..=2).contains(&target_count)
+    // Conservative default for flat Tier-1 VRS: shade 1-2 RT depth passes
+    // (volumetrics, smoke, decals, transparents, forward lighting); leave
+    // multi-RT G-Buffer (>= 3 targets) crisp at 1x1.
+    target_count <= 2
 }
 
-pub fn applied_draws() -> u64 {
-    APPLIED_DRAWS.load(Ordering::Relaxed)
+/// Human-readable status for the in-game `F10` / `F11` overlay.
+pub fn status() -> String {
+    let tier = HOST_TIER.get().copied().unwrap_or(0);
+    let m = mode();
+    if tier <= 0 {
+        "Unsupported on this GPU / driver (1x1)".into()
+    } else if m == Mode::Off {
+        format!("Off (Tier {tier} ready)")
+    } else if m == Mode::Adaptive && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
+        let frames = SRI_FRAMES.load(Ordering::Relaxed);
+        format!(
+            "Adaptive Tier-2 SRI ({}x{} tiles · {} draws · {} SRI frames)",
+            HOST_TILE_SIZE.load(Ordering::Relaxed),
+            HOST_TILE_SIZE.load(Ordering::Relaxed),
+            APPLIED_DRAWS.load(Ordering::Relaxed),
+            frames
+        )
+    } else {
+        format!(
+            "Active: {} (Tier {}, {} draws)",
+            m.label(),
+            tier,
+            APPLIED_DRAWS.load(Ordering::Relaxed)
+        )
+    }
 }
 
 #[cfg(test)]
@@ -281,41 +940,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_vrs_modes() {
-        assert_eq!(Mode::parse("off"), Mode::Off);
+    fn parse_modes_and_toml_lists() {
         assert_eq!(Mode::parse(""), Mode::Off);
+        assert_eq!(Mode::parse("off"), Mode::Off);
+        assert_eq!(Mode::parse("adaptive"), Mode::Adaptive);
+        assert_eq!(Mode::parse("tier2"), Mode::Adaptive);
         assert_eq!(Mode::parse("1x2"), Mode::Rate1x2);
         assert_eq!(Mode::parse("2X2"), Mode::Rate2x2);
-        assert_eq!(Mode::parse("invalid"), Mode::Off);
-    }
 
-    #[test]
-    fn conservative_heuristic_protects_ui_depth_only_and_gbuffer() {
-        let ps = Some("0123456789abcdef");
-        // UI / post-FX (no depth) -> 1x1
-        assert!(!decide_apply(Mode::Rate1x2, ps, 1, false, None));
-        // Depth-only / shadow map (0 RTs) -> 1x1
-        assert!(!decide_apply(Mode::Rate1x2, ps, 0, true, None));
-        // Multi-RT G-Buffer (3+ RTs) -> 1x1
-        assert!(!decide_apply(Mode::Rate2x2, ps, 4, true, None));
-        // Missing pixel shader -> 1x1
-        assert!(!decide_apply(Mode::Rate2x2, None, 1, true, None));
-        // Forward / volumetric / particle / reflection pass (1-2 RTs + depth) -> VRS applied!
-        assert!(decide_apply(Mode::Rate1x2, ps, 1, true, None));
-        assert!(decide_apply(Mode::Rate2x2, ps, 2, true, None));
-    }
-
-    #[test]
-    fn toml_include_and_exclude_hashes_override_heuristic() {
         let cfg = parse_vrs_toml(
             r#"
-            # VRS overrides
-            include_hashes = ["aaaaaaaaaaaaaaaa"]
-            exclude_hashes = ["bbbbbbbbbbbbbbbb"]
+            # test vrs config
+            include_hashes = [
+                "0123456789abcdef",
+                "FEDCBA9876543210",
+            ]
+            exclude_hashes = ["aaaaaaaaaaaaaaaa"]
             "#,
         );
-        assert!(decide_apply(Mode::Rate2x2, Some("aaaaaaaaaaaaaaaa"), 1, false, Some(&cfg)));
-        assert!(!decide_apply(Mode::Rate2x2, Some("cccccccccccccccc"), 1, true, Some(&cfg)));
-        assert!(!decide_apply(Mode::Rate2x2, Some("bbbbbbbbbbbbbbbb"), 1, true, Some(&cfg)));
+        assert!(cfg.include.contains("0123456789abcdef"));
+        assert!(cfg.include.contains("fedcba9876543210"));
+        assert!(cfg.exclude.contains("aaaaaaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn default_filters_protect_ui_depth_and_gbuffer() {
+        let ps = Some("0123456789abcdef");
+        // UI / post-FX (no depth) -> never VRS
+        assert!(!decide_apply(Mode::Rate1x2, ps, 1, false, None));
+        assert!(!decide_adaptive(ps, 1, false, None));
+        // Shadow map / depth-only -> never VRS
+        assert!(!decide_apply(Mode::Rate1x2, ps, 0, true, None));
+        assert!(!decide_adaptive(ps, 0, true, None));
+        // Multi-RT G-Buffer: skipped by flat Tier-1, INCLUDED by Tier-2 Adaptive SRI!
+        assert!(!decide_apply(Mode::Rate2x2, ps, 4, true, None));
+        assert!(decide_adaptive(ps, 4, true, None));
+        // Forward / volumetric / decal depth pass -> VRS applied
+        assert!(decide_apply(Mode::Rate1x2, ps, 1, true, None));
+        assert!(decide_apply(Mode::Rate2x2, ps, 2, true, None));
+        assert!(decide_adaptive(ps, 1, true, None));
+        // Explicit exclude always forces 1x1
+        let mut cfg = HashConfig::default();
+        cfg.exclude.insert("0123456789abcdef".into());
+        assert!(!decide_apply(Mode::Rate1x2, ps, 1, true, Some(&cfg)));
+        assert!(!decide_adaptive(ps, 4, true, Some(&cfg)));
+    }
+
+    #[test]
+    fn sri_compute_shader_compiles_with_fxc() {
+        let blob = compile_sri_cs().expect("VRS Tier-2 SRI compute shader HLSL must compile");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
     }
 }

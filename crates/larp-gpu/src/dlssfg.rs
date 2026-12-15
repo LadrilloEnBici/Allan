@@ -1616,6 +1616,7 @@ pub(crate) fn on_upscaler_reset() {
     forget_inputs();
     held(&COPIES).retain(|c| Arc::strong_count(c) > 1);
     crate::radiance_cascades::release_targets();
+    crate::vrs::release_targets();
     SL_RESET_COOLDOWN.store(6, Relaxed);
 }
 

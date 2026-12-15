@@ -209,15 +209,24 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'rtHalfRate',
-    label: 'Temporal RT Trace Rate',
+    label: 'RT Phase Scheduler',
     description:
-      'Runs heavy screen-space ray tracing dispatches (RTGI / reflections) every 2nd frame (Half, -50% RT core load) or every 3rd frame (Third, -66%), letting the game\'s temporal denoiser carry lighting across skipped frames (LARP_RT_HALF_RATE). Live-switchable in F10/F11 → Allan.',
+      'Balances hardware ray tracing evenly across frames (LARP_RT_HALF_RATE, live in F10). Balanced keeps near RT shadows at 100% every frame while alternating RTGI and RT reflections. Staggered alternates RT shadows (even) vs RTGI + reflections (odd) for maximum flat FPS without half-rate stutter.',
     control: 'segmented',
     choices: [
       ['off', 'Full (1×)'],
-      ['half', 'Half (1/2)'],
-      ['third', 'Third (1/3)'],
+      ['balanced', 'Balanced'],
+      ['staggered', 'Staggered Turbo'],
+      ['half', 'Half'],
+      ['third', 'Third'],
     ],
+  },
+  {
+    key: 'rtSkipFar',
+    label: 'Far-Field TLAS Bypass',
+    description:
+      'Bypasses verified 4–10 km far-field TLAS slots (scene1/scene2) in RT shadows, ScreenProbes RTGI, and RaytraceVBuffer (LARP_RT_SKIP_FAR=1, live in F10). Keeps all near-field shadows, cars, interiors, and reflections 100% hardware RT while eliminating expensive far-field BVH walks.',
+    control: 'toggle',
   },
   {
     key: 'downgradeFp16Rt',
@@ -237,10 +246,11 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vrsMode',
     label: 'Variable Rate Shading (VRS)',
     description:
-      'Applies hardware shading rate (LARP_VRS_MODE) to heavy depth-tested 3D passes (volumetrics, particles, smoke, water, transparencies), restoring 1×1 for UI, post-FX, shadows, and G-Buffer. Editable per hash in shader-replace/vrs_hashes.toml.',
+      'Adaptive (Tier-2 SRI) builds a per-frame 16×16 shading rate image from HDR luminance contrast + motion vectors across G-Buffer & 3D passes — keeping sharp edges, faces, and UI at 1×1 while shading flat walls, sky, roads, and fast-moving tiles at 2×1 / 1×2 / 2×2 (LARP_VRS_MODE, live in F10).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
+      ['adaptive', 'Adaptive (Tier 2)'],
       ['1x2', '1×2'],
       ['2x2', '2×2'],
     ],
@@ -659,7 +669,7 @@ export interface SettingSectionGroup {
 }
 
 /** World detail & population: lower to cut CPU load in the city and foliage GPU/FG cost. */
-export const worldFields: string[] = ['foliagePreset', 'rtMaxDist', 'rtFoliage', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['foliagePreset', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Structured Graphics tab groups (chunked for fast visual scanning). */
 export const graphicsSections: SettingSectionGroup[] = [
@@ -668,6 +678,12 @@ export const graphicsSections: SettingSectionGroup[] = [
     title: 'Display & Output',
     subtitle: 'Console target, screen mode, resolution, tearing, VSync, frame cap, and HUD.',
     keys: ['console', 'saveProfile', 'display_mode', 'resolution', 'ultrawide', 'hdr', 'allowTearing', 'vsync', 'frame_rate', 'gamma', 'shadow_lift', 'fov_third_on_foot', 'fov_third_vehicle', 'fov_first_on_foot', 'fov_first_vehicle', 'perfOverlay', 'hidePipelineBanner'],
+  },
+  {
+    id: 'gfx-rt-boosters',
+    title: 'Allan GPU & Ray Tracing Boosters',
+    subtitle: 'Live-switchable in F10 with zero shader rebuild — huge Turing/RTX FPS gains while keeping hardware RT active.',
+    keys: ['vrsMode', 'rtHalfRate', 'rtSkipFar', 'rtMaxDist', 'rtFoliage'],
   },
   {
     id: 'gfx-vram',
@@ -696,8 +712,6 @@ export const graphicsSections: SettingSectionGroup[] = [
       'rtBypassGiIntensity',
       'rtBypassHdrClamp',
       'skipRtBuild',
-      'rtHalfRate',
-      'vrsMode',
       'downgradeFp16Rt',
       'asyncCompute',
       'neuralDenoiser',
@@ -759,8 +773,6 @@ export const experimentalSettingKeys = new Set<string>([
   'asyncCompute',
   'downgradeFp16Rt',
   'rtBypass',
-  'rtHalfRate',
-  'vrsMode',
   'neuralDenoiser',
   'framePacing',
   'xessFrameGeneration',

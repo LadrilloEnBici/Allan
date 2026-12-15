@@ -375,6 +375,9 @@ pub(crate) struct State {
     index: IndexView,
     /// Bound render target and depth resources, for their host states.
     targets: Vec<usize>,
+    /// Dimensions (`[width, height]`) of the first live bound render target (0 if none),
+    /// used by Tier-2 Adaptive VRS to match the screen-space Shading Rate Image resolution.
+    targets_size: [u32; 2],
     depth: usize,
     /// The bound targets as one number, for the zones of the card's time
     /// (`crate::cardzones::mark`): another set, another zone.
@@ -535,9 +538,9 @@ pub(crate) struct State {
     /// the fed heap copy, avoiding redundant `Shadow::refresh` calls on
     /// subsequent `BYTES_IN_HEAP` / fed-heap constant entries in release builds.
     fed_held: (u64, usize),
-    /// `(list.id(), D3D12_SHADING_RATE.0)` last applied on the host command list
-    /// (`crate::vrs`); `0` (`1x1`) is the D3D12 default on every fresh list.
-    vrs_state: (u64, i32),
+    /// `(list.id(), D3D12_SHADING_RATE.0, sri_raw_ptr)` last applied on the host
+    /// command list (`crate::vrs`); `(0, 0, 0)` is the `1x1` no-SRI D3D12 default.
+    vrs_state: (u64, i32, usize),
     /// `HostList::id` for which `kept_ptrs`, `noted_pipelines`, and `kept_unk` apply (`larpcity/larp#4234`).
     kept_list: u64,
     /// Raw COM pointers already kept on `kept_list`.
@@ -2749,6 +2752,7 @@ impl State {
             vertex,
             index,
             targets,
+            targets_size,
             depth,
             targets_key,
             depth_state,
@@ -2824,6 +2828,7 @@ impl State {
         *vertex = [VertexView::default(); 32];
         *index = IndexView::default();
         targets.reuse();
+        *targets_size = [0, 0];
         *depth = 0;
         *targets_key = 0;
         *depth_state = 0;
@@ -2892,7 +2897,7 @@ impl State {
         input_copies.clear();
         *rect_indirect_cache = None;
         *fed_held = (0, 0);
-        *vrs_state = (0, 0);
+        *vrs_state = (0, 0, 0);
         *kept_list = 0;
         kept_ptrs.clear();
         noted_pipelines.clear();
@@ -3281,6 +3286,7 @@ impl State {
         CELLS_READ.with(|c| c.set((0, 0, 0)));
         self.targets_noted = None;
         self.targets.clear();
+        self.targets_size = [0, 0];
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
         let collect_rr = crate::rr::gbuffer::active();
@@ -3307,6 +3313,11 @@ impl State {
             if collect_rr {
                 let fmt = record.desc().map_or(0, |d| d.Format.0 as u32);
                 gb_slots.push((record.resource as usize, fmt));
+            }
+            if self.targets.is_empty() {
+                // SAFETY: `texture` is a live host render target texture.
+                let desc = unsafe { texture.GetDesc() };
+                self.targets_size = [desc.Width as u32, desc.Height];
             }
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
@@ -3452,6 +3463,7 @@ impl State {
     /// fixed-function replay until [`Self::flush_replay`] before a graphics draw.
     fn mark_replay_needed(&mut self, dirty_targets: bool) {
         self.rect_indirect_cache = None;
+        self.vrs_state = (0, 0, 0);
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
@@ -3682,24 +3694,49 @@ impl State {
             return false;
         }
         self.targets_used(list);
-        if crate::vrs::active() {
+        let list_id = list.id();
+        let vrs_was_set = self.vrs_state.0 == list_id && (self.vrs_state.1 != D3D12_SHADING_RATE_1X1.0 || self.vrs_state.2 != 0);
+        if crate::vrs::active() || vrs_was_set {
             let ps_hash = p
                 .stages
                 .iter()
                 .find(|s| s.shader.stage == "pixel")
                 .map(|s| s.shader.hash.as_str());
-            let desired = crate::vrs::rate_for_draw(ps_hash, self.targets.len(), self.depth != 0);
-            let list_id = list.id();
-            let current = if self.vrs_state.0 == list_id {
-                self.vrs_state.1
+            let (cur_rate, cur_sri) = if self.vrs_state.0 == list_id {
+                (self.vrs_state.1, self.vrs_state.2)
             } else {
-                D3D12_SHADING_RATE_1X1.0
+                (D3D12_SHADING_RATE_1X1.0, 0)
             };
-            if desired.0 != current {
-                // SAFETY: `list7` inherits `ID3D12GraphicsCommandList5::RSSetShadingRate`,
-                // and `vrs::active()` verified VRS Tier 1+ support on the host device.
-                unsafe { list.list7.RSSetShadingRate(desired, None) };
-                self.vrs_state = (list_id, desired.0);
+            match crate::vrs::decide_draw(ps_hash, self.targets.len(), self.depth != 0, self.targets_size) {
+                crate::vrs::DrawVrs::AdaptiveSri(sri) => {
+                    let sri_ptr = sri.as_raw() as usize;
+                    if cur_sri != sri_ptr || cur_rate != D3D12_SHADING_RATE_1X1.0 {
+                        const COMBINERS: [D3D12_SHADING_RATE_COMBINER; 2] = [
+                            D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
+                            D3D12_SHADING_RATE_COMBINER_OVERRIDE,
+                        ];
+                        list.keep(&sri);
+                        // SAFETY: `vrs::decide_draw` only returns `AdaptiveSri` on Tier 2 GPUs
+                        // with a valid `SHADING_RATE_SOURCE` texture matching `self.targets_size`.
+                        unsafe {
+                            list.list7.RSSetShadingRateImage(&sri);
+                            list.list7.RSSetShadingRate(D3D12_SHADING_RATE_1X1, Some(COMBINERS.as_ptr()));
+                        }
+                        self.vrs_state = (list_id, D3D12_SHADING_RATE_1X1.0, sri_ptr);
+                    }
+                }
+                crate::vrs::DrawVrs::Flat(desired) => {
+                    if cur_sri != 0 {
+                        // SAFETY: unbinds the Tier-2 Shading Rate Image before flat/1x1 passes.
+                        unsafe { list.list7.RSSetShadingRateImage(None) };
+                    }
+                    if desired.0 != cur_rate || cur_sri != 0 {
+                        // SAFETY: `list7` inherits `ID3D12GraphicsCommandList5::RSSetShadingRate`,
+                        // and VRS Tier 1+ support was verified before non-1x1 rates are returned.
+                        unsafe { list.list7.RSSetShadingRate(desired, None) };
+                        self.vrs_state = (list_id, desired.0, 0);
+                    }
+                }
             }
         }
         #[cfg(feature = "diagnostics")]

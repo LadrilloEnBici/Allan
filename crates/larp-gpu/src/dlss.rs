@@ -1670,6 +1670,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
         let fov = read(desc, 0x1A4);
         let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+        crate::vrs::update_adaptive_sri(list, state, color, vectors, render, scale);
         let mut rc_ran = false;
         let mut color = color;
         let mut run_rc = |list: &crate::host::HostList, state: &mut crate::draw::State, cur: *mut c_void| -> *mut c_void {
