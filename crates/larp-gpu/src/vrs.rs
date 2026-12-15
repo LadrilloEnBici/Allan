@@ -408,12 +408,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // Ultrawide-aware perceptual foveated periphery weighting: keeps the central
     // 65% focal region at 1.0x full sensitivity (faces, crosshairs, road ahead,
-    // signs) while gently relaxing contrast thresholds up to 1.40x in the outer
-    // 20% screen periphery where fast passing buildings and streets sit.
+    // signs, car windows) while gently relaxing contrast thresholds up to 1.28x
+    // in the outer 20% screen periphery where fast passing buildings sit.
     float2 uv = (float2(tid.xy) + 0.5) / max(float2(float(g_sri_w), float(g_sri_h)), float2(1.0, 1.0));
     float ecc = length((uv - float2(0.5, 0.5)) * float2(1.15, 0.95));
-    float periph = 1.0 + smoothstep(0.36, 0.62, ecc) * 0.40;
-    float aggr = clamp(g_aggression, 0.75, 2.0) * periph;
+    float periph = 1.0 + smoothstep(0.38, 0.64, ecc) * 0.28;
+    float aggr = clamp(g_aggression, 0.75, 1.55) * periph;
 
     // Motion-adaptive perceptual thresholds: static sharp edges stay 1x1,
     // flat surfaces (sky, roads, walls, shadows) & fast camera motion scale up to 2x2.
@@ -798,7 +798,7 @@ pub(crate) fn update_adaptive_sri(
         },
     };
 
-    let aggression = (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 2.0);
+    let aggression = (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.55);
     let params = SriParams {
         render_w: render[0],
         render_h: render[1],
@@ -959,7 +959,7 @@ pub fn status() -> String {
     } else if m.is_adaptive() && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
         let frames = SRI_FRAMES.load(Ordering::Relaxed);
         let tag = if m == Mode::AdaptiveCity { "City SRI" } else { "Adaptive SRI" };
-        let aggr = (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 2.0);
+        let aggr = (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 1.55);
         format!(
             "Tier-2 {tag} ({}x{} · {:.2}x · {} draws · {} frames)",
             HOST_TILE_SIZE.load(Ordering::Relaxed),

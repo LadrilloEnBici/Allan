@@ -861,7 +861,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "rt_half_rate",
         page: Page::Allan,
         label: "RT Phase Scheduler",
-        about: "Balanced: near RT shadows 100%, RTGI & reflections alternate. Staggered: shadows vs GI/reflections alternate (flat frametimes).",
+        about: "Balanced (artifact-free): half-rates persistent IrradianceCache probes + HW-opaque foliage while keeping reflections & shadows 100%. Staggered/Half/Third: experimental.",
         target: Target::RtHalfRate,
         choices: &[
             c("off", 0.0),

@@ -1,21 +1,23 @@
-//! Temporal & Phase-Staggered Ray Tracing Scheduler (`LARP_RT_HALF_RATE=off|balanced|staggered|half|third`).
+//! Temporal & Artifact-Free Ray Tracing Scheduler (`LARP_RT_HALF_RATE=off|balanced|staggered|half|third`).
 //!
 //! On 8 GB Turing GPUs (RTX 2060 SUPER, 34 Gen-1 RT Cores), screen-space
 //! ray-traced shadows, global illumination, and reflections dominate GPU frame time.
 //!
-//! - **`balanced` (Phase-Staggered, Zero Shadow Lag)**:
-//!   Direct near RT shadows run **every frame (100%)**. Heavy indirect passes are
-//!   split evenly across alternating frames: even frames run **RTGI**
-//!   (`ScreenProbes` + `IrradianceCache` + `DeferredGather`), odd frames run
-//!   **RT Reflections** (`RaytraceVBuffer` + `PPR`) and **Distant RT Shadows**.
-//!   Eliminates the 20+ ms alternating frame-time judder of whole-frame half-rate
-//!   while keeping hardware RT 100% active and temporally smooth.
-//! - **`staggered` (Phase-Staggered Turbo, Maximum Flat FPS)**:
-//!   Even frames trace **RT Shadows** (near + distant); odd frames trace
-//!   **RTGI + RT Reflections**. Cuts ~45–50% of RT Core work every frame with
-//!   flat frame pacing so DLSS Frame Generation never resets its frame timer.
+//! - **`balanced` (Artifact-Free World-Probe Half-Rate + HW-Opaque RT Boost)**:
+//!   RAGE 9's `RaytraceVBuffer_*`, `ScreenProbes_TraceRays_*`, and tiled RT shadow
+//!   passes write transient `AliasPool` V-Buffers / shader-binning queues consumed
+//!   immediately on the same frame — skipping those dispatches leaves aliased
+//!   memory that shows up as black rectangles on glass and `16×16` blocky road
+//!   reflections. `Balanced` therefore runs all transient V-Buffer & shadow passes
+//!   **100% every frame** (pair with `rt.rs` HW-Opaque RT acceleration & Far-TLAS
+//!   Zero-Build Bypass for huge zero-artifact FPS gains), while throttling **only**
+//!   persistent multi-frame world-space `IrradianceCache` & `DeferredGather` probe
+//!   updates to half-rate — zero blocks, zero black glass, zero flicker.
+//! - **`staggered` (Experimental Aggressive Stagger)**:
+//!   Alternates RT shadows (even) vs RTGI + RT reflections (odd). Maximum FPS,
+//!   may show transient reflection/GI tiling on aliased V-Buffers.
 //! - **`half` / `third`**:
-//!   Legacy whole-frame half/third-rate throttling (kept for compatibility).
+//!   Legacy whole-frame half/third-rate throttling (experimental).
 //!
 //! Safety gates:
 //! - Never skips during startup warmup (first 120 frames) or for 8 frames after
@@ -69,15 +71,17 @@ impl Mode {
 /// Verified GTA VI RT compute shader family classification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RtFamily {
-    /// Direct near RT shadow passes (every frame in `Balanced`, Phase 0 in `Staggered`).
+    /// Direct near RT shadow passes (transient tiled outputs — never skipped in `Balanced`).
     NearShadow,
-    /// Distant / far-only RT shadow passes (Phase 1 in `Balanced`, Phase 0 in `Staggered`).
+    /// Distant RT shadow passes (transient tiled outputs — never skipped in `Balanced`; use Far-TLAS Bypass).
     DistantShadow,
-    /// Screen-Space Radiance Probes & Irradiance Cache RTGI (Phase 0 in `Balanced`, Phase 1 in `Staggered`).
-    Rtgi,
-    /// RT V-Buffer Reflections & PPR (Phase 1 in `Balanced`, Phase 1 in `Staggered`).
-    Reflection,
-    /// Any unlisted RTAS shader (deterministically balanced across phases by hash parity).
+    /// Persistent world-space Irradiance Cache & DeferredGather probes (100% artifact-free at half-rate in `Balanced`).
+    PersistentProbe,
+    /// Transient AliasPool ScreenProbes ray-binning / shader-binning passes (never skipped in `Balanced`).
+    ScreenProbesVBuffer,
+    /// Transient AliasPool RT Reflections V-Buffer / PPR passes (never skipped in `Balanced`).
+    ReflectionVBuffer,
+    /// Any unlisted RTAS shader (kept running in `Balanced`; balanced by parity in experimental `Staggered`).
     Other(u64),
 }
 
@@ -120,7 +124,14 @@ fn classify_rt_pass(hash: &str) -> RtFamily {
         | "b1e1f8b58b12a8bb"
         | "881646f629ed5b13" => RtFamily::DistantShadow,
 
-        // RTGI: Screen Probes, Irradiance Cache, Deferred Gather
+        // Persistent world-space Irradiance Cache & DeferredGather probes (safe to half-rate without AliasPool garbage)
+        "a74a0746279f960d"
+        | "b58eb3ca6ee46427"
+        | "f607780aa8e502d0"
+        | "be1e7049f0bd75d0"
+        | "c44697c4f620d86e" => RtFamily::PersistentProbe,
+
+        // Transient ScreenProbes ray-binning / shader-binning V-Buffer passes
         "0f9382de73901605"
         | "306e8053bb5c7b83"
         | "3adb6fc86da11a5b"
@@ -128,14 +139,9 @@ fn classify_rt_pass(hash: &str) -> RtFamily {
         | "ca91c1392fd098a4"
         | "d5f6125b52723fc9"
         | "f22a76fcb967ee59"
-        | "f76abe011ea678b3"
-        | "a74a0746279f960d"
-        | "b58eb3ca6ee46427"
-        | "f607780aa8e502d0"
-        | "be1e7049f0bd75d0"
-        | "c44697c4f620d86e" => RtFamily::Rtgi,
+        | "f76abe011ea678b3" => RtFamily::ScreenProbesVBuffer,
 
-        // RT Reflections / V-Buffer / PPR
+        // Transient RT Reflections V-Buffer / PPR passes
         "08e50a381bf0a55d"
         | "0fa0a1fcb90a8d21"
         | "381ef16494cc782d"
@@ -145,7 +151,7 @@ fn classify_rt_pass(hash: &str) -> RtFamily {
         | "3592426e3e9142d8"
         | "aeb93e0888250bd3"
         | "36f04a4ed0ad1d9b"
-        | "be59cd593738e557" => RtFamily::Reflection,
+        | "be59cd593738e557" => RtFamily::ReflectionVBuffer,
 
         _ => {
             let parity = hash.bytes().fold(0u8, u8::wrapping_add) & 1;
@@ -159,17 +165,22 @@ fn should_skip_for_mode(mode: Mode, hash: &str, frame: u64) -> bool {
     match mode {
         Mode::Off => false,
         Mode::Balanced => match classify_rt_pass(hash) {
-            // Keep direct near RT shadows at 100% every frame (zero shadow lag).
-            RtFamily::NearShadow => false,
-            // Even frames: RTGI runs. Odd frames: RT Reflections + Distant Shadows run.
-            RtFamily::Rtgi => phase != 0,
-            RtFamily::Reflection | RtFamily::DistantShadow => phase != 1,
-            RtFamily::Other(p) => phase != p,
+            // Artifact-free: ONLY throttle persistent world-space IrradianceCache / DeferredGather probes.
+            // Transient AliasPool V-Buffers (RaytraceVBuffer, ScreenProbes, Shadows) ALWAYS run 100%
+            // every frame so bus glass, specular roads, and shadows never see stale/unwritten tiles.
+            RtFamily::PersistentProbe => phase != 0,
+            RtFamily::NearShadow
+            | RtFamily::DistantShadow
+            | RtFamily::ScreenProbesVBuffer
+            | RtFamily::ReflectionVBuffer
+            | RtFamily::Other(_) => false,
         },
         Mode::Staggered => match classify_rt_pass(hash) {
-            // Even frames: all RT shadows. Odd frames: RTGI + RT reflections.
+            // Experimental aggressive stagger: RT shadows (even) vs GI + reflections (odd).
             RtFamily::NearShadow | RtFamily::DistantShadow => phase != 0,
-            RtFamily::Rtgi | RtFamily::Reflection => phase != 1,
+            RtFamily::PersistentProbe
+            | RtFamily::ScreenProbesVBuffer
+            | RtFamily::ReflectionVBuffer => phase != 1,
             RtFamily::Other(p) => phase != p,
         },
         Mode::Half => (frame % 2) != 0,
@@ -338,9 +349,11 @@ pub(crate) fn should_skip_dispatch(
     if cfg.is_some_and(|c| c.exclude.contains(hash)) {
         return false;
     }
-    // Safe 3D volumetric/cloud froxel half-rate: strictly targets non-RTAS 3D
-    // volume-writing compute dispatches (z >= 8) that RAGE 9 reprojects temporally.
-    if (volumetrics_half_rate() || crate::governor::promote_volumetrics_half())
+    // Safe 3D volumetric/cloud froxel half-rate: strictly opt-in via explicit
+    // LARP_VOLUMETRICS_HALF_RATE (never auto-promoted by the governor because
+    // RAGE 9's cloud froxel textures live in AliasPool and skipping odd frames
+    // causes colorful rainbow cloud fringes).
+    if volumetrics_half_rate()
         && !has_rtas
         && stores_images
         && grid[2] >= 8
@@ -448,25 +461,31 @@ mod tests {
         assert_eq!(Mode::parse("third"), Mode::Third);
 
         let shadow = "1250dc0656b3c091"; // RTShadowTrace32TemporalHQ_Tiled
-        let rtgi = "306e8053bb5c7b83"; // ScreenProbes_TraceRays_WithFar
-        let refl = "8e5d070d8d4793ea"; // RaytraceVBuffer_WithFar
+        let probe = "b58eb3ca6ee46427"; // IrradianceCache_GatherVBuffer_WithFar (persistent world cache)
+        let sp_vb = "306e8053bb5c7b83"; // ScreenProbes_TraceRays_WithFar (transient AliasPool V-Buffer)
+        let refl = "8e5d070d8d4793ea"; // RaytraceVBuffer_WithFar (transient AliasPool V-Buffer)
         let dist = "17829ac71aab4e8d"; // CS_RTDistantShadowTrace
 
-        // Balanced: near shadows run EVERY frame; RTGI runs even; Reflections+Distant run odd.
+        // Balanced (100% artifact-free): ONLY half-rates persistent world-space IrradianceCache probes;
+        // transient AliasPool V-Buffers (RaytraceVBuffer, ScreenProbes) & shadows NEVER skip.
         assert!(!should_skip_for_mode(Mode::Balanced, shadow, 0));
         assert!(!should_skip_for_mode(Mode::Balanced, shadow, 1));
-        assert!(!should_skip_for_mode(Mode::Balanced, rtgi, 0));
-        assert!(should_skip_for_mode(Mode::Balanced, rtgi, 1));
-        assert!(should_skip_for_mode(Mode::Balanced, refl, 0));
+        assert!(!should_skip_for_mode(Mode::Balanced, probe, 0));
+        assert!(should_skip_for_mode(Mode::Balanced, probe, 1));
+        assert!(!should_skip_for_mode(Mode::Balanced, sp_vb, 0));
+        assert!(!should_skip_for_mode(Mode::Balanced, sp_vb, 1));
+        assert!(!should_skip_for_mode(Mode::Balanced, refl, 0));
         assert!(!should_skip_for_mode(Mode::Balanced, refl, 1));
-        assert!(should_skip_for_mode(Mode::Balanced, dist, 0));
+        assert!(!should_skip_for_mode(Mode::Balanced, dist, 0));
         assert!(!should_skip_for_mode(Mode::Balanced, dist, 1));
 
-        // Staggered Turbo: Shadows on even frames, RTGI+Reflections on odd frames (flat pacing!).
+        // Staggered (experimental): Shadows on even frames, GI+Reflections on odd frames.
         assert!(!should_skip_for_mode(Mode::Staggered, shadow, 0));
         assert!(should_skip_for_mode(Mode::Staggered, shadow, 1));
-        assert!(should_skip_for_mode(Mode::Staggered, rtgi, 0));
-        assert!(!should_skip_for_mode(Mode::Staggered, rtgi, 1));
+        assert!(!should_skip_for_mode(Mode::Staggered, dist, 0));
+        assert!(should_skip_for_mode(Mode::Staggered, dist, 1));
+        assert!(should_skip_for_mode(Mode::Staggered, sp_vb, 0));
+        assert!(!should_skip_for_mode(Mode::Staggered, sp_vb, 1));
         assert!(should_skip_for_mode(Mode::Staggered, refl, 0));
         assert!(!should_skip_for_mode(Mode::Staggered, refl, 1));
     }

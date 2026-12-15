@@ -243,9 +243,13 @@ fn manual_rt_foliage_mode() -> u32 {
     active
 }
 
-/// Effective selective RT foliage mode (max of manual setting and Big-City GPU Governor).
+/// Effective selective RT foliage mode (max of manual setting, Big-City GPU Governor,
+/// and artifact-free `Balanced` RT Scheduler HW-opaque acceleration).
 fn rt_foliage_mode() -> u32 {
-    manual_rt_foliage_mode().max(crate::governor::foliage_mode())
+    let balanced_boost = u32::from(crate::rt_throttle::mode() == crate::rt_throttle::Mode::Balanced);
+    manual_rt_foliage_mode()
+        .max(crate::governor::foliage_mode())
+        .max(balanced_boost)
 }
 
 /// Updates selective RT foliage mode live (`0` off, `1` HW-opaque >6m, `2` City cull >12m).
@@ -5394,12 +5398,12 @@ void main(uint3 id : SV_DispatchThreadID) {
             if (max_dist_sq > 0.0 && dist_sq > max_dist_sq) {
                 culled = true;
             } else if (max_scale_sq <= 2.25) {
-                if (max_dist_sq > 0.0 && fwd_valid != 0u && dist_sq > 324.0) {
-                    // Beyond 18m, cull small props strictly behind the camera (>110 deg off forward)
-                    // while preserving nearby geometry for indoor mirrors and rear-cast shadows.
+                if (max_dist_sq > 0.0 && fwd_valid != 0u && dist_sq > 196.0) {
+                    // Beyond 14m, cull small props strictly behind the camera (>107 deg off forward)
+                    // while preserving nearby cars, glass, mirrors & rear-cast shadows.
                     float3 fwd = float3(asfloat(fwd_x_bits), asfloat(fwd_y_bits), asfloat(fwd_z_bits));
                     float3 v = (d_world <= d_rel) ? diff : pos;
-                    if (dot(v, fwd) < -0.35 * sqrt(dist_sq)) {
+                    if (dot(v, fwd) < -0.30 * sqrt(dist_sq)) {
                         culled = true;
                     }
                 }
@@ -5411,12 +5415,12 @@ void main(uint3 id : SV_DispatchThreadID) {
                     float opaque_thresh = (foliage_mode == 2u) ? 16.0 : ((foliage_mode == 1u) ? 36.0 : 400.0);
                     if ((foliage_mode > 0u || max_dist_sq > 0.0) && dist_sq > opaque_thresh) {
                         // Force small props/foliage opaque (clearing FORCE_NON_OPAQUE) so
-                        // RT Cores resolve them in hardware without Any-Hit shaders.
+                        // RT Cores resolve them in hardware without slow software Any-Hit loops.
                         d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
                     }
                 }
-            } else if (foliage_mode > 0u && dist_sq > 900.0) {
-                // Distant scaled foliage/prop clusters (>30m): force hardware-opaque to skip Any-Hit.
+            } else if (foliage_mode > 0u && dist_sq > 225.0) {
+                // Distant scaled foliage/prop clusters (>15m): force hardware-opaque to skip Any-Hit.
                 d3.y = (d3.y & ~0x08000000u) | 0x04000000u;
             }
         }

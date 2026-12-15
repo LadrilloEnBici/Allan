@@ -235,7 +235,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtHalfRate',
     label: 'RT Phase Scheduler',
     description:
-      'Balanced keeps near RT shadows at 100% while alternating RTGI & reflections. Staggered alternates shadows vs GI/reflections for flat FPS (live in F10).',
+      'Balanced (artifact-free) half-rates persistent world IrradianceCache probes + HW-opaque foliage while keeping glass reflections & shadows 100%. Staggered/Half/Third are experimental.',
     control: 'segmented',
     choices: [
       ['off', 'Full'],

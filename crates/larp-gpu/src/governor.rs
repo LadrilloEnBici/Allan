@@ -263,13 +263,13 @@ pub(crate) fn tlas_max_dist_sq() -> f32 {
 }
 
 fn tlas_dist_sq_for(m: Mode, p: f32) -> f32 {
-    if m == Mode::Off || p < 0.15 {
+    if m == Mode::Off || p < 0.12 {
         return 0.0;
     }
-    let t = ((p - 0.15) / 0.85).clamp(0.0, 1.0);
+    let t = ((p - 0.12) / 0.88).clamp(0.0, 1.0);
     let (hi, lo) = match m {
-        Mode::Auto => (150.0f32, 55.0f32),
-        Mode::City => (125.0f32, 42.0f32),
+        Mode::Auto => (140.0f32, 48.0f32),
+        Mode::City => (115.0f32, 38.0f32),
         Mode::Off => return 0.0,
     };
     let meters = hi + (lo - hi) * t;
@@ -290,18 +290,18 @@ fn foliage_mode_for(m: Mode, p: f32) -> u32 {
     match m {
         Mode::Off => 0,
         Mode::Auto => {
-            if p >= 0.85 {
+            if p >= 0.65 {
                 2
-            } else if p >= 0.25 {
+            } else if p >= 0.12 {
                 1
             } else {
                 0
             }
         }
         Mode::City => {
-            if p >= 0.60 {
+            if p >= 0.45 {
                 2
-            } else if p >= 0.20 {
+            } else if p >= 0.10 {
                 1
             } else {
                 0
@@ -310,7 +310,7 @@ fn foliage_mode_for(m: Mode, p: f32) -> u32 {
     }
 }
 
-/// Governor multiplier for VRS Tier-2 SRI perceptual contrast thresholds (`1.0..=1.65`).
+/// Governor multiplier for VRS Tier-2 SRI perceptual contrast thresholds (`1.0..=1.48`).
 pub(crate) fn vrs_aggression() -> f32 {
     let m = mode();
     if m == Mode::Off {
@@ -326,8 +326,8 @@ fn vrs_aggression_for(m: Mode, p: f32) -> f32 {
     }
     let t = ((p - 0.20) / 0.80).clamp(0.0, 1.0);
     let max_boost = match m {
-        Mode::Auto => 0.50f32,
-        Mode::City => 0.65f32,
+        Mode::Auto => 0.38f32,
+        Mode::City => 0.48f32,
         Mode::Off => 0.0,
     };
     1.0 + max_boost * t
@@ -363,23 +363,18 @@ pub(crate) fn promote_skip_far() -> bool {
     }
 }
 
-/// Whether the governor promotes 3D volumetric/cloud froxel half-rate throttling.
+/// Never auto-promote 3D volumetric half-rate: RAGE 9's cloud froxel textures
+/// live in AliasPool, so skipping odd frames corrupts scattering transmittance
+/// into neon purple/green/magenta cloud fringes.
 #[inline]
+#[allow(dead_code)]
 pub(crate) fn promote_volumetrics_half() -> bool {
-    let m = mode();
-    if m == Mode::Off {
-        return false;
-    }
-    let p = f32::from_bits(PRESSURE_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-    match m {
-        Mode::Auto => p >= 0.45,
-        Mode::City => p >= 0.30,
-        Mode::Off => false,
-    }
+    false
 }
 
-/// Optionally promotes the RT Phase Scheduler under sustained Downtown GPU saturation,
-/// never downgrading an explicit stricter user mode (`Half` / `Third`).
+/// Optionally promotes the artifact-free `Balanced` IrradianceCache half-rate
+/// mode under sustained Downtown GPU load. Never promotes `Staggered` (which
+/// skips transient AliasPool V-Buffers) and never weakens an explicit user mode.
 pub(crate) fn promote_rt_mode(user: crate::rt_throttle::Mode) -> crate::rt_throttle::Mode {
     let m = mode();
     if m == Mode::Off {
@@ -394,16 +389,14 @@ fn promote_rt_mode_for(m: Mode, p: f32, user: crate::rt_throttle::Mode) -> crate
     match m {
         Mode::Off => user,
         Mode::Auto => {
-            if p >= 0.75 && user == RtMode::Off {
+            if p >= 0.55 && user == RtMode::Off {
                 RtMode::Balanced
             } else {
                 user
             }
         }
         Mode::City => {
-            if p >= 0.88 && matches!(user, RtMode::Off | RtMode::Balanced) {
-                RtMode::Staggered
-            } else if p >= 0.60 && user == RtMode::Off {
+            if p >= 0.40 && user == RtMode::Off {
                 RtMode::Balanced
             } else {
                 user
@@ -504,21 +497,22 @@ mod tests {
         assert_eq!(tlas_dist_sq_for(Mode::Auto, 0.0), 0.0);
         let d_mid = tlas_dist_sq_for(Mode::Auto, 0.5).sqrt();
         let d_hi = tlas_dist_sq_for(Mode::Auto, 1.0).sqrt();
-        assert!(d_mid > d_hi && (d_hi - 55.0).abs() < 0.1);
-        assert!((tlas_dist_sq_for(Mode::City, 1.0).sqrt() - 42.0).abs() < 0.1);
+        assert!(d_mid > d_hi && (d_hi - 48.0).abs() < 0.1);
+        assert!((tlas_dist_sq_for(Mode::City, 1.0).sqrt() - 38.0).abs() < 0.1);
 
-        assert_eq!(foliage_mode_for(Mode::Auto, 0.1), 0);
-        assert_eq!(foliage_mode_for(Mode::Auto, 0.5), 1);
-        assert_eq!(foliage_mode_for(Mode::Auto, 0.9), 2);
+        assert_eq!(foliage_mode_for(Mode::Auto, 0.05), 0);
+        assert_eq!(foliage_mode_for(Mode::Auto, 0.40), 1);
+        assert_eq!(foliage_mode_for(Mode::Auto, 0.80), 2);
 
         assert!((vrs_aggression_for(Mode::Auto, 0.0) - 1.0).abs() < 1e-5);
-        assert!((vrs_aggression_for(Mode::Auto, 1.0) - 1.50).abs() < 1e-4);
-        assert!((vrs_aggression_for(Mode::City, 1.0) - 1.65).abs() < 1e-4);
+        assert!((vrs_aggression_for(Mode::Auto, 1.0) - 1.38).abs() < 1e-4);
+        assert!((vrs_aggression_for(Mode::City, 1.0) - 1.48).abs() < 1e-4);
 
-        // Promotes Off -> Balanced in Auto, Off/Balanced -> Staggered in City, never weakens Half.
+        // Promotes Off -> artifact-free Balanced only (never unsafe Staggered or Volumetrics); never weakens Half/Third.
+        assert!(!promote_volumetrics_half());
         assert_eq!(promote_rt_mode_for(Mode::Auto, 0.80, RtMode::Off), RtMode::Balanced);
         assert_eq!(promote_rt_mode_for(Mode::Auto, 0.80, RtMode::Half), RtMode::Half);
-        assert_eq!(promote_rt_mode_for(Mode::City, 0.92, RtMode::Balanced), RtMode::Staggered);
+        assert_eq!(promote_rt_mode_for(Mode::City, 0.92, RtMode::Balanced), RtMode::Balanced);
         assert_eq!(promote_rt_mode_for(Mode::City, 0.92, RtMode::Third), RtMode::Third);
     }
 }
