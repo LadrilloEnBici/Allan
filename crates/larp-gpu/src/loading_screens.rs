@@ -449,11 +449,18 @@ pub fn set_ui_active(open: bool) {
     }
 }
 
+/// Whether the 3D world has started rendering.
+#[inline]
+pub(crate) fn world_entered() -> bool {
+    WORLD_ENTERED.load(Ordering::Relaxed)
+}
+
 /// Called once the 3D world renders its first frame (e.g. DLSS/FSR world
 /// dispatch or G-buffer match). Permanently hides the custom loading screen
 /// and releases all GPU slide textures, pipelines, and descriptor heaps.
 pub fn mark_world_entered() {
     if !WORLD_ENTERED.swap(true, Ordering::AcqRel) {
+        crate::overlay::hide_top();
         if let Ok(mut guard) = STATE.lock() {
             guard.slides.clear();
             guard.pass = None;

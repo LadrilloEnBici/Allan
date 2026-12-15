@@ -1253,6 +1253,7 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
+        let mut ready_shown = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
@@ -1274,13 +1275,27 @@ fn progress() {
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
+                    let in_world = crate::loading_screens::world_entered();
                     if shown.take().is_some() {
+                        if !hide_banner && !in_world {
+                            crate::overlay::show_at_top(ready_to_start_panel());
+                            ready_shown = true;
+                        } else {
+                            crate::overlay::hide_top();
+                            ready_shown = false;
+                        }
+                    } else if !hide_banner && !in_world && !ready_shown && crate::loading_screens::active() {
+                        crate::overlay::show_at_top(ready_to_start_panel());
+                        ready_shown = true;
+                    } else if ready_shown && in_world {
                         crate::overlay::hide_top();
+                        ready_shown = false;
                     }
                     continue;
                 }
             } else {
                 empty_since = None;
+                ready_shown = false;
             }
             if !hide_banner && (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
                 shown = Some((made, of));
@@ -1292,6 +1307,24 @@ fn progress() {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         HOLD.store(false, Ordering::Relaxed);
         AVAILABLE.notify_all();
+    }
+}
+
+/// Shown on the loading screen once startup pipelines have finished so the
+/// player knows the title is ready for input to begin loading the world.
+fn ready_to_start_panel() -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    const COLUMNS: u16 = 44;
+    let prompt = "Press A / Enter to start";
+    Panel {
+        columns: COLUMNS,
+        rows: vec![Row {
+            band: Band::Plain,
+            spans: vec![
+                Span { column: 0, text: "Pipelines ready".into(), tone: Tone::Text },
+                Span { column: COLUMNS - prompt.len() as u16, text: prompt.into(), tone: Tone::Value },
+            ],
+        }],
     }
 }
 

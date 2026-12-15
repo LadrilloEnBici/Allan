@@ -290,6 +290,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT_MAX_DIST",
     "LARP_RT_FOLIAGE",
     "LARP_IGPU_OFFLOAD",
+    "LARP_NO_MODS",
     "LARP_SMALL_PC_HEAPS",
     "LARP_SUBRENDER_WORKERS",
     "LARP_THREADS_AUTO",
@@ -623,6 +624,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.igpu_offload {
         child.env("LARP_IGPU_OFFLOAD", "1");
+    }
+    if !launch.mods_enabled {
+        child.env("LARP_NO_MODS", "1");
     }
     if launch.async_compute {
         child.env("LARP_SUBRENDER_WORKERS", "5");
@@ -1690,12 +1694,12 @@ mod tests {
             "LARP_RT_FAST_TRACE",
             "LARP_SLFG_NO_CAMERA",
             "LARP_SHADER_OPT",
-            "LARP_NO_MODS",
         ] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+        assert!(is_managed_larp_env("LARP_NO_MODS"));
     }
 }

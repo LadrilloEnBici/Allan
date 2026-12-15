@@ -308,6 +308,10 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
+    (
+        "lossless-scaling",
+        "https://store.steampowered.com/app/993090/Lossless_Scaling/",
+    ),
 ];
 
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
@@ -429,6 +433,178 @@ fn import_profile(state: State<'_, Launcher>, path: String) -> Result<config::Co
     Ok(cfg)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModEntry {
+    file_name: String,
+    display_name: String,
+    kind: String,
+    enabled: bool,
+    size_bytes: u64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModsInfo {
+    dir: String,
+    exists: bool,
+    has_vicehook: bool,
+    mods: Vec<ModEntry>,
+}
+
+fn mods_dir_for(state: &Launcher, config: &Config) -> PathBuf {
+    runtime_root(state, config).join("mods")
+}
+
+fn classify_mod_file(file_name: &str) -> Option<(String, &'static str, bool)> {
+    let lower = file_name.to_ascii_lowercase();
+    for (suffix, kind, enabled) in [
+        (".dll.off", "dll", false),
+        (".asi.off", "asi", false),
+        (".dll.disabled", "dll", false),
+        (".asi.disabled", "asi", false),
+        (".dll", "dll", true),
+        (".asi", "asi", true),
+    ] {
+        if lower.ends_with(suffix) {
+            let base = file_name[..file_name.len() - suffix.len()].to_owned();
+            if base.is_empty() {
+                return None;
+            }
+            return Some((base, kind, enabled));
+        }
+    }
+    None
+}
+
+fn scan_mods(dir: &Path) -> ModsInfo {
+    let exists = dir.is_dir();
+    let mut mods = Vec::new();
+    let mut has_vicehook = false;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some((display_name, kind, enabled)) = classify_mod_file(&file_name) else {
+                continue;
+            };
+            if enabled && file_name.eq_ignore_ascii_case("vicehook.dll") {
+                has_vicehook = true;
+            }
+            let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            mods.push(ModEntry {
+                file_name,
+                display_name,
+                kind: kind.to_owned(),
+                enabled,
+                size_bytes,
+            });
+        }
+    }
+    mods.sort_by(|a, b| {
+        a.display_name
+            .to_ascii_lowercase()
+            .cmp(&b.display_name.to_ascii_lowercase())
+            .then_with(|| a.file_name.cmp(&b.file_name))
+    });
+    ModsInfo {
+        dir: dir.to_string_lossy().into_owned(),
+        exists,
+        has_vicehook,
+        mods,
+    }
+}
+
+#[tauri::command]
+fn list_mods(state: State<'_, Launcher>, config: Config) -> ModsInfo {
+    scan_mods(&mods_dir_for(&state, &config))
+}
+
+#[tauri::command]
+fn toggle_mod(
+    state: State<'_, Launcher>,
+    config: Config,
+    file_name: String,
+    enable: bool,
+) -> Reply<ModsInfo> {
+    reply((|| {
+        ensure!(
+            !file_name.is_empty()
+                && !file_name.contains('/')
+                && !file_name.contains('\\')
+                && !file_name.contains(".."),
+            "Invalid mod file name"
+        );
+        let dir = mods_dir_for(&state, &config);
+        let src = dir.join(&file_name);
+        ensure!(src.is_file(), "Mod file not found: {file_name}");
+        let (base, kind, currently_enabled) =
+            classify_mod_file(&file_name).context("Unsupported mod file extension")?;
+        if currently_enabled != enable {
+            let target_name = if enable {
+                format!("{base}.{kind}")
+            } else {
+                format!("{base}.{kind}.off")
+            };
+            let dst = dir.join(&target_name);
+            ensure!(
+                !dst.exists(),
+                "Cannot rename because {target_name} already exists in mods/"
+            );
+            fs::rename(&src, &dst)
+                .with_context(|| format!("Renaming {file_name} to {target_name}"))?;
+        }
+        Ok(scan_mods(&dir))
+    })())
+}
+
+#[tauri::command]
+fn add_mod(state: State<'_, Launcher>, config: Config, source: PathBuf) -> Reply<ModsInfo> {
+    reply((|| {
+        ensure!(source.is_file(), "Selected mod file does not exist");
+        let file_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Invalid source file name")?;
+        let lower = file_name.to_ascii_lowercase();
+        ensure!(
+            lower.ends_with(".dll") || lower.ends_with(".asi"),
+            "Only .dll and .asi mod files can be added"
+        );
+        let dir = mods_dir_for(&state, &config);
+        fs::create_dir_all(&dir).context("Creating the mods folder")?;
+        let dst = dir.join(file_name);
+        if dst != source {
+            fs::copy(&source, &dst)
+                .with_context(|| format!("Copying {file_name} into {}", dir.display()))?;
+        }
+        Ok(scan_mods(&dir))
+    })())
+}
+
+#[tauri::command]
+fn open_mods_dir(state: State<'_, Launcher>, config: Config) -> Reply<()> {
+    reply((|| {
+        let dir = mods_dir_for(&state, &config);
+        fs::create_dir_all(&dir).context("Creating the mods folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(dir)
+            .spawn()
+            .context("Opening the mods folder")?;
+        Ok(())
+    })())
+}
+
 /// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
 static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
@@ -511,6 +687,10 @@ fn main() {
             import_saves,
             export_profile,
             import_profile,
+            list_mods,
+            toggle_mod,
+            add_mod,
+            open_mods_dir,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

@@ -36,7 +36,7 @@
 //! (`crate::texevents`).
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
@@ -159,45 +159,49 @@ unsafe impl Send for Allocator {}
 // SAFETY: as above.
 unsafe impl Sync for Allocator {}
 
-static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
+// LarpCity #4950: only cache a successfully constructed allocator so a transient
+// creation failure is retried instead of permanently disabling placed textures.
+static ALLOCATOR: OnceLock<Allocator> = OnceLock::new();
+static ALLOCATOR_INIT: Mutex<()> = Mutex::new(());
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     if let Some(a) = ALLOCATOR.get() {
-        return a.as_ref();
+        return Some(a);
     }
-    // Query budget before entering `OnceLock::get_or_init` to avoid any re-entrancy
+    // Query budget before taking the init lock to avoid any re-entrancy
     // through `cardmem::look() -> texheap::bytes()`.
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let block = select_block_size(override_mb.as_deref(), crate::cardmem::tight_budget());
-    ALLOCATOR
-        .get_or_init(|| {
-            // SAFETY: plain queries and object creation; the allocator
-            // holds the device and the adapter it is given.
-            let made = unsafe {
-                (|| -> windows::core::Result<Allocator> {
-                    let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
-                        .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
-                    let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, allocator_flags(), &mut allocator).ok()?;
-                    Ok(Allocator { raw: allocator, block })
-                })()
-            };
-            match made {
-                Ok(allocator) => {
-                    tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
-                         (top block {} MiB)",
-                        block >> 20
-                    );
-                    Some(allocator)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made");
-                    None
-                }
-            }
-        })
-        .as_ref()
+    let _guard = ALLOCATOR_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = ALLOCATOR.get() {
+        return Some(a);
+    }
+    // SAFETY: plain queries and object creation; the allocator holds the device
+    // and the adapter it is given.
+    let made = unsafe {
+        (|| -> windows::core::Result<Allocator> {
+            let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+            let mut allocator = std::ptr::null_mut();
+            larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, allocator_flags(), &mut allocator).ok()?;
+            Ok(Allocator { raw: allocator, block })
+        })()
+    };
+    match made {
+        Ok(allocator) => {
+            tracing::info!(
+                "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
+                 (top block {} MiB)",
+                block >> 20
+            );
+            let _ = ALLOCATOR.set(allocator);
+            ALLOCATOR.get()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "placed textures: allocator creation failed (will retry on next texture)");
+            None
+        }
+    }
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
@@ -263,7 +267,7 @@ pub(crate) fn texture(
 /// textures go lowers the second figure and, as a rule, not the card's
 /// memory in use.
 pub(crate) fn bytes() -> Option<[u64; 2]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { larp_d3d12ma_bytes(allocator.raw, &mut heaps, &mut taken) };
@@ -274,7 +278,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
 /// allocator's heaps (the rest are heaps of one texture); `None` before
 /// the first texture. A pass over the heaps: for a line, not a frame.
 pub(crate) fn blocks() -> Option<[u64; 3]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
@@ -321,7 +325,7 @@ fn select_fragmented_pool(stats: &[(u32, u64, u64, u64, u64)]) -> Option<(u32, u
 /// Picks the most fragmented non-RT D3D12MA texture pool with at least one full
 /// block of reclaimable slack.
 pub(crate) fn pick_fragmented_pool() -> Option<(u32, u64)> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let mut stats = [(0u32, 0u64, 0u64, 0u64, 0u64); DEFRAG_POOLS.len()];
     for (slot, &pool_idx) in stats.iter_mut().zip(&DEFRAG_POOLS) {
         let (mut block_size, mut block_count, mut block_bytes, mut alloc_bytes) = (0, 0, 0, 0);
@@ -344,7 +348,7 @@ pub(crate) fn pick_fragmented_pool() -> Option<(u32, u64)> {
 /// Begins a bounded D3D12MA defragmentation pass on `pool_idx`, returning the
 /// active pass handle and candidate moves (all defaulted to `IGNORE`).
 pub(crate) fn defrag_begin(pool_idx: u32, max_bytes: u64, max_allocs: u32) -> Option<(DefragPass, Vec<DefragCandidate>)> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let cap = max_allocs.clamp(1, 64) as usize;
     let mut moves = vec![DefragCandidate::default(); cap];
     let mut pass_raw = std::ptr::null_mut();
@@ -401,7 +405,7 @@ pub(crate) fn defrag_abort(pass: DefragPass) {
 }
 
 fn defrag_finish(pass: DefragPass, abort: bool) -> DefragStats {
-    let Some(allocator) = ALLOCATOR.get().and_then(|a| a.as_ref()) else {
+    let Some(allocator) = ALLOCATOR.get() else {
         return DefragStats::default();
     };
     let mut stats = DefragStats::default();

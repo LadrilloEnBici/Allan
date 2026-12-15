@@ -12,7 +12,7 @@ export type Language =
   | 'pl'
   | 'tr'
   | 'ko'
-export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
+export type Tab = 'Play' | 'Setup' | 'Settings' | 'ExternalFG' | 'Mods' | 'Runtimes' | 'Console'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -92,6 +92,7 @@ export interface LaunchOptions {
   downgradeFp16Rt: boolean
   asyncCompute: boolean
   scanRtgi: boolean
+  modsEnabled: boolean
 }
 
 export interface Theme {
@@ -165,6 +166,21 @@ export interface Hardware {
   pagefileTotalBytes?: number
   gpus?: GpuInfo[]
   hasIgpu?: boolean
+}
+
+export interface ModEntry {
+  fileName: string
+  displayName: string
+  kind: 'dll' | 'asi' | string
+  enabled: boolean
+  sizeBytes: number
+}
+
+export interface ModsInfo {
+  dir: string
+  exists: boolean
+  hasVicehook: boolean
+  mods: ModEntry[]
 }
 
 export interface ProcessStatus {

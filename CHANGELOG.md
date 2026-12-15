@@ -1,5 +1,12 @@
 # Changelog
 
+## 46.0.0 — External FG (Lossless Scaling) Tab, Mods Manager, Press A Loading Prompt & Texheap Retry Fix
+
+- **Unique to Allan** — Added an **External FG** section in the launcher sidebar with a step-by-step **Lossless Scaling (LSFG 3.0)** & **Dual-GPU / iGPU Offload** guide for laptops and multi-GPU PCs, direct Steam link, live dGPU/iGPU topology detection, and a 1-click **Prepare Allan for Lossless Scaling** button.
+- **Unique to Allan** — Loading screen banner now automatically switches from **Compiling pipelines** to **Pipelines ready · Press A / Enter to start** as soon as startup compilation finishes, then disappears once the world loads.
+- **Allan · Clancy** — Added a **Mods** section in the launcher sidebar to manage `.dll` and `.asi` mods in `mods/` beside `allan.exe`, with per-mod enable/disable switches (`.off` rename), a master **Enable Mod Loader** safe-mode toggle (`LARP_NO_MODS=1`), **Add Mod**, and **Open Folder** (with automatic `ViceHook.dll` detection).
+- **LarpCity** — Retries transient D3D12MA texture-heap allocator initialization failures instead of caching a permanent `None` (`#4950`).
+
 ## 45.0.0 — Selective RT Foliage (City), Xbox Impulse Trigger Rumble, iGPU Offload, About This PC & Profile Sharing
 
 - **Unique to Allan** — Added **Selective RT Foliage (City)** (`Off` / `HW Opaque (>6 m)` / `City Cull (>12 m)`) in Graphics to cut heavy Any-Hit foliage ray tracing cost in dense city areas without touching buildings, roads, or cars (zero shader rebuild).

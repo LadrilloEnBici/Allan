@@ -50,6 +50,7 @@ import type {
   LiveTelemetry,
   LogFilter,
   LogLine,
+  ModsInfo,
   Package,
   PathCheckState,
   Paths,
@@ -76,6 +77,8 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
   { id: 'Setup', label: 'PC Setup', icon: icons.setup },
   { id: 'Settings', label: 'Settings', icon: icons.settings },
+  { id: 'ExternalFG', label: 'External FG', icon: icons.externalFg },
+  { id: 'Mods', label: 'Mods', icon: icons.mods },
   { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
   { id: 'Console', label: 'Console', icon: icons.console },
 ]
@@ -171,6 +174,8 @@ let lookKeysOpen = false
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
 let shaderPipelineSum = 0
+let modsInfo: ModsInfo | null = null
+let modsLoading = false
 
 /* ============================================================================
  * Utilities
@@ -707,6 +712,8 @@ function ingestLogMetrics(line: LogLine): void {
 
 function getPageTitleHtml(): string {
   if (tab === 'Setup') return esc(t('PC Setup'))
+  if (tab === 'ExternalFG') return 'External <b>FG</b>'
+  if (tab === 'Mods') return '<b>Mods</b>'
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
   if (process?.active && process.kind === 'shaders') return 'Preparing <b>shaders</b>'
@@ -730,6 +737,15 @@ function getTopbarSubtitle(): string {
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
       return 'Synced with settings.ini and the launcher config. Changes save automatically and apply the next time the game starts.'
+    case 'ExternalFG':
+      return 'Lossless Scaling guide & Dual-GPU / iGPU frame generation offload for laptops and multi-GPU PCs.'
+    case 'Mods': {
+      const total = modsInfo?.mods.length ?? 0
+      const active = modsInfo?.mods.filter(m => m.enabled).length ?? 0
+      return modsInfo
+        ? `${active} / ${total} enabled · ${modsInfo.dir}`
+        : 'Manage .dll and .asi mods loaded beside allan.exe.'
+    }
     case 'Runtimes': {
       const verified = packages.filter(p => p.status === 'Verified').length
       return runtimesChecked
@@ -3139,6 +3155,230 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
   }
 }
 
+async function refreshMods(): Promise<void> {
+  modsLoading = true
+  if (tab === 'Mods') renderPane()
+  try {
+    modsInfo = await invoke<ModsInfo>('list_mods', { config })
+  } catch (err) {
+    setNotice(`Could not scan mods folder: ${String(err)}`, true)
+  } finally {
+    modsLoading = false
+    if (tab === 'Mods') renderPane()
+  }
+}
+
+function renderExternalFg(): string {
+  const hw = hardware
+  const gpus = hw?.gpus ?? []
+  const dgpu = gpus.find(g => !g.isIntegrated) ?? (hw?.gpu ? { name: hw.gpu, vramBytes: hw.vramBytes ?? 0, sharedBytes: 0, vendor: '', isIntegrated: false } : null)
+  const igpu = gpus.find(g => g.isIntegrated) ?? null
+  const hasDualGpu = Boolean(hw?.hasIgpu && igpu)
+
+  const inEngineFgActive =
+    config.launch.anrFrameGeneration !== 'off' ||
+    config.launch.xessFrameGeneration !== 'off' ||
+    (settingValue('frame_generation') !== 'default' && settingValue('frame_generation') !== 'off')
+  const isBorderless = settingValue('window_mode') === 'borderless' || settingValue('window_mode') === 'default'
+  const readyForLs = !inEngineFgActive && isBorderless && config.launch.allowTearing && !config.launch.vsync
+
+  return `
+    <div class="runtimes-stack">
+      <section class="runtimes-header-bar">
+        <div class="runtimes-summary">
+          <div class="runtimes-summary-top">
+            <span class="card-title">External Frame Generation · Lossless Scaling</span>
+            <span class="readiness-pill">
+              <span class="dot ${readyForLs ? 'ok' : 'warn'}"></span>
+              <span>${readyForLs ? 'Allan Ready for External FG' : 'In-Engine FG or VSync Active'}</span>
+            </span>
+          </div>
+          <div class="runtimes-summary-meta">
+            Run <strong>LSFG 3.0</strong> externally on your secondary GPU / iGPU (Intel Iris Xe, UHD, Arc iGPU, or AMD Radeon 680M/780M) so your main dGPU spends 100% of its compute and VRAM on GTA VI.
+          </div>
+        </div>
+        <div class="runtimes-top-actions">
+          <button type="button" class="btn primary sm" data-action="prepare-external-fg">
+            ${icons.spark}<span>Prepare Allan for Lossless Scaling</span>
+          </button>
+          <button type="button" class="btn sm" data-action="open-link" data-link="lossless-scaling">
+            ${icons.arrowRight}<span>Get Lossless Scaling on Steam</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Detected GPUs for Dual-GPU Offload">
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="card-title">Detected GPU Topology</span>
+              <span class="readiness-pill">
+                <span class="dot ${hasDualGpu ? 'ok' : 'hollow'}"></span>
+                <span>${hasDualGpu ? 'Dual-GPU Offload Available' : 'Single GPU Detected'}</span>
+              </span>
+            </div>
+            <div class="setup-row-detail">
+              <strong>Render GPU (allan.exe):</strong> ${esc(dgpu ? compactGpuName(dgpu.name) : 'Detecting…')} ·
+              <strong>Secondary / iGPU (LSFG):</strong> ${esc(igpu ? compactGpuName(igpu.name) : 'None detected (single-GPU LSFG still works)')}
+            </div>
+          </div>
+          <label class="switch" title="Route Allan Launcher UI to iGPU and expose LARP_IGPU_OFFLOAD=1">
+            <input type="checkbox" data-option="igpuOffload"${config.launch.igpuOffload ? ' checked' : ''}>
+            <span class="switch-track"></span>
+          </label>
+        </div>
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ${config.launch.igpuOffload ? 'ok' : 'hollow'}"></span>
+              <span class="setup-row-title">iGPU Launcher &amp; System Offload</span>
+            </div>
+            <div class="setup-row-detail">
+              Steers Allan Launcher's WebView2 GPU process to the integrated GPU (<code>--gpu-preference=low-power</code>) so it never takes VRAM or 3D cycles from your dGPU. Takes effect on next launcher restart.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Dual-GPU Lossless Scaling Setup Guide">
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="card-title">Step-by-Step Guide (Laptops &amp; Dual-GPU PCs)</span>
+            </div>
+            <div class="setup-row-detail">
+              On gaming laptops (MUX Hybrid / Optimus) and desktops with an active iGPU, offloading LSFG to the iGPU avoids the 15–25% base-FPS tax of running Frame Generation on the same GPU as GTA VI.
+            </div>
+          </div>
+        </div>
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ok"></span>
+              <span class="setup-row-title">1. Prepare Allan (1-Click Above)</span>
+            </div>
+            <div class="setup-row-detail">
+              Disables Allan's in-engine DLSS / XeSS / ANR Frame Generation (never stack two frame generators), keeps <strong>Borderless Windowed</strong>, turns <strong>VSync Off</strong> and <strong>Allow Tearing On</strong>, and enables <strong>iGPU Offload</strong> if an iGPU is present.
+            </div>
+          </div>
+        </div>
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ok"></span>
+              <span class="setup-row-title">2. Configure Lossless Scaling</span>
+            </div>
+            <div class="setup-row-detail">
+              In Lossless Scaling: set <strong>Frame Generation → LSFG 3.0</strong>, <strong>Mode → Fixed 2×</strong> (or Adaptive to match your monitor refresh rate), <strong>Flow Scale → 50%–75%</strong> (lower Flow Scale keeps the iGPU under 80% load at 1080p/1440p), and <strong>Capture API → WGC</strong> (Windows 11 24H2+) or <strong>DXGI</strong>.
+            </div>
+          </div>
+        </div>
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ${hasDualGpu ? 'ok' : 'hollow'}"></span>
+              <span class="setup-row-title">3. Select Your iGPU Inside Lossless Scaling</span>
+            </div>
+            <div class="setup-row-detail">
+              Under <strong>Rendering → Preferred GPU</strong> in Lossless Scaling, pick your integrated GPU (${esc(igpu ? compactGpuName(igpu.name) : 'Intel Iris Xe / UHD / AMD Radeon Graphics')}). Keep <strong>allan.exe</strong> assigned to your High-Performance dGPU in Windows Settings → System → Display → Graphics.
+            </div>
+          </div>
+        </div>
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ok"></span>
+              <span class="setup-row-title">4. Launch GTA VI &amp; Cap Base FPS</span>
+            </div>
+            <div class="setup-row-detail">
+              Start GTA VI from Allan, wait for pipelines to load, then press <strong>Ctrl + Alt + S</strong> (default Lossless Scaling hotkey) while the game window is focused. For smoothest frame pacing, keep your dGPU below ~90% usage or cap base FPS to half your refresh rate (e.g. 30–37 FPS → 60–75 FPS).
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>`
+}
+
+function renderMods(): string {
+  const info = modsInfo
+  const list = info?.mods ?? []
+  const activeCount = list.filter(m => m.enabled).length
+  const masterOn = config.launch.modsEnabled
+
+  const rows = list.length
+    ? list.map(mod => `
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ${mod.enabled && masterOn ? 'ok' : 'hollow'}"></span>
+              <span class="setup-row-title">${esc(mod.displayName)}</span>
+              <span class="readiness-pill"><span>.${esc(mod.kind.toUpperCase())}</span></span>
+              <span class="readiness-pill"><span>${esc(formatBytes(mod.sizeBytes))}</span></span>
+            </div>
+            <div class="setup-row-detail">
+              <code>${esc(mod.fileName)}</code> · ${mod.enabled ? (masterOn ? 'Loads automatically when allan.exe starts.' : 'Enabled on disk, paused by master Mods switch.') : 'Disabled (.off) — will not be loaded.'}
+            </div>
+          </div>
+          <label class="switch" title="${mod.enabled ? 'Disable mod (renames to .off)' : 'Enable mod'}">
+            <input type="checkbox" data-mod-toggle="${esc(mod.fileName)}"${mod.enabled ? ' checked' : ''}>
+            <span class="switch-track"></span>
+          </label>
+        </div>`).join('')
+    : `<div class="empty-state">${modsLoading ? 'Scanning mods folder…' : 'No .dll or .asi mods found yet. Click <strong>Add Mod</strong> or drop files into your <code>mods/</code> folder.'}</div>`
+
+  return `
+    <div class="runtimes-stack">
+      <section class="runtimes-header-bar">
+        <div class="runtimes-summary">
+          <div class="runtimes-summary-top">
+            <span class="card-title">Mods Manager</span>
+            <span class="readiness-pill">
+              <span class="dot ${masterOn ? (activeCount > 0 ? 'ok' : 'hollow') : 'warn'}"></span>
+              <span>${!masterOn ? 'Mods Disabled (Safe Mode)' : `${activeCount} active / ${list.length} installed`}</span>
+            </span>
+          </div>
+          <div class="runtimes-summary-meta">
+            Loads <code>.dll</code> and <code>.asi</code> plugins from <code>${esc(info?.dir ?? 'mods/')}</code>. Toggling a mod off renames it to <code>.off</code> without deleting it.
+          </div>
+        </div>
+        <div class="runtimes-top-actions">
+          <button type="button" class="btn primary sm" data-action="add-mod">
+            ${icons.upload}<span>Add Mod (.dll / .asi)</span>
+          </button>
+          <button type="button" class="btn sm" data-action="open-mods-dir">
+            ${icons.folder}<span>Open Folder</span>
+          </button>
+          <button type="button" class="btn sm" data-action="refresh-mods">
+            ${icons.refresh}<span>Refresh</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Master Mod Loader Control">
+        <div class="setup-row">
+          <div class="setup-row-main">
+            <div class="setup-row-head">
+              <span class="dot ${masterOn ? 'ok' : 'warn'}"></span>
+              <span class="setup-row-title">Enable Mod Loader</span>
+              ${info?.hasVicehook ? '<span class="readiness-pill"><span class="dot ok"></span><span>ViceHook.dll detected</span></span>' : ''}
+            </div>
+            <div class="setup-row-detail">
+              Turn off to launch in clean Safe Mode (<code>LARP_NO_MODS=1</code>) for crash troubleshooting. When <code>ViceHook.dll</code> is present, Allan lets ViceHook load <code>.asi</code> scripts automatically.
+            </div>
+          </div>
+          <label class="switch" title="Master switch for loading mods at startup">
+            <input type="checkbox" data-option="modsEnabled"${masterOn ? ' checked' : ''}>
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Installed Mods">
+        ${rows}
+      </section>
+    </div>`
+}
+
 /* ============================================================================
  * Main View Renderer
  * ============================================================================ */
@@ -3161,6 +3401,12 @@ function renderPane(): void {
     case 'Settings':
       pane.innerHTML = renderSettings()
       drawSettingsTabContent()
+      break
+    case 'ExternalFG':
+      pane.innerHTML = renderExternalFg()
+      break
+    case 'Mods':
+      pane.innerHTML = renderMods()
       break
     case 'Runtimes':
       pane.innerHTML = renderRuntimes()
@@ -3924,6 +4170,7 @@ function selectTab(next: Tab, focus = false): void {
     if (tab === 'Settings' || tab === 'Play') void refreshSettings()
     if (tab === 'Runtimes' && !runtimeBusy) void refreshRuntimes()
     if (tab === 'Setup') void refreshSetup()
+    if (tab === 'Mods') void refreshMods()
   }
   if (focus) el('tab-' + next)?.focus()
 }
@@ -4141,6 +4388,54 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       }
       break
     }
+    case 'prepare-external-fg': {
+      config.launch.anrFrameGeneration = 'off'
+      config.launch.xessFrameGeneration = 'off'
+      config.launch.allowTearing = true
+      config.launch.vsync = false
+      if (hardware?.hasIgpu) {
+        config.launch.igpuOffload = true
+      }
+      saveTitleSetting('frame_generation', 'off')
+      saveTitleSetting('window_mode', 'borderless')
+      await saveConfig('External FG preset')
+      renderPane()
+      setNotice(
+        hardware?.hasIgpu
+          ? 'Allan configured for Lossless Scaling (in-engine FG off, Borderless, Allow Tearing on, iGPU Offload on).'
+          : 'Allan configured for Lossless Scaling (in-engine FG off, Borderless, Allow Tearing on, VSync off).',
+      )
+      break
+    }
+    case 'add-mod': {
+      try {
+        const picked = await open({
+          title: 'Add GTA VI Mod (.dll / .asi)',
+          multiple: false,
+          directory: false,
+          filters: [{ name: 'Mods', extensions: ['dll', 'asi'] }],
+        })
+        const source = typeof picked === 'string' ? picked : null
+        if (!source) break
+        modsInfo = await invoke<ModsInfo>('add_mod', { config, source })
+        renderPane()
+        setNotice(`Added ${baseName(source)} to mods/.`)
+      } catch (err) {
+        setNotice(`Could not add mod: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'open-mods-dir': {
+      try {
+        await invoke<void>('open_mods_dir', { config })
+      } catch (err) {
+        setNotice(`Could not open mods folder: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'refresh-mods':
+      await refreshMods()
+      break
     case 'check-update':
       if (updateInfo?.updateAvailable && !updateDismissed) {
         await installUpdate()
@@ -4420,6 +4715,20 @@ function wireEvents(): void {
       refreshSettingsViewPreservingFocus()
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
+      if (tab === 'ExternalFG' || tab === 'Mods') renderPane()
+    } else if (target.dataset.modToggle) {
+      const fileName = target.dataset.modToggle
+      const enable = (target as HTMLInputElement).checked
+      void invoke<ModsInfo>('toggle_mod', { config, fileName, enable })
+        .then(updated => {
+          modsInfo = updated
+          renderPane()
+          setNotice(`${enable ? 'Enabled' : 'Disabled'} ${fileName}.`)
+        })
+        .catch(err => {
+          setNotice(`Could not toggle mod: ${String(err)}`, true)
+          void refreshMods()
+        })
     } else if (target.dataset.optionRange) {
       handleLaunchInput(target, target.dataset.optionRange as keyof LaunchOptions)
     } else if (target.dataset.kbBool && bindingsState) {
@@ -4816,7 +5125,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v45</span>
+                <span class="rail-update-ver">v46</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

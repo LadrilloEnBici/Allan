@@ -94,6 +94,7 @@ pub struct LaunchOptions {
     pub downgrade_fp16_rt: bool,
     pub async_compute: bool,
     pub scan_rtgi: bool,
+    pub mods_enabled: bool,
 }
 
 impl Default for LaunchOptions {
@@ -152,6 +153,7 @@ impl Default for LaunchOptions {
             downgrade_fp16_rt: false,
             async_compute: false,
             scan_rtgi: false,
+            mods_enabled: true,
         }
     }
 }
