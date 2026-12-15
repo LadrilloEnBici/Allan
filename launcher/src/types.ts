@@ -141,6 +141,10 @@ export interface UpdateInfo {
   assetSize: number | null
   checksumsUrl: string | null
   source?: string
+  isHotfix?: boolean
+  launcherUpdateFlag?: boolean
+  remoteBuildId?: string | null
+  highlights?: string[]
 }
 
 export interface UpdateProgress {
@@ -238,6 +242,34 @@ export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
+  vramUsedMb: number | null
+  vramBudgetMb: number | null
+  hitches: number
+}
+
+export interface LastSessionStats {
+  endedAt: number
+  durationMs: number
+  outcome: 'completed' | 'stopped' | 'crash'
+  exitMessage: string | null
+  avgFps: number | null
+  low1Fps: number | null
+  peakFps: number | null
+  avgFrameMs: number | null
+  avgCpuMs: number | null
+  peakDraws: number | null
+  peakVramMb: number | null
+  vramBudgetMb: number | null
+  hitches: number
+  samples: number
+  profile: string
+  allanVersion: string
+}
+
+export interface ExportLogsResult {
+  path: string
+  filesIncluded: string[]
+  sizeBytes: number
 }
 
 export interface Bindings {

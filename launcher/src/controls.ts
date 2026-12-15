@@ -981,6 +981,530 @@ export const runtimeHighlights: Record<string, string> = {
   mfg: 'RTX 20/30/40 DLSS FG Unlocker',
 }
 
+export type ImpactTarget = 'GPU' | 'CPU' | 'VRAM' | 'RAM'
+
+export interface SettingImpact {
+  target: ImpactTarget
+  /** 'pos' = green (saves load / frees memory / boosts FPS), 'neg' = red (heavier load / memory cost). */
+  effect: 'pos' | 'neg'
+  /** false when the option is currently off/default and shown as a muted preview of enabling/tuning it. */
+  active: boolean
+  tip: string
+}
+
+const pos = (target: ImpactTarget, tip: string, active = true): SettingImpact => ({
+  target,
+  effect: 'pos',
+  active,
+  tip,
+})
+
+const neg = (target: ImpactTarget, tip: string, active = true): SettingImpact => ({
+  target,
+  effect: 'neg',
+  active,
+  tip,
+})
+
+/**
+ * Value-aware hardware impact badges for each launcher and title setting.
+ * Green (`+GPU`, `+CPU`, `+VRAM`, `+RAM`) = positive (reduces load / boosts FPS / frees memory).
+ * Red (`−GPU`, `−CPU`, `−VRAM`, `−RAM`) = negative (heavier load or higher memory consumption).
+ */
+export function getSettingImpacts(key: string, rawValue: unknown): SettingImpact[] {
+  const s = typeof rawValue === 'string' ? rawValue.trim().toLowerCase() : ''
+  const on = rawValue === true || s === 'on' || s === 'true'
+  const off = rawValue === false || s === 'off' || s === 'false'
+
+  switch (key) {
+    // ── Display & Output ────────────────────────────────────────────────────
+    case 'console':
+      if (s === 'series-x') {
+        return [
+          neg('GPU', 'Series X increases internal target & RT workload'),
+          neg('VRAM', 'Series X uses a higher VRAM budget'),
+        ]
+      }
+      if (s === 'series-s-bandaid') {
+        return [
+          pos('CPU', 'Optimizes CPU thread topology on mid-range CPUs'),
+          pos('GPU', 'Lean Series S render targets boost FPS'),
+          pos('VRAM', 'Lower Series S VRAM footprint'),
+        ]
+      }
+      if (s === 'series-s-1660') {
+        return [
+          pos('GPU', 'Lean Series S + RT Off maximizes GPU FPS'),
+          pos('VRAM', 'Saves RT BVH & render-target VRAM'),
+        ]
+      }
+      return [
+        pos('GPU', 'Lean Series S render targets boost GPU FPS'),
+        pos('VRAM', 'Lower Series S VRAM footprint (ideal for 8 GB GPUs)'),
+      ]
+
+    case 'display_mode':
+      return s === 'windowed'
+        ? [neg('GPU', 'Windowed mode adds DWM composition overhead vs Borderless Direct Flip')]
+        : [pos('GPU', 'Borderless Direct Flip avoids extra desktop copy overhead')]
+
+    case 'resolution': {
+      const m = /^(\d+)[xX](\d+)$/.exec(s)
+      if (!m) {
+        return [neg('GPU', 'Higher display resolution increases GPU & VRAM cost', false)]
+      }
+      const pixels = Number(m[1]) * Number(m[2])
+      if (pixels >= 3_800_000) {
+        return [
+          neg('GPU', 'High pixel count (4K / UWQHD / DQHD) demands heavy GPU fillrate'),
+          neg('VRAM', 'Large output & G-Buffer render targets use extra VRAM'),
+        ]
+      }
+      if (pixels >= 2_600_000) {
+        return [
+          neg('GPU', 'Higher pixel count than 1080p increases GPU load'),
+          neg('VRAM', 'Larger render targets increase VRAM footprint'),
+        ]
+      }
+      if (pixels <= 1_850_000) {
+        return [
+          pos('GPU', 'Reduced pixel count boosts GPU FPS'),
+          pos('VRAM', 'Smaller framebuffers use less VRAM'),
+        ]
+      }
+      return [pos('GPU', 'Standard 1080p class load — balanced GPU performance')]
+    }
+
+    case 'ultrawide':
+      return [
+        neg('GPU', on ? 'Wider 21:9 / 32:9 viewport renders ~33–100% more pixels' : 'When enabled: wider aspect renders more pixels', on),
+        neg('CPU', on ? 'Wider frustum submits more visible draw calls' : 'When enabled: wider frustum submits more draw calls', on),
+      ]
+
+    case 'hdr':
+      return [
+        neg('GPU', on ? 'HDR10 PQ pipeline adds minor GPU bandwidth cost' : 'When enabled: minor HDR10 output bandwidth cost', on),
+        neg('VRAM', on ? 'Higher-precision HDR swapchain uses slightly more VRAM' : 'When enabled: slightly larger HDR swapchain', on),
+      ]
+
+    case 'allowTearing':
+      return [pos('GPU', on ? 'Lower present latency & smoother VRR pacing' : 'When enabled: lowers present latency on VRR displays', on)]
+
+    case 'vsync':
+      return [neg('GPU', on ? 'Locks presents to refresh intervals; caps unlocked FPS' : 'When enabled: locks output to refresh intervals', on)]
+
+    case 'frame_rate': {
+      const cap = Number.parseInt(s, 10)
+      if (Number.isFinite(cap) && cap > 0 && cap <= 40) {
+        return [
+          pos('GPU', `Caps GPU work at ${cap} FPS for steadier pacing and lower thermals`),
+          pos('CPU', `Caps CPU frame submission at ${cap} FPS`),
+        ]
+      }
+      return [pos('GPU', 'Set a 30–40 FPS cap to stabilize frame pacing under heavy load', false)]
+    }
+
+    case 'fov_third_on_foot':
+    case 'fov_third_vehicle':
+    case 'fov_first_on_foot':
+    case 'fov_first_vehicle': {
+      const fov = Number.parseFloat(s)
+      if (Number.isFinite(fov) && fov >= 90) {
+        return [
+          neg('GPU', `Wide ${fov}° FOV renders more scene geometry`),
+          neg('CPU', `Wide ${fov}° FOV increases visible draw calls`),
+        ]
+      }
+      return [neg('GPU', 'Higher FOV renders more objects on screen', false)]
+    }
+
+    // ── Allan GPU & Big-City Boosters ───────────────────────────────────────
+    case 'cityGovernor': {
+      const active = s === 'auto' || s === 'city'
+      return [pos('GPU', active ? 'Dynamically trims Downtown GPU spikes with zero resolution drop' : 'When enabled: dynamically trims city GPU spikes', active)]
+    }
+
+    case 'vrsMode': {
+      const active = Boolean(s) && s !== 'off'
+      return [pos('GPU', active ? 'Hardware VRS Tier 2 reduces pixel shading work on flat/peripheral tiles' : 'When enabled: cuts GPU pixel shading cost via Tier-2 VRS', active)]
+    }
+
+    case 'rtHalfRate': {
+      const active = Boolean(s) && s !== 'off'
+      return [pos('GPU', active ? 'Reduces per-frame ray-traced probe work for higher GPU FPS' : 'When enabled: cuts per-frame RTGI probe GPU cost', active)]
+    }
+
+    case 'rtSkipFar':
+      return [
+        pos('GPU', on ? 'Skips 4–10 km far-field RT traces and far-TLAS GPU rebuilds' : 'When enabled: skips far-field RT traces & TLAS GPU builds', on),
+        pos('CPU', on ? 'Skips far-TLAS instance packing on the CPU' : 'When enabled: saves far-TLAS CPU packing work', on),
+      ]
+
+    case 'maxAnisotropy': {
+      const active = s === '8' || s === '4'
+      return [pos('GPU', active ? `Capping anisotropy to ${s}× cuts city road/building TMU bandwidth ~25–40%` : 'When set to 8× or 4×: cuts GPU texture bandwidth ~25–40%', active)]
+    }
+
+    case 'rtMaxDist': {
+      const active = s === '100' || s === '75' || s === '50'
+      return [
+        pos('GPU', active ? `Culls distant RT props past ${s} m to speed up BVH traversal` : 'When enabled: culls distant props from GPU ray traversal', active),
+        pos('CPU', active ? 'Fewer TLAS instances packed per frame' : 'When enabled: fewer TLAS instances packed on CPU', active),
+      ]
+    }
+
+    case 'rtFoliage': {
+      const active = s === 'opaque' || s === 'cull'
+      return [pos('GPU', active ? 'Avoids expensive foliage Any-Hit shaders inside RT Cores' : 'When enabled: cuts foliage RT shading cost in trees/city parks', active)]
+    }
+
+    // ── VRAM & Memory ───────────────────────────────────────────────────────
+    case 'texture_detail':
+      if (s === '1 level down' || s === '2 levels down') {
+        return [
+          pos('VRAM', 'Drops top texture mip level(s) for major VRAM savings'),
+          pos('GPU', 'Reduces texture sampling bandwidth'),
+        ]
+      }
+      return [neg('VRAM', 'Full-resolution textures use maximum VRAM (heavy on 8 GB GPUs)')]
+
+    case 'vramGuard': {
+      const active = s === 'balanced' || s === 'aggressive'
+      return [
+        pos('VRAM', active ? 'Caps card budget, shrinks texture heaps & auto-clamps mips' : 'When enabled: prevents VRAM overflow on 8 GB GPUs', active),
+        pos('GPU', active ? 'Prevents PCIe VRAM spill stutters' : 'When enabled: avoids VRAM spill frametime spikes', active),
+      ]
+    }
+
+    case 'offloadColdL0':
+      return [
+        pos('VRAM', on ? 'Demotes cold static buffers to RAM above 85% VRAM' : 'When enabled: frees VRAM by demoting cold assets', on),
+        neg('RAM', on ? 'Uses extra system RAM to hold offloaded cold assets' : 'When enabled: uses more system RAM', on),
+      ]
+
+    case 'prioritizeRam':
+      return [
+        pos('CPU', on ? 'Cuts disk pagefile stalls during world streaming' : 'When enabled: reduces pagefile streaming hitches', on),
+        neg('RAM', on ? 'Keeps more game memory & shader cache resident in physical RAM' : 'When enabled: uses more physical RAM (16+ GB recommended)', on),
+      ]
+
+    // ── World & Performance ─────────────────────────────────────────────────
+    case 'foliagePreset': {
+      const active = s === 'balanced' || s === 'performance'
+      return [pos('GPU', active ? 'Reduces heavy foliage alpha-shadow GPU cost & FG flicker' : 'When enabled: cuts foliage shadow GPU load', active)]
+    }
+
+    case 'draw_scale': {
+      const pct = Number.parseFloat(s)
+      if (Number.isFinite(pct) && pct < 100) {
+        return [
+          pos('CPU', `${pct}% draw scale reduces city draw calls on CPU`),
+          pos('GPU', `${pct}% draw scale cuts distant geometry & shadow cost`),
+        ]
+      }
+      if (Number.isFinite(pct) && pct > 100) {
+        return [
+          neg('CPU', `${pct}% draw scale submits extra draw calls on CPU`),
+          neg('GPU', `${pct}% draw scale renders more distant geometry`),
+        ]
+      }
+      return [
+        pos('CPU', 'Lower below 100% to cut city CPU draw calls', false),
+        pos('GPU', 'Lower below 100% to cut distant GPU load', false),
+      ]
+    }
+
+    case 'crowd_density': {
+      const pct = Number.parseFloat(s)
+      if (Number.isFinite(pct) && pct < 100) {
+        return [
+          pos('CPU', `${pct}% crowd density cuts pedestrian AI & animation CPU load`),
+          pos('GPU', `${pct}% crowd density cuts skinned character draws`),
+        ]
+      }
+      if (Number.isFinite(pct) && pct > 100) {
+        return [
+          neg('CPU', `${pct}% crowd density increases pedestrian CPU load`),
+          neg('GPU', `${pct}% crowd density renders more characters`),
+        ]
+      }
+      return [pos('CPU', 'Lower below 100% to reduce dense city CPU load', false)]
+    }
+
+    case 'traffic_density': {
+      const pct = Number.parseFloat(s)
+      if (Number.isFinite(pct) && pct < 100) {
+        return [
+          pos('CPU', `${pct}% traffic cuts vehicle simulation & draw calls`),
+          pos('GPU', `${pct}% traffic cuts reflective vehicle draws`),
+        ]
+      }
+      if (Number.isFinite(pct) && pct > 100) {
+        return [
+          neg('CPU', `${pct}% traffic increases vehicle CPU simulation`),
+          neg('GPU', `${pct}% traffic renders more reflective vehicles`),
+        ]
+      }
+      return [
+        pos('CPU', 'Lower below 100% to cut traffic CPU simulation', false),
+        pos('GPU', 'Lower below 100% to cut reflective vehicle GPU load', false),
+      ]
+    }
+
+    // ── Post-Processing ─────────────────────────────────────────────────────
+    case 'motion_blur':
+    case 'depth_of_field':
+    case 'heat_haze':
+    case 'vignette':
+    case 'aim_vignette':
+    case 'dark_edges':
+      if (off) return [pos('GPU', 'Skipping this screen-space post-FX pass saves GPU time')]
+      if (on) return [neg('GPU', 'Adds a screen-space post-processing shader pass')]
+      return [pos('GPU', 'Turn Off to skip this post-FX pass and save slight GPU time', false)]
+
+    // ── Experimental GPU & RT ───────────────────────────────────────────────
+    case 'rtBypass': {
+      const active = s === 'hemispheric' || s === 'radiance_cascades'
+      return [
+        pos('GPU', active ? 'Replaces heavy hardware RTGI dispatches with lightweight GI' : 'When enabled: major GPU FPS gain by bypassing hardware RTGI', active),
+        pos('VRAM', active ? 'Reduces RT denoiser VRAM footprint' : 'When enabled: lowers RT buffer VRAM usage', active),
+      ]
+    }
+
+    case 'skipRtBuild':
+      return [
+        pos('GPU', on ? 'Skips per-frame BVH/TLAS GPU rebuilds' : 'When enabled: skips per-frame RT BVH GPU builds', on),
+        pos('CPU', on ? 'Skips per-frame RT instance construction' : 'When enabled: saves RT BVH CPU work', on),
+        pos('VRAM', on ? 'Shrinks RT acceleration pool (~300–600 MB saved)' : 'When enabled: saves ~300–600 MB RT pool VRAM', on),
+      ]
+
+    case 'downgradeFp16Rt':
+      return [
+        pos('GPU', on ? 'Halves HDR render-target memory bandwidth (32-bit vs 64-bit)' : 'When enabled: halves HDR render-target GPU bandwidth', on),
+        pos('VRAM', on ? 'Cuts HDR target VRAM in half (R11G11B10F)' : 'When enabled: halves HDR render-target VRAM', on),
+      ]
+
+    case 'asyncCompute':
+      return [
+        pos('GPU', on ? 'Routes compute onto a dedicated D3D12 async compute queue' : 'When enabled: overlaps compute & graphics work on GPU', on),
+        neg('CPU', on ? 'Locks subrender workers to 5' : 'When enabled: caps subrender workers at 5', on),
+      ]
+
+    case 'neuralDenoiser':
+      return [pos('GPU', on ? 'Offloads RT denoising to SM 6.10 INT8 Tensor Cores' : 'When enabled: accelerates RT denoising on Tensor Cores', on)]
+
+    case 'framePacing': {
+      const active = s === 'stepped'
+      return [pos('GPU', active ? 'Smooths frametime cadence steps to reduce micro-stutter' : 'When enabled: smooths frametime cadence', active)]
+    }
+
+    // ── Upscaling & Frame Gen ───────────────────────────────────────────────
+    case 'upscaler':
+      if (off) {
+        return [
+          neg('GPU', 'Native rendering without upscaling is very GPU-heavy'),
+          neg('VRAM', 'Full-resolution internal buffers increase VRAM use'),
+        ]
+      }
+      return [
+        pos('GPU', 'Internal resolution scaling delivers major GPU FPS gains'),
+        pos('VRAM', 'Smaller internal G-Buffer reduces VRAM pressure'),
+      ]
+
+    case 'upscaler_mode':
+      if (s === 'native') {
+        return [
+          neg('GPU', '100% native pixels (DLAA) — heaviest GPU load'),
+          neg('VRAM', 'Full-resolution targets use maximum VRAM'),
+        ]
+      }
+      if (s === 'ultra quality') {
+        return [neg('GPU', '77% render scale — higher GPU cost than Quality')]
+      }
+      if (s === 'balanced' || s === 'performance' || s === 'ultra performance') {
+        return [
+          pos('GPU', 'Lower internal render scale gives big GPU FPS boost'),
+          pos('VRAM', 'Smaller internal render targets free VRAM'),
+        ]
+      }
+      return [pos('GPU', 'Renders below output size for strong GPU FPS gain')]
+
+    case 'ray_reconstruction':
+      return on
+        ? [
+            neg('GPU', 'DLSS Ray Reconstruction is heavier on GPU than stock spatial denoisers'),
+            neg('VRAM', 'Allocates extra DLSS-RR neural denoiser buffers in VRAM'),
+          ]
+        : [
+            pos('GPU', 'Stock spatial denoiser uses less GPU compute than DLSS-RR'),
+            pos('VRAM', 'Avoids extra DLSS-RR VRAM overhead'),
+          ]
+
+    case 'frame_generation': {
+      const active = s === '2x' || s === '3x' || s === '4x'
+      return [
+        pos('GPU', active ? `${s.toUpperCase()} Frame Generation multiplies smooth display FPS` : 'When enabled: multiplies display FPS via generated frames', active),
+        neg('VRAM', active ? 'Frame Generation allocates optical-flow & history buffers in VRAM' : 'When enabled: uses extra VRAM for FG buffers', active),
+      ]
+    }
+
+    case 'useMfgUnlocker':
+      return [
+        pos('GPU', on ? 'Unlocks native DLSS Frame Generation (2×–4×) on RTX 20/30/40' : 'When enabled: unlocks DLSS FG on RTX 20/30/40', on),
+        neg('VRAM', on ? 'Streamline DLSS FG uses additional VRAM buffers' : 'When enabled: DLSS FG uses additional VRAM', on),
+      ]
+
+    case 'reflex':
+      return off
+        ? [neg('CPU', 'Reflex Off allows deeper render queue and higher input latency')]
+        : [pos('CPU', 'Keeps CPU-to-GPU render queue tight for lower latency')]
+
+    case 'xessFrameGeneration': {
+      const active = s === '2x' || s === '3x' || s === '4x'
+      return [
+        pos('GPU', active ? 'Multiplies display FPS via Intel XeSS Frame Generation' : 'When enabled: multiplies FPS via Intel XeSS FG', active),
+        neg('VRAM', active ? 'Allocates XeSS FG frame buffers in VRAM' : 'When enabled: uses extra VRAM for XeSS FG', active),
+      ]
+    }
+
+    case 'xessTarget30Fps':
+      return [pos('GPU', on ? 'Locks XeSS FG output to steady 30 FPS console pacing' : 'When enabled: stabilizes XeSS FG at 30 FPS', on)]
+
+    case 'anrFrameGeneration': {
+      const active = s === '2x' || s === '3x' || s === '4x'
+      return [
+        pos('GPU', active ? 'Neural ANR Frame Generation multiplies display FPS' : 'When enabled: multiplies FPS via Apex ANR FG', active),
+        pos('VRAM', active ? 'Uses ~50% less VRAM than DLSS FG' : 'When enabled: ~50% lower VRAM footprint than DLSS FG', active),
+      ]
+    }
+
+    case 'dlssInt8': {
+      const active = Boolean(s) && s !== 'off'
+      return [pos('GPU', active ? 'Accelerates DLSS kernels via INT8 Tensor Cores on RTX 20/30' : 'When enabled: speeds up DLSS Tensor Core work on RTX 20/30', active)]
+    }
+
+    // ── Game, Launcher & Advanced ───────────────────────────────────────────
+    case 'autoMinimize':
+      return [pos('GPU', on ? 'Avoids background launcher & Instant Replay GPU overhead' : 'When enabled: reduces background launcher GPU overhead', on)]
+
+    case 'igpuOffload':
+      return [
+        pos('GPU', on ? 'Moves launcher WebView2 off your discrete GPU onto the iGPU' : 'When enabled: keeps discrete GPU free of launcher UI work', on),
+        pos('VRAM', on ? 'Frees discrete GPU VRAM used by the launcher UI' : 'When enabled: frees dGPU VRAM used by the launcher', on),
+      ]
+
+    case 'lazyPipelines':
+      return [
+        neg('CPU', on ? 'Compiles pipelines on-demand, causing 2–8 s gameplay freezes' : 'When enabled: causes mid-game shader/PSO compile stutters', on),
+        pos('RAM', on ? 'Skips upfront pipeline pre-warming' : 'When enabled: uses less upfront PSO compile memory', on),
+      ]
+
+    case 'subrenderWorkers': {
+      const n = typeof rawValue === 'number' ? rawValue : Number.parseInt(s, 10)
+      if (Number.isFinite(n) && n >= 7) {
+        return [
+          pos('CPU', `${n} worker threads parallelize draw-call recording across CPU cores`),
+          neg('RAM', 'Extra command-recording threads use slightly more RAM'),
+        ]
+      }
+      return [pos('CPU', 'Raise to 6–8 on 6+ core CPUs to parallelize draw submission', false)]
+    }
+
+    case 'mipBias': {
+      const num = typeof rawValue === 'number' ? rawValue : Number.parseFloat(s)
+      if (Number.isFinite(num) && num < -0.05) {
+        return [neg('GPU', 'Negative mip bias samples higher-res mips (slightly more GPU bandwidth)')]
+      }
+      if (Number.isFinite(num) && num > 0.05) {
+        return [pos('GPU', 'Positive mip bias samples softer mips to save GPU bandwidth')]
+      }
+      return []
+    }
+
+    case 'streamBudget':
+    case 'cardBudget': {
+      const set = rawValue != null && s !== '' && s !== 'default'
+      return [pos('VRAM', set ? 'Caps GPU/streaming allocation budget to prevent overflow' : 'Set a manual cap to constrain VRAM usage', set)]
+    }
+
+    case 'keptMipsMb': {
+      const mb = typeof rawValue === 'number' ? rawValue : Number.parseFloat(s)
+      if (Number.isFinite(mb) && mb > 512) {
+        return [
+          pos('CPU', 'Higher mip cache reduces repeated texture streaming uploads'),
+          neg('VRAM', `Keeps up to ${mb} MiB of streamed mips resident in VRAM`),
+        ]
+      }
+      if (Number.isFinite(mb) && mb > 0 && mb <= 256) {
+        return [pos('VRAM', `Tight ${mb} MiB mip retention cap frees VRAM on 8 GB GPUs`)]
+      }
+      return [neg('VRAM', 'Raising above Auto keeps more mips in VRAM (best on 16+ GB GPUs)', false)]
+    }
+
+    case 'dstorageCacheGb':
+      return [pos('CPU', 'Caches decoded DirectStorage assets to cut decompression CPU spikes', rawValue != null && rawValue !== 0)]
+
+    case 'taa':
+      if (s === '0') return [pos('GPU', 'Disabling TAA skips the temporal AA pass')]
+      if (s === '2') return [neg('GPU', 'Higher TAA quality increases GPU post-pass work')]
+      return []
+
+    case 'scaling_mode':
+      return s && s !== 'default'
+        ? [pos('GPU', 'Render scaling adjusts internal GPU pixel load')]
+        : [pos('GPU', 'Controls internal GPU render scale when upscaler is Off', false)]
+
+    default:
+      break
+  }
+
+  // Rule-based fallback for raw / untested settings.ini keys
+  const lowVal = s === 'off' || s === 'low' || s === '0' || s === 'disabled'
+  const highVal = s === 'high' || s === 'ultra' || s === 'max' || s === 'on'
+  const isDefault = !s || s === 'default' || s === 'medium' || s === '1'
+
+  if (/(shadow|rt_|bvh|lighting|illumination|volumetric|water|reflection|mirror|ssro|msaa|lens_flares|subsurface|transmission|bloom|fog|decoration_resolution)/.test(key)) {
+    if (lowVal) return [pos('GPU', 'Lower quality reduces GPU shading / ray-tracing cost')]
+    if (highVal) {
+      const out = [neg('GPU', 'Higher quality increases GPU shading / RT cost')]
+      if (/(rt_|bvh|shadow|reflection|water)/.test(key)) {
+        out.push(neg('VRAM', 'Higher RT / shadow / reflection buffers use more VRAM'))
+      }
+      return out
+    }
+    if (isDefault) return [neg('GPU', 'Lowering saves GPU FPS; raising increases GPU load', false)]
+  }
+
+  if (/(texture|tex_|mip|stream|cache|pool)/.test(key)) {
+    if (lowVal) return [pos('VRAM', 'Lower detail saves VRAM')]
+    if (highVal) return [neg('VRAM', 'Higher detail uses more VRAM')]
+    if (isDefault) return [neg('VRAM', 'Lowering saves VRAM; raising uses more VRAM', false)]
+  }
+
+  if (/(ped|vehicle|crowd|traffic|cull|imposter|lod|distance|draw|count|density|grass|foliage)/.test(key)) {
+    if (lowVal) {
+      return [
+        pos('CPU', 'Lower world detail reduces CPU simulation & draw calls'),
+        pos('GPU', 'Lower world detail reduces rendered geometry'),
+      ]
+    }
+    if (highVal) {
+      return [
+        neg('CPU', 'Higher world detail increases CPU simulation & draw calls'),
+        neg('GPU', 'Higher world detail increases rendered geometry'),
+      ]
+    }
+    if (isDefault) {
+      return [
+        neg('CPU', 'Lowering cuts CPU draw calls; raising increases CPU load', false),
+        neg('GPU', 'Lowering cuts GPU geometry; raising increases GPU load', false),
+      ]
+    }
+  }
+
+  return []
+}
+
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,

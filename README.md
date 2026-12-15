@@ -17,7 +17,7 @@ Allan runs Xbox Series games on Windows x64 using Direct3D 12. This [VODKA](http
 ## Quick Start
 
 1. Download `allan_win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases/latest) and verify the ZIP against the checksum (`Get-FileHash -Algorithm SHA256 .\allan_win64.zip`).
-2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v48.exe** beside `allan.exe`.
+2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v49.exe** beside `allan.exe`.
 3. Set **Game Folder** to your game directory. In **Runtimes**, install the required SDK and any optional components you use.
 4. Run **PC Setup** to check Windows and NVIDIA settings. Use **Auto-Config** to choose **Balanced** or **High FPS**.
 5. Select **Prepare Shaders**, then **Play**. Choose **Pause → Settings → Controls → Classic** in game so keyboard prompts match your bindings.
@@ -32,7 +32,7 @@ Use the launcher’s built-in updater to keep your settings, saves, caches and r
 - **Big-City GPU Auto-Governor & Adaptive VRS Tier 2** — Closed-loop Downtown performance tuner that dynamically balances TLAS radius, ultrawide-aware Tier-2 VRS, Far-TLAS zero-build bypass, sampler anisotropy cap, and RT phase scheduling with zero resolution drop or shader rebuild.
 - **Shader and ray tracing optimizations** — Reduce shader workload, compress static scene data and limit ray tracing for distant objects and small props behind the camera.
 - **Hardware profiles** — Auto-Config tunes settings for your GPU, video memory and CPU. Console Mode frees launcher memory while you play.
-- **Launcher and overlays** — Search settings with Ctrl+K and use matching Material Design 3 menus in game. Fonts by Tokotype and JetBrains.
+- **Launcher, hardware impact badges & diagnostics** — Search settings with Ctrl+K, see live green/red GPU, CPU, VRAM and RAM impact badges on every setting, review post-session FPS / 1% Low / VRAM / hitch stats, export sanitized `.zip` diagnostic logs in one click, and use matching Material Design 3 menus in game. Fonts by Tokotype and JetBrains.
 - **Gamma and Shadow Lift** — Adjust brightness and shadow detail live, including when Frame Generation is on.
 - **Saves and loading screens** — Switch between three save profiles with automatic backups. Choose a custom slideshow folder and press Esc or F8 to dismiss it.
 

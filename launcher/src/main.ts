@@ -15,6 +15,7 @@ import {
   friendlyDescriptions,
   gameTabLaunchFields,
   gameTabPathKeys,
+  getSettingImpacts,
   graphicsSections,
   graphicsTabFields,
   icons,
@@ -44,8 +45,10 @@ import type {
   CacheResolution,
   Config,
   Definition,
+  ExportLogsResult,
   Hardware,
   Language,
+  LastSessionStats,
   LaunchOptions,
   LiveTelemetry,
   LogFilter,
@@ -171,7 +174,30 @@ let bindingsSaveTimer: number | undefined
 let capturingBind: { action: string; index: number | null } | null = null
 let lookKeysOpen = false
 
-let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
+let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null, vramUsedMb: null, vramBudgetMb: null, hitches: 0 }
+const LAST_SESSION_KEY = 'allan.lastSession.v1'
+
+interface SessionAccumulator {
+  startedAt: number
+  fpsSum: number
+  fpsCount: number
+  fpsSamples: number[]
+  peakFps: number | null
+  frameMsSum: number
+  frameMsCount: number
+  cpuMsSum: number
+  cpuMsCount: number
+  p99MsSum: number
+  p99MsCount: number
+  peakDraws: number | null
+  peakVramMb: number | null
+  vramBudgetMb: number | null
+  hitches: number
+  profile: string
+}
+
+let activeSession: SessionAccumulator | null = null
+let lastSession: LastSessionStats | null = loadLastSession()
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
 let shaderPipelineSum = 0
 let modsInfo: ModsInfo | null = null
@@ -446,8 +472,8 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
         text: `Windows ran out of virtual memory / pagefile (os error 1455): ${pf.detail} Click below to set your pagefile to System Managed, then restart Windows.`,
         actions: [
           { label: 'Set Pagefile to System Managed', action: 'setup-apply-all', primary: true },
+          { label: 'Export Logs (.zip)', action: 'export-logs' },
           { label: 'Open PC Setup', action: 'notice-open-setup' },
-          { label: 'Open Logs Folder', action: 'open-logs' },
         ],
       }
     }
@@ -456,7 +482,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
       text: `Windows ran out of virtual memory / pagefile (os error 1455): Commit limit was exhausted.${detail}`,
       actions: [
         { label: 'Open PC Setup', action: 'notice-open-setup' },
-        { label: 'Open Logs Folder', action: 'open-logs' },
+        { label: 'Export Logs (.zip)', action: 'export-logs' },
       ],
     }
   }
@@ -477,7 +503,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
       const names = missingFixes.map(c => c.title).join(', ')
       return {
         text: `${prefix}: ${missingFixes.length} PC Setup ${missingFixes.length === 1 ? 'fix is' : 'fixes are'} not applied yet (${names}). Apply them below and try again.`,
-        actions: [...actions, { label: 'Open Logs Folder', action: 'open-logs' }],
+        actions: [...actions, { label: 'Export Logs (.zip)', action: 'export-logs' }],
       }
     }
 
@@ -501,14 +527,16 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
 
     const nextStep = tips.length > 0 ? `To reduce GPU memory pressure: ${tips.join('; ')}.` : ''
     return {
-      text: `${prefix}: your PC Setup checks already pass. ${nextStep} If it keeps happening, share your logs from Open Logs Folder.`,
+      text: `${prefix}: your PC Setup checks already pass. ${nextStep} If it keeps happening, use Export Logs (.zip) to share your report.`,
       actions: [
         { label: 'Open Graphics Settings', action: 'notice-open-graphics', primary: true },
+        { label: 'Export Logs (.zip)', action: 'export-logs' },
         { label: 'Open Logs Folder', action: 'open-logs' },
       ],
     }
   }
 
+  actions.push({ label: 'Export Logs (.zip)', action: 'export-logs' })
   actions.push({ label: 'Open Logs Folder', action: 'open-logs' })
   return { text: raw, actions }
 }
@@ -638,28 +666,226 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
 }
 
 /* ============================================================================
- * Live Process Log Parsing (FPS & Shader Prep Counters)
+ * Live Process Log Parsing (FPS, Session Telemetry & Shader Prep Counters)
  * ============================================================================ */
 
+function loadLastSession(): LastSessionStats | null {
+  try {
+    const raw = localStorage.getItem(LAST_SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as LastSessionStats
+    if (typeof parsed?.endedAt !== 'number' || typeof parsed?.durationMs !== 'number') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function saveLastSession(stats: LastSessionStats | null): void {
+  lastSession = stats
+  try {
+    if (stats) localStorage.setItem(LAST_SESSION_KEY, JSON.stringify(stats))
+    else localStorage.removeItem(LAST_SESSION_KEY)
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function formatProfileSnapshot(): string {
+  const parts: string[] = []
+  const consoleMap: Record<string, string> = {
+    'series-s': 'Series S',
+    'series-s-1660': '1660 No-RT',
+    'series-s-1660-rt': '1660 RT',
+    'series-s-bandaid': 'Bandaid CPU',
+    'series-x': 'Series X',
+  }
+  parts.push(consoleMap[config.launch.console] ?? config.launch.console)
+  parts.push(config.launch.resolution === 'default' ? 'Auto Res' : config.launch.resolution.replace('x', '×'))
+
+  const up = settingValue('upscaler')
+  const mode = settingValue('upscaler_mode')
+  const fg = settingValue('frame_generation')
+  if (config.launch.anrFrameGeneration !== 'off') {
+    parts.push(`ANR ${config.launch.anrFrameGeneration.toUpperCase()}`)
+  } else if (config.launch.xessFrameGeneration !== 'off') {
+    parts.push(`XeSS ${config.launch.xessFrameGeneration.toUpperCase()}`)
+  } else {
+    if (up === 'off') parts.push('Native')
+    else parts.push(`${up === 'fsr' ? 'FSR' : up === 'xess' ? 'XeSS' : 'DLSS'} ${formatChoiceLabel(mode === 'default' ? 'quality' : mode)}`)
+    if (fg !== 'default' && fg !== 'off') parts.push(`${fg.toUpperCase()} FG`)
+  }
+  if (config.launch.cityGovernor !== 'off') parts.push(`Gov ${formatChoiceLabel(config.launch.cityGovernor)}`)
+  if (config.launch.vrsMode !== 'off') parts.push(`VRS ${formatChoiceLabel(config.launch.vrsMode)}`)
+  return parts.join(' · ')
+}
+
+function formatSessionSummaryText(stats: LastSessionStats): string {
+  const lines = [
+    `Ended At      : ${new Date(stats.endedAt).toISOString()}`,
+    `Allan Version : v${stats.allanVersion}`,
+    `Outcome       : ${stats.outcome}${stats.exitMessage ? ` (${stats.exitMessage})` : ''}`,
+    `Duration      : ${formatDuration(stats.durationMs)} (${Math.round(stats.durationMs / 1000)}s)`,
+    `Profile       : ${stats.profile}`,
+    `Avg FPS       : ${stats.avgFps != null ? stats.avgFps.toFixed(1) : 'n/a'} (Peak: ${stats.peakFps != null ? stats.peakFps.toFixed(1) : 'n/a'}, Samples: ${stats.samples})`,
+    `1% Low FPS    : ${stats.low1Fps != null ? stats.low1Fps.toFixed(1) : 'n/a'}`,
+    `Avg FrameTime : ${stats.avgFrameMs != null ? `${stats.avgFrameMs.toFixed(1)} ms` : 'n/a'}${stats.avgCpuMs != null ? ` (CPU prep: ${stats.avgCpuMs.toFixed(1)} ms)` : ''}`,
+    `Peak Draws    : ${stats.peakDraws != null ? `${Math.round(stats.peakDraws)} draws/frame` : 'n/a'}`,
+    `Peak VRAM     : ${stats.peakVramMb != null ? `${stats.peakVramMb} MiB${stats.vramBudgetMb ? ` / ${stats.vramBudgetMb} MiB budget` : ''}` : 'n/a'}`,
+    `Hitches       : ${stats.hitches}`,
+  ]
+  return lines.join('\n')
+}
+
 function resetLiveMetrics(kind: ProcessKind): void {
-  telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
-  if (kind === 'shaders') {
+  const now = Date.now()
+  telemetry = { startedAt: now, fps: null, frameMs: null, vramUsedMb: null, vramBudgetMb: null, hitches: 0 }
+  if (kind === 'play') {
+    activeSession = {
+      startedAt: now,
+      fpsSum: 0,
+      fpsCount: 0,
+      fpsSamples: [],
+      peakFps: null,
+      frameMsSum: 0,
+      frameMsCount: 0,
+      cpuMsSum: 0,
+      cpuMsCount: 0,
+      p99MsSum: 0,
+      p99MsCount: 0,
+      peakDraws: null,
+      peakVramMb: null,
+      vramBudgetMb: null,
+      hitches: 0,
+      profile: formatProfileSnapshot(),
+    }
+  } else if (kind === 'shaders') {
     shaderStats = { translated: null, total: null, cached: null, pipelines: null }
     shaderPipelineSum = 0
   }
 }
 
+function finalizePlaySession(failed: boolean, wasStopped: boolean, exitMessage?: string): void {
+  const acc = activeSession
+  activeSession = null
+  if (!acc) return
+  const endedAt = Date.now()
+  const durationMs = Math.max(0, endedAt - acc.startedAt)
+  if (!failed && durationMs < 2000 && acc.fpsCount === 0) return
+
+  const avgFps = acc.fpsCount > 0 ? acc.fpsSum / acc.fpsCount : null
+  const avgFrameMs = acc.frameMsCount > 0 ? acc.frameMsSum / acc.frameMsCount : null
+  const avgCpuMs = acc.cpuMsCount > 0 ? acc.cpuMsSum / acc.cpuMsCount : null
+
+  let low1Fps: number | null = null
+  if (acc.p99MsCount > 0) {
+    const avgP99 = acc.p99MsSum / acc.p99MsCount
+    if (avgP99 > 0.5) low1Fps = 1000 / avgP99
+  } else if (acc.fpsSamples.length >= 3) {
+    const sorted = [...acc.fpsSamples].sort((a, b) => a - b)
+    const idx = Math.max(0, Math.floor(sorted.length * 0.05))
+    low1Fps = sorted[idx]
+  }
+
+  const outcome: LastSessionStats['outcome'] = failed ? 'crash' : wasStopped ? 'stopped' : 'completed'
+  const summary: LastSessionStats = {
+    endedAt,
+    durationMs,
+    outcome,
+    exitMessage: exitMessage?.trim() ? exitMessage.trim() : null,
+    avgFps,
+    low1Fps,
+    peakFps: acc.peakFps,
+    avgFrameMs,
+    avgCpuMs,
+    peakDraws: acc.peakDraws,
+    peakVramMb: acc.peakVramMb,
+    vramBudgetMb: acc.vramBudgetMb,
+    hitches: acc.hitches,
+    samples: acc.fpsCount,
+    profile: acc.profile,
+    allanVersion: formatAllanVersion(boot?.appVersion),
+  }
+  saveLastSession(summary)
+  updateLastSessionCard()
+}
+
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
   if (process?.active && process.kind === 'play') {
+    let uiDirty = false
     const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
     if (fpsMatch) {
       const fps = Number.parseFloat(fpsMatch[1])
-      if (Number.isFinite(fps)) telemetry.fps = fps
+      if (Number.isFinite(fps) && fps > 0.5 && fps < 1000) {
+        telemetry.fps = fps
+        if (activeSession) {
+          activeSession.fpsSum += fps
+          activeSession.fpsCount += 1
+          if (activeSession.fpsSamples.length < 4000) activeSession.fpsSamples.push(fps)
+          if (activeSession.peakFps == null || fps > activeSession.peakFps) activeSession.peakFps = fps
+        }
+        uiDirty = true
+      }
       if (fpsMatch[2]) {
         const ms = Number.parseFloat(fpsMatch[2])
-        if (Number.isFinite(ms)) telemetry.frameMs = ms
+        if (Number.isFinite(ms) && ms > 0 && ms < 10000) {
+          telemetry.frameMs = ms
+          if (activeSession) {
+            activeSession.frameMsSum += ms
+            activeSession.frameMsCount += 1
+          }
+          uiDirty = true
+        }
       }
+      const cpuMatch = text.match(/\((\d+(?:\.\d+)?)\s*ms\s+preparing:/i)
+      if (cpuMatch && activeSession) {
+        const cpuMs = Number.parseFloat(cpuMatch[1])
+        if (Number.isFinite(cpuMs)) {
+          activeSession.cpuMsSum += cpuMs
+          activeSession.cpuMsCount += 1
+        }
+      }
+      const drawsMatch = text.match(/\b(\d+)\s+draws\/frame/i)
+      if (drawsMatch && activeSession) {
+        const draws = Number.parseInt(drawsMatch[1], 10)
+        if (Number.isFinite(draws) && (activeSession.peakDraws == null || draws > activeSession.peakDraws)) {
+          activeSession.peakDraws = draws
+        }
+      }
+    }
+
+    const p99Match = text.match(/99th\s+percentile\s+(\d+(?:\.\d+)?)/i)
+    if (p99Match && activeSession) {
+      const p99Ms = Number.parseFloat(p99Match[1])
+      if (Number.isFinite(p99Ms) && p99Ms > 0.5 && p99Ms < 10000) {
+        activeSession.p99MsSum += p99Ms
+        activeSession.p99MsCount += 1
+      }
+    }
+
+    const vramMatch = text.match(/\b(?:vram_)?used_mb[=:]\s*(\d+)(?:[^\n]*?\b(?:vram_)?budget_mb[=:]\s*(\d+))?/i)
+    if (vramMatch) {
+      const used = Number.parseInt(vramMatch[1], 10)
+      const budget = vramMatch[2] ? Number.parseInt(vramMatch[2], 10) : null
+      if (Number.isFinite(used) && used > 0) {
+        telemetry.vramUsedMb = used
+        if (budget && Number.isFinite(budget) && budget > 0) telemetry.vramBudgetMb = budget
+        if (activeSession) {
+          if (activeSession.peakVramMb == null || used > activeSession.peakVramMb) activeSession.peakVramMb = used
+          if (budget && Number.isFinite(budget) && budget > 0) activeSession.vramBudgetMb = budget
+        }
+        uiDirty = true
+      }
+    }
+
+    if (/\bhitch:\s*slow frame/i.test(text)) {
+      telemetry.hitches += 1
+      if (activeSession) activeSession.hitches += 1
+      uiDirty = true
+    }
+
+    if (uiDirty) {
       updateHeroLiveReadout()
       updateTopbarLiveChip()
     }
@@ -1145,6 +1371,7 @@ function updateHeroLiveReadout(): void {
   const elapsedEl = el('telemetry-elapsed')
   const fpsEl = el('telemetry-fps')
   const msEl = el('telemetry-ms')
+  const vramEl = el('telemetry-vram')
   if (elapsedEl) {
     elapsedEl.textContent = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
   }
@@ -1154,6 +1381,114 @@ function updateHeroLiveReadout(): void {
   if (msEl) {
     msEl.innerHTML = telemetry.frameMs != null ? `${telemetry.frameMs.toFixed(1)}<small>ms</small>` : '—'
   }
+  if (vramEl) {
+    vramEl.innerHTML =
+      telemetry.vramUsedMb != null
+        ? `${(telemetry.vramUsedMb / 1024).toFixed(1)}<small>GiB</small>`
+        : '—'
+  }
+}
+
+function formatSessionTimestamp(epochMs: number): string {
+  const d = new Date(epochMs)
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (sameDay) return `Today ${hm}`
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`
+}
+
+function renderLastSessionCard(): string {
+  if (!lastSession || (process?.active && process.kind === 'play')) return ''
+  const s = lastSession
+  const statusLabel = s.outcome === 'crash' ? 'Crash Detected' : s.outcome === 'stopped' ? 'Stopped' : 'Completed'
+  const statusCls = s.outcome === 'crash' ? 'is-bad' : s.outcome === 'stopped' ? 'is-neutral' : 'is-ok'
+
+  const avgFpsVal = s.avgFps != null ? `${s.avgFps.toFixed(1)}<small>fps</small>` : '—'
+  const avgFpsSub = s.peakFps != null ? `Peak ${s.peakFps.toFixed(1)} fps` : `${s.samples} samples`
+
+  const low1Val = s.low1Fps != null ? `${s.low1Fps.toFixed(1)}<small>fps</small>` : '—'
+  const low1Sub = s.avgFrameMs != null ? `Avg ${s.avgFrameMs.toFixed(1)} ms` : 'Frame pacing'
+
+  const vramVal =
+    s.peakVramMb != null
+      ? `${(s.peakVramMb / 1024).toFixed(1)}<small>GiB</small>`
+      : '—'
+  const vramSub =
+    s.peakVramMb != null && s.vramBudgetMb != null
+      ? `Budget ${(s.vramBudgetMb / 1024).toFixed(1)} GiB`
+      : s.peakDraws != null
+        ? `Peak ${Math.round(s.peakDraws).toLocaleString()} draws`
+        : 'Peak GPU memory'
+
+  const hitchVal = `${s.hitches}`
+  const hitchTone = s.hitches === 0 ? 'is-ok' : s.hitches <= 3 ? 'is-warn' : 'is-bad'
+  const hitchSub =
+    s.avgCpuMs != null
+      ? `CPU prep ${s.avgCpuMs.toFixed(1)} ms`
+      : s.peakDraws != null
+        ? `${Math.round(s.peakDraws).toLocaleString()} draws/frame`
+        : s.hitches === 0
+          ? 'No slow-frame stalls'
+          : 'Slow frames (>100 ms)'
+
+  const crashLine =
+    s.outcome === 'crash' && s.exitMessage
+      ? `<p class="session-crash-note">${esc(s.exitMessage)}</p>`
+      : ''
+
+  return `
+    <section class="ui-card session-card${s.outcome === 'crash' ? ' is-crash' : ''}" aria-label="Last gameplay session summary">
+      <div class="ui-card-head">
+        <div class="ui-card-copy">
+          <div class="ui-card-title-row">
+            <h2 class="ui-card-title">Last Session</h2>
+            <span class="session-status-pill ${statusCls}">${statusLabel}</span>
+            <span class="session-meta-inline">${esc(formatSessionTimestamp(s.endedAt))} · ${esc(formatDuration(s.durationMs))}</span>
+          </div>
+          <p class="ui-card-sub">${esc(s.profile)} · Allan v${esc(s.allanVersion)}</p>
+        </div>
+        <div class="session-actions">
+          <button type="button" class="btn sm ${s.outcome === 'crash' ? 'primary' : ''}" data-action="export-logs" title="Save a sanitized diagnostic .zip with stats, logs, and settings to share">
+            ${icons.download}<span>Export Logs</span>
+          </button>
+          <button type="button" class="btn sm icon-only ghost" data-action="clear-last-session" title="Dismiss last session stats" aria-label="Dismiss last session stats">
+            ${icons.close}
+          </button>
+        </div>
+      </div>
+      <div class="session-metrics">
+        <div class="session-stat is-accent">
+          <span class="session-stat-label">Avg FPS</span>
+          <span class="session-stat-val">${avgFpsVal}</span>
+          <span class="session-stat-sub">${esc(avgFpsSub)}</span>
+        </div>
+        <div class="session-stat">
+          <span class="session-stat-label">1% Low</span>
+          <span class="session-stat-val">${low1Val}</span>
+          <span class="session-stat-sub">${esc(low1Sub)}</span>
+        </div>
+        <div class="session-stat">
+          <span class="session-stat-label">Peak VRAM</span>
+          <span class="session-stat-val">${vramVal}</span>
+          <span class="session-stat-sub">${esc(vramSub)}</span>
+        </div>
+        <div class="session-stat">
+          <span class="session-stat-label">Hitches</span>
+          <span class="session-stat-val ${hitchTone}">${hitchVal}</span>
+          <span class="session-stat-sub">${esc(hitchSub)}</span>
+        </div>
+      </div>
+      ${crashLine}
+    </section>`
+}
+
+function updateLastSessionCard(): void {
+  const host = el('last-session-host')
+  if (host) host.innerHTML = renderLastSessionCard()
 }
 
 function updateShaderDrawer(): void {
@@ -1349,10 +1684,13 @@ function renderQuickGraphicsInner(): string {
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
-  const row = (label: string, hint: string, control: string): string => `
+  const row = (label: string, hint: string, control: string, impactsHtml = ''): string => `
       <div class="quick-item">
         <div class="quick-copy">
-          <span class="quick-label">${label}</span>
+          <div class="quick-label-row">
+            <span class="quick-label">${label}</span>
+            ${impactsHtml}
+          </div>
           <small class="quick-hint">${hint}</small>
         </div>
         <div class="quick-pair">${control}</div>
@@ -1378,6 +1716,7 @@ function renderQuickGraphicsInner(): string {
           { value: 'series-s-bandaid', label: 'Bandaid CPU' },
           { value: 'series-x', label: 'Series X' },
         ]),
+        renderImpactBadges('console', config.launch.console),
       )}
       ${row(
         'Savegame profile',
@@ -1392,12 +1731,14 @@ function renderQuickGraphicsInner(): string {
         'Resolution',
         dlssRenderScaleSummary(config.launch.resolution),
         renderResolutionSelectHtml('quick-resolution', false),
+        renderImpactBadges('resolution', config.launch.resolution),
       )}
       ${row(
         t('Upscaler'),
         t('Draws at a lower resolution and upscales the picture.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
+        renderImpactBadges('upscaler', up),
       )}
       ${row(
         t('Frame generation'),
@@ -1408,11 +1749,13 @@ function renderQuickGraphicsInner(): string {
             : 'Inserts generated frames between rendered ones.',
         renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
           renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
+        renderImpactBadges('frame_generation', fg),
       )}
       ${row(
         'FPS cap',
         'Highest frame rate the game runs at.',
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+        renderImpactBadges('frame_rate', settingValue('frame_rate')),
       )}
       ${row(
         'Shader cache folder',
@@ -1559,6 +1902,10 @@ function renderPlay(): string {
           <span class="live-stat-val" id="telemetry-ms">—</span>
         </div>
         <div class="live-stat">
+          <span class="live-stat-label">VRAM</span>
+          <span class="live-stat-val" id="telemetry-vram">—</span>
+        </div>
+        <div class="live-stat">
           <span class="live-stat-label">Session</span>
           <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
         </div>
@@ -1587,6 +1934,7 @@ function renderPlay(): string {
         </div>
 
       <div id="play-profile-strip">${renderPlaySummaryStrip()}</div>
+      <div id="last-session-host">${renderLastSessionCard()}</div>
 
       <section class="ui-card quick-card" aria-label="Quick graphics settings">
         <div class="ui-card-head">
@@ -1609,8 +1957,22 @@ function renderPlay(): string {
  * SETTINGS VIEW (Downhill Revived Style: Clean Tabs, Flat Rows, Auto-Save)
  * ============================================================================ */
 
-function renderSettingBadges(key: string, disabled: boolean): string {
+function renderImpactBadges(key: string, currentValue: unknown): string {
+  const impacts = getSettingImpacts(key, currentValue)
+  if (!impacts.length) return ''
+  return impacts
+    .map(imp => {
+      const sign = imp.effect === 'pos' ? '+' : '−'
+      const cls = `impact-pill is-${imp.effect}${imp.active ? '' : ' is-preview'}`
+      return `<span class="${cls}" title="${esc(imp.tip)}">${sign}${imp.target}</span>`
+    })
+    .join('')
+}
+
+function renderSettingBadges(key: string, disabled: boolean, currentValue?: unknown): string {
   const out: string[] = []
+  const impacts = renderImpactBadges(key, currentValue)
+  if (impacts) out.push(impacts)
   if (disabled) {
     out.push('<span class="setting-badge is-locked">Locked</span>')
   }
@@ -1686,7 +2048,7 @@ function renderTitleSettingRow(def: Definition): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(def.label)}</label>
-          ${renderSettingBadges(def.key, dim.disabled)}
+          ${renderSettingBadges(def.key, dim.disabled, current)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
         <p class="setting-desc">${esc(t(desc))}</p>
@@ -1818,7 +2180,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       <div class="setting-info">
         <div class="setting-label-row">
           <label class="setting-label" for="${id}">${esc(field.label)}</label>
-          ${renderSettingBadges(field.key, dim.disabled)}
+          ${renderSettingBadges(field.key, dim.disabled, val)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
         <p class="setting-desc">${esc(t(desc))}</p>
@@ -2822,6 +3184,12 @@ function renderSettings(): string {
             placeholder="Search all settings… (Ctrl+K)" autocomplete="off" spellcheck="false" aria-label="Search all settings">
           <button type="button" class="search-clear" id="search-clear" data-action="clear-search" aria-label="Clear search"${search ? '' : ' hidden'}>${icons.close}</button>
         </div>
+        <div class="impact-legend" title="Hardware impact indicator shown beside each setting (hover any badge for details)">
+          <span class="impact-pill is-pos">+GPU/CPU/RAM</span>
+          <span class="impact-legend-label">Lighter</span>
+          <span class="impact-pill is-neg">−GPU/CPU/RAM</span>
+          <span class="impact-legend-label">Heavier</span>
+        </div>
         <button type="button" class="btn sm ghost" data-action="reload-settings" title="Reload settings.ini from disk">
           ${icons.refresh}<span>Reload INI</span>
         </button>
@@ -3112,7 +3480,8 @@ function renderConsole(): string {
           </button>
           <button type="button" class="btn sm" id="copy-logs-btn" data-action="copy-logs">${icons.copy}<span>Copy</span></button>
           <button type="button" class="btn sm" data-action="clear-logs">Clear</button>
-          <button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>Open Logs Folder</span></button>
+          <button type="button" class="btn sm primary" data-action="export-logs" title="Export sanitized diagnostic .zip bundle with stats, logs, crashes, and settings">${icons.download}<span>Export Logs</span></button>
+          <button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>Open Folder</span></button>
         </div>
       </div>
       <div class="console-surface">
@@ -4298,6 +4667,38 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'open-logs':
       await invoke<void>('open_logs')
       break
+    case 'export-logs': {
+      try {
+        const now = new Date()
+        const pad = (n: number) => String(n).padStart(2, '0')
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+        const ver = formatAllanVersion(boot?.appVersion)
+        const picked = await save({
+          title: 'Export Allan Diagnostic Logs',
+          defaultPath: `allan-logs-v${ver}-${stamp}.zip`,
+          filters: [{ name: 'Diagnostic Archive (ZIP)', extensions: ['zip'] }],
+        })
+        if (!picked) break
+        const sessionSummary = lastSession ? formatSessionSummaryText(lastSession) : null
+        const liveConsole = logLines.length ? logLines.map(formatPlainLog).join('') : null
+        const res = await invoke<ExportLogsResult>('export_logs_bundle', {
+          config,
+          path: picked,
+          sessionSummary,
+          liveConsole,
+        })
+        setNotice(
+          `Diagnostic logs exported (${res.filesIncluded.length} files · ${formatBytes(res.sizeBytes)}): ${baseName(res.path)} — ready to share.`,
+        )
+      } catch (err) {
+        setNotice(`Could not export logs: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'clear-last-session':
+      saveLastSession(null)
+      updateLastSessionCard()
+      break
     case 'open-link':
       await invoke<void>('open_link', { name: triggerBtn?.dataset.link ?? '' })
       break
@@ -4469,8 +4870,8 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       const latest = formatAllanVersion(updateInfo.latestVersion)
-      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(latest)}</span>`
-      railBtn.title = `Allan v${latest} is available — click to download and install`
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${updateInfo.isHotfix ? `Hotfix v${esc(latest)}` : `Update v${esc(latest)}`}</span>`
+      railBtn.title = `Allan v${latest}${updateInfo.isHotfix ? ' hotfix' : ''} is available — click to download and install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
       railBtn.title = `Allan v${version} — check GitHub (LadrilloEnBici/Allan) for updates`
@@ -4508,21 +4909,35 @@ function drawUpdateUi(): void {
   }
 
   if (updateInfo?.updateAvailable) {
+    const latestVer = formatAllanVersion(updateInfo.latestVersion)
+    const curVer = formatAllanVersion(updateInfo.currentVersion)
     const sizeText = updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ''
     const busy = isBusyProcess() || runtimeBusy
+    const badge = updateInfo.isHotfix
+      ? `<span class="update-pill is-hotfix">Hotfix</span>`
+      : `<span class="update-pill">New</span>`
+    const highlights = (updateInfo.highlights ?? []).slice(0, 2)
+    const highlightsHtml = highlights.length
+      ? `<ul class="update-banner-highlights">${highlights.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
+      : ''
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>Allan v${esc(updateInfo.latestVersion)} is available</strong>
-          <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
+          <div class="update-banner-title-row">
+            <strong>Allan v${esc(latestVer)} ${updateInfo.isHotfix ? 'hotfix ' : ''}is available</strong>
+            ${badge}
+          </div>
+          <small>Installed v${esc(curVer)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
+          <button type="button" class="btn sm ghost" data-action="open-link" data-link="allan-releases">Notes</button>
           <button type="button" class="btn sm ghost" data-action="dismiss-update">Later</button>
           <button type="button" class="btn sm primary" data-action="install-update"${busy ? ' disabled' : ''}>
             <span>Update &amp; Restart</span>
           </button>
         </div>
-      </div>`
+      </div>
+      ${highlightsHtml}`
   }
 }
 
@@ -4541,7 +4956,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`Allan v${info.currentVersion} is up to date.`)
+      setNotice(`Allan v${formatAllanVersion(info.currentVersion)} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -5125,7 +5540,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v48</span>
+                <span class="rail-update-ver">v49</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>
@@ -5191,11 +5606,19 @@ async function main(): Promise<void> {
   await Promise.all([
     listen<ProcessStatus>('process-status', ({ payload }) => {
       const wasActive = !!process?.active
+      const wasKind = process?.kind
+      const wasStopped = stopping
       process = payload
-      if (process.active && !wasActive) resetLiveMetrics(process.kind)
+      if (process.active && !wasActive) {
+        resetLiveMetrics(process.kind)
+        updateLastSessionCard()
+      }
       if (!process.active) {
         stopping = false
         telemetry.startedAt = null
+        if (wasActive && wasKind === 'play') {
+          finalizePlaySession(process.failed, wasStopped, process.message)
+        }
         if (process.failed && process.message) {
           const refined = refineFailureNotice(process.message)
           setNotice(refined.text, true, refined.actions)

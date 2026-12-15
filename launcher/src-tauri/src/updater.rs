@@ -47,6 +47,7 @@ pub const ASSET_NAME: &str = "allan_win64.zip";
 const ACCEPTED_ASSET_NAMES: &[&str] = &["allan_win64.zip", "allan-win64.zip"];
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_BUILD_ID: &str = env!("VODKA_BUILD_ID");
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
@@ -66,6 +67,14 @@ pub struct UpdateInfo {
     pub checksums_url: Option<String>,
     /// Which release host this came from ("GitHub (LadrilloEnBici/Allan)").
     pub source: String,
+    /// True when this update is a same-version hotfix signaled via release-body flags.
+    pub is_hotfix: bool,
+    /// True when the GitHub Release description carries `<!-- allan-launcher-update: true -->`.
+    pub launcher_update_flag: bool,
+    /// Optional build ID embedded in the GitHub Release description (`<!-- allan-build: ... -->`).
+    pub remote_build_id: Option<String>,
+    /// Short player-facing release highlights parsed from the release description.
+    pub highlights: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -183,6 +192,131 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
         (Some(cur), Some(lat)) => lat > cur,
         _ => false,
     }
+}
+
+pub fn is_same_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(cur), Some(lat)) => lat == cur,
+        _ => false,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseFlags {
+    pub launcher_update: bool,
+    pub build_id: Option<String>,
+}
+
+/// Parses hidden HTML comment directives embedded in a GitHub Release description:
+/// - `<!-- allan-launcher-update: true -->`
+/// - `<!-- allan-build: <commit12>-<yyyyMMddHHmmss> -->`
+pub fn parse_release_flags(body: &str) -> ReleaseFlags {
+    let mut flags = ReleaseFlags::default();
+    let mut rest = body;
+    while let Some(start) = rest.find("<!--") {
+        let after = &rest[start + 4..];
+        let Some(end) = after.find("-->") else {
+            break;
+        };
+        let comment = after[..end].trim();
+        if let Some((key, val)) = comment.split_once(':') {
+            let k = key.trim().to_ascii_lowercase();
+            let v = val.trim();
+            match k.as_str() {
+                "allan-launcher-update" | "allan-update"
+                    if matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes" | "force" | "latest"
+                    ) =>
+                {
+                    flags.launcher_update = true;
+                }
+                "allan-build" | "allan-build-id" if !v.is_empty() => {
+                    flags.build_id = Some(v.to_owned());
+                }
+                _ => {}
+            }
+        }
+        rest = &after[end + 3..];
+    }
+    flags
+}
+
+fn parse_build_id(raw: &str) -> Option<(&str, u64)> {
+    let (commit, ts_str) = raw.trim().split_once('-')?;
+    if commit.len() < 7 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if ts_str.len() != 14 || !ts_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ts = ts_str.parse::<u64>().ok()?;
+    Some((commit, ts))
+}
+
+/// Returns true only when `remote` is a strictly newer release build ID from a different commit
+/// than `local` (prevents update loops once installed and avoids false triggers on `"dev"` builds).
+pub fn is_newer_build(local: &str, remote: &str) -> bool {
+    let (Some((local_commit, local_ts)), Some((remote_commit, remote_ts))) =
+        (parse_build_id(local), parse_build_id(remote))
+    else {
+        return false;
+    };
+    !local_commit.eq_ignore_ascii_case(remote_commit) && remote_ts > local_ts
+}
+
+/// Extracts up to `max_items` clean player-facing bullet highlights from a Markdown release body.
+pub fn extract_highlights(body: &str, max_items: usize) -> Vec<String> {
+    let mut cleaned = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(start) = rest.find("<!--") {
+        cleaned.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    cleaned.push_str(rest);
+
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        let bullet = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "));
+        let Some(item) = bullet else {
+            continue;
+        };
+        let plain = item
+            .replace("**", "")
+            .replace('`', "")
+            .trim()
+            .to_owned();
+        let plain = plain
+            .strip_prefix("Unique to Allan — ")
+            .or_else(|| plain.strip_prefix("Unique to Allan - "))
+            .unwrap_or(&plain)
+            .trim();
+        if plain.is_empty() {
+            continue;
+        }
+        // Keep only the concise headline before verbose parenthetical/colon details if too long.
+        let short = if plain.chars().count() > 145 {
+            let cut: String = plain.chars().take(142).collect();
+            format!("{}…", cut.trim_end())
+        } else {
+            plain.to_owned()
+        };
+        out.push(short);
+        if out.len() >= max_items {
+            break;
+        }
+    }
+    out
 }
 
 fn parse_checksum(contents: &str, filename: &str) -> Option<String> {
@@ -309,7 +443,17 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME));
-    let update_available = is_newer(CURRENT_VERSION, &latest_version) && asset.is_some();
+    let flags = parse_release_flags(&release.body);
+    let semver_newer = is_newer(CURRENT_VERSION, &latest_version);
+    let is_hotfix = !semver_newer
+        && is_same_version(CURRENT_VERSION, &latest_version)
+        && flags.launcher_update
+        && flags
+            .build_id
+            .as_deref()
+            .is_some_and(|remote| is_newer_build(CURRENT_BUILD_ID, remote));
+    let update_available = (semver_newer || is_hotfix) && asset.is_some();
+    let highlights = extract_highlights(&release.body, 3);
 
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
@@ -331,6 +475,10 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
         asset_size: asset.map(|a| a.size),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
         source: name.to_owned(),
+        is_hotfix,
+        launcher_update_flag: flags.launcher_update,
+        remote_build_id: flags.build_id,
+        highlights,
     })
 }
 
@@ -850,5 +998,42 @@ mod tests {
         assert!(!allowed_update_url("http://github.com/LadrilloEnBici/Allan"));
         assert!(!allowed_update_url("https://git.gtahub.st/attachments/x.zip"));
         assert!(!allowed_update_url("https://evil.example.com/allan_win64.zip"));
+    }
+
+    #[test]
+    fn parses_release_update_flags_and_highlights() {
+        let body = concat!(
+            "<!-- allan-launcher-update: true -->\n",
+            "<!-- allan-build: 3a12a89bcdef-20261215110500 -->\n",
+            "Existing v44–v48 caches still work.\n\n",
+            "### What's New\n",
+            "- **Unique to Allan** — **Hardware Impact Badges**: live green/red GPU, CPU, VRAM & RAM indicators.\n",
+            "- **Unique to Allan** — **Last Session Stats & Export Logs**: 1-click diagnostic `.zip` bundle.\n",
+        );
+        let flags = parse_release_flags(body);
+        assert!(flags.launcher_update);
+        assert_eq!(
+            flags.build_id.as_deref(),
+            Some("3a12a89bcdef-20261215110500")
+        );
+
+        let highlights = extract_highlights(body, 3);
+        assert_eq!(highlights.len(), 2);
+        assert!(highlights[0].starts_with("Hardware Impact Badges:"));
+        assert!(!highlights[0].contains("**"));
+        assert!(!highlights[1].contains('`'));
+    }
+
+    #[test]
+    fn detects_newer_same_version_hotfix_without_looping() {
+        let old_build = "c75dd0e12345-20261215053000";
+        let hotfix_build = "3a12a89bcdef-20261215110500";
+        assert!(is_same_version("48.0.0", "v48"));
+        assert!(is_newer_build(old_build, hotfix_build));
+        // Already running the hotfix (or newer) must NOT re-trigger.
+        assert!(!is_newer_build(hotfix_build, hotfix_build));
+        assert!(!is_newer_build(hotfix_build, old_build));
+        // Dev builds must NOT falsely loop on hotfix tags.
+        assert!(!is_newer_build("dev", hotfix_build));
     }
 }

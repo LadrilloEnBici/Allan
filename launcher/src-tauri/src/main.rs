@@ -4,6 +4,7 @@ mod anr_fg;
 mod autoconfig;
 mod bindings;
 mod config;
+mod diagnostics;
 mod hardware;
 mod manu_mfg;
 mod pcsetup;
@@ -307,6 +308,7 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
+    ("allan-releases", "https://github.com/LadrilloEnBici/Allan/releases/latest"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     (
         "lossless-scaling",
@@ -383,6 +385,28 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
             .context("Opening the logs folder")?;
         Ok(())
     })())
+}
+
+#[tauri::command]
+async fn export_logs_bundle(
+    state: State<'_, Launcher>,
+    config: Config,
+    path: PathBuf,
+    session_summary: Option<String>,
+    live_console: Option<String>,
+) -> Reply<diagnostics::ExportLogsResult> {
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        reply(diagnostics::export_bundle(
+            &base,
+            &config,
+            &path,
+            session_summary.as_deref(),
+            live_console.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -680,6 +704,7 @@ fn main() {
             check_update,
             install_update,
             open_logs,
+            export_logs_bundle,
             open_link,
             pc_checks,
             pc_fix,

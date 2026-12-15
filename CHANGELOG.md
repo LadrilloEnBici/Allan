@@ -1,5 +1,12 @@
 # Changelog
 
+## 49.0.0 — Hardware Impact Badges, Post-Session Stats, 1-Click Diagnostic Log Export & Release Update Flags
+
+- **Unique to Allan** — Added value-aware **GPU / CPU / VRAM / RAM Impact Badges** across all Settings tabs and Play Quick Settings: green pills (`+GPU`, `+CPU`, `+VRAM`, `+RAM`) mark lighter load / FPS or memory savings and red pills (`−GPU`, `−CPU`, `−VRAM`, `−RAM`) mark heavier workload or memory usage, with hover explanations and an inline toolbar legend.
+- **Unique to Allan** — Added a persistent **Last Session Summary** card on the Play tab showing session duration, Avg FPS, Peak FPS, real **1% Low FPS** (from 99th-percentile present timing), Avg Frametime / CPU prep, Peak VRAM, Peak Draws/frame, hitch count, active profile snapshot, and exit/crash status.
+- **Unique to Allan** — Added **1-Click Export Logs (`.zip`)** in the Last Session card, Console toolbar, and crash notices: packages a privacy-sanitized diagnostic bundle (`session-summary.txt`, `launcher.log`, `crashes.log`, path-redacted `launcher-config.json`, and `settings.ini`) ready to share for troubleshooting.
+- **Unique to Allan** — Upgraded the built-in GitHub updater to read explicit release-body update & build flags (`<!-- allan-launcher-update: true -->`, `<!-- allan-build: ... -->`) for zero-loop hotfix detection, show concise release highlights and a **Notes** link in the update banner, and package `Allan Launcher v49.exe` inside `allan_win64.zip`.
+
 ## 48.0.0 — Big-City GPU Auto-Governor, Far-TLAS Zero-Build Bypass, Ultrawide VRS Tier-2 SRI, Sampler Anisotropy Cap & Flat Pro Launcher UI
 
 - **Unique to Allan** — Added **Big-City GPU Auto-Governor (`LARP_CITY_GOVERNOR=auto|city`, live in `F10`)**: closed-loop P85 frame-time controller with asymmetric hysteresis (~0.5 s ramp-up into Downtown, ~3.5 s smooth recovery) that dynamically tightens TLAS culling distance, HW-opaque distant foliage, VRS Tier-2 aggression, volumetric half-rate, Far-TLAS bypass, and RT phase staggering with zero resolution drop and zero shader rebuild.

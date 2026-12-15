@@ -135,7 +135,14 @@ if (-not $version -or @($versions.Values | Select-Object -Unique).Count -ne 1) {
 }
 
 $revMatch = [regex]::Match($version, '-allan\.(\d+)$')
-$launcherName = if ($revMatch.Success) { "Allan Launcher v$($revMatch.Groups[1].Value).exe" } else { 'Allan Launcher.exe' }
+$majorMatch = [regex]::Match($version, '^(\d+)\.0\.0$')
+$launcherName = if ($revMatch.Success) {
+    "Allan Launcher v$($revMatch.Groups[1].Value).exe"
+} elseif ($majorMatch.Success) {
+    "Allan Launcher v$($majorMatch.Groups[1].Value).exe"
+} else {
+    'Allan Launcher.exe'
+}
 
 $exe = Join-Path $TargetDir "$targetTriple\release\allan.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
@@ -370,3 +377,4 @@ try {
 }
 
 Write-Host "Wrote $(Join-Path $dist $zipName) and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+Write-Host "Release body flags: <!-- allan-launcher-update: true --> <!-- allan-build: $buildId -->"

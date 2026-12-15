@@ -1430,6 +1430,48 @@ select:disabled {
   font-weight: 700;
 }
 
+.update-banner-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 8px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-sys-color-primary-vibrant);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.update-pill.is-hotfix {
+  background: var(--md-sys-color-warn-container);
+  color: var(--md-sys-color-warn);
+}
+
+.update-banner-highlights {
+  margin: 8px 0 0;
+  padding: 8px 0 0 16px;
+  border-top: 1px solid rgba(245, 239, 251, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.update-banner-highlights li {
+  margin: 0;
+}
+
 /* ============================================================================
  * Play Page: Profile Strip, Quick Settings, Live Telemetry & Shader Drawer
  * ========================================================================= */
@@ -1486,6 +1528,13 @@ select:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.quick-label-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .quick-label {
@@ -1595,7 +1644,7 @@ select:disabled {
 /* Flat Live Telemetry Tiles */
 .live-panel {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   border-radius: 0;
   overflow: visible;
@@ -1644,6 +1693,136 @@ select:disabled {
   font-size: 13px;
   font-weight: 600;
   color: var(--md-sys-color-on-surface-variant);
+}
+
+/* Post-Session Summary Card */
+#last-session-host:empty {
+  display: none;
+}
+
+.session-card.is-crash {
+  background: color-mix(in srgb, var(--md-sys-color-error-container) 26%, var(--md-sys-color-surface-container));
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.session-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--md-shape-full);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.session-status-pill.is-ok {
+  background: var(--md-sys-color-ok-container);
+  color: var(--md-sys-color-ok);
+}
+
+.session-status-pill.is-neutral {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.session-status-pill.is-bad {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-error);
+}
+
+.session-meta-inline {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-subtle);
+  white-space: nowrap;
+}
+
+.session-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 18px 16px;
+}
+
+.session-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 13px;
+  border-radius: var(--md-shape-md);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.session-stat.is-accent {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 36%, var(--md-sys-color-surface-container-low));
+}
+
+.session-stat-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-subtle);
+}
+
+.session-stat-val {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  color: var(--md-sys-color-secondary);
+}
+
+.session-stat.is-accent .session-stat-val {
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.session-stat-val.is-ok {
+  color: var(--md-sys-color-ok);
+}
+
+.session-stat-val.is-warn {
+  color: var(--md-sys-color-warn);
+}
+
+.session-stat-val.is-bad {
+  color: var(--md-sys-color-error);
+}
+
+.session-stat-val small {
+  margin-left: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.session-stat-sub {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-crash-note {
+  margin: 0 18px 14px;
+  padding: 9px 12px;
+  border-radius: var(--md-shape-sm);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-error);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 /* Flat Shader Prep Drawer */
@@ -1984,6 +2163,65 @@ select:disabled {
 .setting-badge.is-mod {
   background: var(--md-sys-color-tertiary-container);
   color: var(--md-sys-color-on-tertiary-container);
+}
+
+/* Hardware Impact Badges (Green = lighter / faster, Red = heavier load) */
+.impact-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--md-shape-full);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.impact-pill.is-pos {
+  background: var(--md-sys-color-ok-container);
+  color: var(--md-sys-color-ok);
+}
+
+.impact-pill.is-neg {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-error);
+}
+
+.impact-pill.is-preview {
+  opacity: 0.56;
+}
+
+.setting-row:hover .impact-pill.is-preview,
+.quick-item:hover .impact-pill.is-preview {
+  opacity: 0.85;
+}
+
+.impact-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-sys-color-surface-container);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.impact-legend-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-subtle);
+  margin-right: 4px;
+}
+
+.impact-legend-label:last-child {
+  margin-right: 0;
 }
 
 /* Settings Search Toolbar */
@@ -2395,6 +2633,15 @@ select:disabled {
 
   .quick-copy {
     flex: 1 1 220px;
+  }
+
+  .live-panel,
+  .session-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .impact-legend {
+    display: none;
   }
 }
 
