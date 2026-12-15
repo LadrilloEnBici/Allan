@@ -913,7 +913,7 @@ fn access_covers(sup: u32, sub: u32) -> bool {
 /// True when global barrier `sup` orders and flushes a strict superset (or equal)
 /// of the stages and accesses of `sub` within the same `Barrier()` call.
 #[inline]
-fn global_subsumes(sup: Global, sub: Global) -> bool {
+pub(crate) fn global_subsumes(sup: Global, sub: Global) -> bool {
     sync_covers(sup.sync[0], sub.sync[0])
         && sync_covers(sup.sync[1], sub.sync[1])
         && access_covers(sup.access[0], sub.access[0])
@@ -923,7 +923,7 @@ fn global_subsumes(sup: Global, sub: Global) -> bool {
 /// Deduplicates exact duplicate `Global` barriers and drops entries strictly
 /// subsumed by a wider barrier in the same `Barrier()` call (including `[FULL]`),
 /// preserving exact memory ordering while reducing redundant L2 flushes/stalls.
-fn dedup_globals(kept: &mut Vec<Global>) {
+pub(crate) fn dedup_globals(kept: &mut Vec<Global>) {
     if kept.len() <= 1 {
         return;
     }
@@ -1605,6 +1605,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
         }
+        if !read.twins.is_empty() {
+            list.invalidate_recent_globals();
+        } else if !read.kept.is_empty() {
+            let elided = list.elide_redundant_globals(&mut read.kept);
+            if elided > 0 {
+                note_elided_globals(elided as u64);
+            }
+        }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
@@ -1619,6 +1627,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             recorded(list, stats::SITE_TITLE);
         }
         if !read.zeroing.is_empty() {
+            list.invalidate_recent_globals();
             let mut on = Vec::with_capacity(read.zeroing.len());
             for &(i, how, title) in &read.zeroing {
                 let t = &read.textures[i];
@@ -1637,6 +1646,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         }
         if invalidates_twin {
             list.invalidate_twin_contents();
+        }
+        if !read.twins.is_empty() {
+            list.invalidate_recent_globals();
         }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| t.0) {
             list.twin_in(&read.copies[*at], twin, *sub);
@@ -1843,9 +1855,32 @@ pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u3
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
 }
 
+fn note_elided_globals(count: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let total = TOTAL.fetch_add(count, Relaxed) + count;
+    if total >= 64 {
+        SAID.call_once(|| {
+            tracing::info!(
+                elided = total,
+                "barriers: intra-list redundant global-barrier elision active"
+            );
+        });
+    }
+}
+
 /// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
 /// global barrier ALL / COMMON to ALL / COMMON.
 pub(crate) fn sync_wait(list: &HostList) {
+    let mut globals = vec![FULL];
+    let elided = list.elide_redundant_globals(&mut globals);
+    if elided > 0 {
+        note_elided_globals(elided as u64);
+    }
+    if globals.is_empty() {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
     list.note_barriers(&[FULL], &[]);

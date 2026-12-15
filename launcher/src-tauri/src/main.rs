@@ -123,8 +123,9 @@ fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
             if save_profiles::normalize_profile(&prev_profile)
                 != save_profiles::normalize_profile(&config.launch.save_profile)
             {
+                let root = runtime_root(&state, &config);
                 let _ = save_profiles::switch_profile(
-                    &state.base,
+                    &root,
                     &data_dir,
                     &prev_profile,
                     &config.launch.save_profile,
@@ -348,6 +349,81 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
     let _settings = state.settings_io.lock().unwrap();
     reply(pcsetup::import_saves(&source, &data_dir))
+}
+
+#[tauri::command]
+fn save_profiles_info(
+    state: State<'_, Launcher>,
+    config: Config,
+) -> Reply<Vec<save_profiles::SaveProfileSummary>> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply((|| {
+        let data_dir = config::data_dir(&config.paths.data_dir)?;
+        let root = runtime_root(&state, &config);
+        Ok(save_profiles::inspect_profiles(
+            &root,
+            &data_dir,
+            &config.launch.save_profile,
+        ))
+    })())
+}
+
+#[tauri::command]
+async fn export_savegame(
+    state: State<'_, Launcher>,
+    config: Config,
+    profile: String,
+    path: PathBuf,
+    note: Option<String>,
+) -> Reply<save_profiles::ExportSaveResult> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _settings = state.settings_io.lock().unwrap();
+        reply((|| {
+            let data_dir = config::data_dir(&config.paths.data_dir)?;
+            let root = runtime_root(&state, &config);
+            save_profiles::export_save_archive(
+                &root,
+                &data_dir,
+                &profile,
+                &config.launch.save_profile,
+                &path,
+                note,
+            )
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_savegame(
+    state: State<'_, Launcher>,
+    config: Config,
+    profile: String,
+    path: PathBuf,
+) -> Reply<save_profiles::ImportSaveResult> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _settings = state.settings_io.lock().unwrap();
+        reply((|| {
+            ensure!(
+                !state.runner.busy(),
+                "Stop the game before importing a savegame archive"
+            );
+            let data_dir = config::data_dir(&config.paths.data_dir)?;
+            let root = runtime_root(&state, &config);
+            save_profiles::import_save_archive(
+                &root,
+                &data_dir,
+                &profile,
+                &config.launch.save_profile,
+                &path,
+            )
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -710,6 +786,9 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            save_profiles_info,
+            export_savegame,
+            import_savegame,
             export_profile,
             import_profile,
             list_mods,

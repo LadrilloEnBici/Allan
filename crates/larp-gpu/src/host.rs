@@ -2032,6 +2032,11 @@ pub(crate) struct HostList {
     /// Title barriers can be replayed on a submission prelude when the
     /// list only records barriers and no depth-twin work or other commands.
     barrier_batches: Mutex<Vec<crate::barriers::Batch>>,
+    /// True while `recent_globals` holds global barriers recorded with ZERO
+    /// intervening GPU commands (draws, dispatches, copies, clears, RT builds,
+    /// twin copies), enabling safe intra-list redundant L2-flush elision.
+    has_recent_globals: std::sync::atomic::AtomicBool,
+    recent_globals: Mutex<Vec<crate::barriers::Global>>,
     /// A logically closed title recording whose worker left the native list
     /// open. Only the submitter can append commands after that handoff.
     pending_close: std::sync::atomic::AtomicBool,
@@ -6979,6 +6984,8 @@ impl Host {
                 gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
                 synced_twin: Mutex::new(None),
                 barrier_batches: Mutex::default(),
+                has_recent_globals: std::sync::atomic::AtomicBool::new(false),
+                recent_globals: Mutex::default(),
                 pending_close: std::sync::atomic::AtomicBool::new(false),
                 dirty: std::sync::atomic::AtomicU16::new(0),
                 _alive: Counted::new(),
@@ -11787,6 +11794,9 @@ impl HostList {
         if dirty & DIRTY_BARRIER_BATCHES != 0 {
             self.barrier_batches.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
+        if self.has_recent_globals.swap(false, Ordering::Relaxed) {
+            self.recent_globals.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         self.indirect_epoch.store(0, Ordering::Relaxed);
         {
             let mut deferred = self.deferred();
@@ -11853,7 +11863,40 @@ impl HostList {
     /// Notes that this list recorded a ray-tracing structure/positions write so
     /// cross-queue submissions carrying RT reads or writes are ordered against it.
     pub(crate) fn note_rt_write(&self) {
+        self.invalidate_recent_globals();
         self.mark_dirty(DIRTY_RT_WRITE);
+    }
+
+    /// Invalidates cached back-to-back global barriers after any GPU command.
+    #[inline(always)]
+    pub(crate) fn invalidate_recent_globals(&self) {
+        if self.has_recent_globals.load(Ordering::Relaxed) {
+            self.has_recent_globals.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Drops incoming global barriers strictly subsumed by global barriers already
+    /// recorded on this list with zero intervening GPU work, then merges survivors.
+    pub(crate) fn elide_redundant_globals(&self, kept: &mut Vec<crate::barriers::Global>) -> usize {
+        if kept.is_empty() {
+            return 0;
+        }
+        let mut recent = self.recent_globals.lock().unwrap_or_else(|e| e.into_inner());
+        let had = self.has_recent_globals.load(Ordering::Relaxed);
+        if !had {
+            recent.clear();
+            recent.extend_from_slice(kept);
+            self.has_recent_globals.store(true, Ordering::Relaxed);
+            return 0;
+        }
+        let before = kept.len();
+        kept.retain(|&g| !recent.iter().any(|&prev| crate::barriers::global_subsumes(prev, g)));
+        let elided = before - kept.len();
+        if !kept.is_empty() {
+            recent.extend_from_slice(kept);
+            crate::barriers::dedup_globals(&mut recent);
+        }
+        elided
     }
 
     /// A command of the title's about to be recorded uses title texture
@@ -11881,6 +11924,7 @@ impl HostList {
     /// Only known read-only work can retain a synchronized depth region.
     #[inline(always)]
     pub(crate) fn note_gpu_commands(&self, preserves_twin: impl FnOnce() -> bool) {
+        self.invalidate_recent_globals();
         let work = self.gpu_work.load(Ordering::Relaxed);
         let next = work_after_command(work, preserves_twin);
         if next != work {
@@ -11888,9 +11932,14 @@ impl HostList {
         }
     }
 
-    /// A synchronization-only command recorded natively.
+    /// A synchronization-only command recorded natively (does not invalidate
+    /// `recent_globals` since no GPU work ran).
     pub(crate) fn note_gpu_barrier_work(&self) {
-        self.note_gpu_commands(|| true);
+        let work = self.gpu_work.load(Ordering::Relaxed);
+        let next = work_after_command(work, || true);
+        if next != work {
+            self.gpu_work.store(next, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn invalidate_twin_contents(&self) {

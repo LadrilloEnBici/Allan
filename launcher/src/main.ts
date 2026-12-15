@@ -46,7 +46,9 @@ import type {
   Config,
   Definition,
   ExportLogsResult,
+  ExportSaveResult,
   Hardware,
+  ImportSaveResult,
   Language,
   LastSessionStats,
   LaunchOptions,
@@ -61,6 +63,7 @@ import type {
   ProcessStatus,
   PromptStyle,
   RuntimeProgress,
+  SaveProfileSummary,
   SaveSource,
   SetupCheck,
   SettingsTab,
@@ -202,6 +205,23 @@ let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pi
 let shaderPipelineSum = 0
 let modsInfo: ModsInfo | null = null
 let modsLoading = false
+let saveProfilesInfo: SaveProfileSummary[] = []
+
+function activeSaveProfileSummary(): SaveProfileSummary | undefined {
+  const active = config?.launch?.saveProfile || 'default'
+  return saveProfilesInfo.find(p => p.id === active)
+}
+
+async function refreshSaveProfiles(): Promise<void> {
+  if (!config?.paths?.dataDir) return
+  try {
+    saveProfilesInfo = await invoke<SaveProfileSummary[]>('save_profiles_info', { config })
+    if (tab === 'Play') updateQuickGraphics()
+    else if (tab === 'Settings' && settingsTab === 'graphics') drawSettingsTabContent()
+  } catch {
+    // Ignore when data directory is not configured yet
+  }
+}
 
 /* ============================================================================
  * Utilities
@@ -1452,7 +1472,10 @@ function renderLastSessionCard(): string {
           <p class="ui-card-sub">${esc(s.profile)} · Allan v${esc(s.allanVersion)}</p>
         </div>
         <div class="session-actions">
-          <button type="button" class="btn sm ${s.outcome === 'crash' ? 'primary' : ''}" data-action="export-logs" title="Save a sanitized diagnostic .zip with stats, logs, and settings to share">
+          <button type="button" class="btn sm ${config.launch.profileGpuPasses ? 'primary' : ''}" data-action="toggle-gpu-profile" title="Profile per-pass D3D12 GPU timings (LARP_CARD_TIMES=1) on the next launch only; auto-resets Off on exit">
+            ${icons.spark}<span>${config.launch.profileGpuPasses ? 'GPU Profiler Armed' : 'Profile GPU (1×)'}</span>
+          </button>
+          <button type="button" class="btn sm ${s.outcome === 'crash' ? 'primary' : ''}" data-action="export-logs" title="Save a sanitized diagnostic .zip with stats, GPU pass breakdown, logs, and settings to share">
             ${icons.download}<span>Export Logs</span>
           </button>
           <button type="button" class="btn sm icon-only ghost" data-action="clear-last-session" title="Dismiss last session stats" aria-label="Dismiss last session stats">
@@ -1720,12 +1743,20 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Savegame profile',
-        'Auto-backs up saves in save-profiles/ before launch and on exit.',
+        (() => {
+          const info = activeSaveProfileSummary()
+          if (info && info.fileCount > 0) {
+            return `Active slot: ${info.fileCount} file${info.fileCount === 1 ? '' : 's'} (${formatBytes(info.totalBytes)}) · Portable .allansave export & import.`
+          }
+          return 'Auto-backs up saves in save-profiles/ · Portable .allansave export & import.'
+        })(),
         renderSegmentedHtml('option', 'saveProfile', config.launch.saveProfile || 'default', [
           { value: 'default', label: 'Default' },
           { value: 'profile-2', label: 'Profile 2' },
           { value: 'profile-3', label: 'Profile 3' },
-        ]),
+        ]) +
+          `<button type="button" class="btn sm" data-action="export-savegame" title="Export active savegame profile as a verified .allansave file">${icons.upload}<span>Export</span></button>` +
+          `<button type="button" class="btn sm" data-action="import-savegame" title="Import a .allansave or .zip savegame archive into the active profile (existing saves backed up first)">${icons.download}<span>Import</span></button>`,
       )}
       ${row(
         'Resolution',
@@ -2123,13 +2154,18 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   let cellClass = 'setting-control-cell'
 
   if (field.control === 'segmented' && field.choices) {
-    controlHtml = renderSegmentedHtml(
-      'option',
-      field.key,
-      String(val),
-      field.choices.map(([v, l]) => ({ value: v, label: l })),
-      dim.disabled,
-    )
+    const saveActions =
+      field.key === 'saveProfile'
+        ? `<button type="button" class="btn sm" data-action="export-savegame" title="Export active savegame profile (.allansave)">${icons.upload}<span>Export</span></button><button type="button" class="btn sm" data-action="import-savegame" title="Import .allansave / .zip into active profile">${icons.download}<span>Import</span></button>`
+        : ''
+    controlHtml =
+      renderSegmentedHtml(
+        'option',
+        field.key,
+        String(val),
+        field.choices.map(([v, l]) => ({ value: v, label: l })),
+        dim.disabled,
+      ) + saveActions
   } else if (field.control === 'select' && field.choices) {
     cellClass += ' wide'
     controlHtml = `
@@ -4132,7 +4168,10 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const valStr = typeof value === 'boolean' ? (value ? 'On' : 'Off') : value == null ? 'Default' : formatChoiceLabel(String(value))
-  void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
+  const savePromise = saveConfig(`${label}: ${valStr}`).catch(() => undefined)
+  if (key === 'saveProfile') {
+    void savePromise.then(() => refreshSaveProfiles())
+  }
   refreshSettingsViewPreservingFocus()
 }
 
@@ -4428,7 +4467,9 @@ function renderSaves(): string {
         <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current Allan saves are backed up first, never deleted.</span></div>
       </div>
       <div class="runtimes-top-actions">
-        <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
+        <button type="button" class="btn sm" data-action="export-savegame" title="Export current savegame profile as a portable .allansave archive">${icons.upload}<span>Export .allansave</span></button>
+        <button type="button" class="btn sm" data-action="import-savegame" title="Import a .allansave or .zip savegame archive into the active profile">${icons.download}<span>Import .allansave</span></button>
+        <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick LarpCity folder</span></button>
       </div>
     </section>
     <section class="card" aria-label="LarpCity saves">${rows}</section>`
@@ -4699,6 +4740,72 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       saveLastSession(null)
       updateLastSessionCard()
       break
+    case 'toggle-gpu-profile': {
+      config.launch.profileGpuPasses = !config.launch.profileGpuPasses
+      await saveConfig(
+        config.launch.profileGpuPasses
+          ? 'GPU Pass Profiler armed for next session (LARP_CARD_TIMES=1 — auto-resets Off on exit).'
+          : 'GPU Pass Profiler turned Off.',
+      )
+      updateLastSessionCard()
+      if (tab === 'Settings' && settingsTab === 'advanced') drawSettingsTabContent()
+      break
+    }
+    case 'export-savegame': {
+      try {
+        const profile = config.launch.saveProfile || 'default'
+        const now = new Date()
+        const pad = (n: number) => String(n).padStart(2, '0')
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
+        const picked = await save({
+          title: `Export Savegame (${profile})`,
+          defaultPath: `gtavi-${profile}-${stamp}.allansave`,
+          filters: [{ name: 'Allan Savegame Archive (.allansave)', extensions: ['allansave'] }],
+        })
+        if (!picked) break
+        const res = await invoke<ExportSaveResult>('export_savegame', {
+          config,
+          profile,
+          path: picked,
+          note: null,
+        })
+        await refreshSaveProfiles()
+        setNotice(
+          `Savegame exported (${res.fileCount} file${res.fileCount === 1 ? '' : 's'} · ${formatBytes(res.archiveBytes)} SHA-256 verified): ${baseName(res.path)}`,
+        )
+      } catch (err) {
+        setNotice(`Could not export savegame: ${String(err)}`, true)
+      }
+      break
+    }
+    case 'import-savegame': {
+      try {
+        const profile = config.launch.saveProfile || 'default'
+        const picked = await open({
+          title: `Import Savegame into '${profile}'`,
+          multiple: false,
+          directory: false,
+          filters: [
+            { name: 'Allan Savegame / ZIP Archive', extensions: ['allansave', 'zip'] },
+          ],
+        })
+        const path = typeof picked === 'string' ? picked : null
+        if (!path) break
+        const res = await invoke<ImportSaveResult>('import_savegame', {
+          config,
+          profile,
+          path,
+        })
+        await refreshSaveProfiles()
+        const verifiedTag = res.verifiedManifest ? 'SHA-256 verified' : 'ZIP archive'
+        setNotice(
+          `Imported ${res.fileCount} save file${res.fileCount === 1 ? '' : 's'} (${formatBytes(res.totalBytes)}, ${verifiedTag}) into '${res.profile}'. Previous saves were safely backed up to .prev.`,
+        )
+      } catch (err) {
+        setNotice(`Could not import savegame: ${String(err)}`, true)
+      }
+      break
+    }
     case 'open-link':
       await invoke<void>('open_link', { name: triggerBtn?.dataset.link ?? '' })
       break
@@ -5610,7 +5717,12 @@ async function main(): Promise<void> {
         stopping = false
         telemetry.startedAt = null
         if (wasActive && wasKind === 'play') {
+          if (config.launch.profileGpuPasses) {
+            config.launch.profileGpuPasses = false
+          }
           finalizePlaySession(process.failed, wasStopped, process.message)
+          void refreshSaveProfiles()
+          if (tab === 'Settings' && settingsTab === 'advanced') drawSettingsTabContent()
         }
         if (process.failed && process.message) {
           const refined = refineFailureNotice(process.message)
@@ -5683,6 +5795,7 @@ async function main(): Promise<void> {
 
   void refreshReady()
   void refreshSettings()
+  void refreshSaveProfiles()
   void refreshBindings()
   if (config.paths.larpExe) {
     void refreshRuntimes(false)

@@ -95,6 +95,7 @@ export interface LaunchOptions {
   downgradeFp16Rt: boolean
   asyncCompute: boolean
   scanRtgi: boolean
+  profileGpuPasses: boolean
   modsEnabled: boolean
 }
 
@@ -270,6 +271,32 @@ export interface ExportLogsResult {
   path: string
   filesIncluded: string[]
   sizeBytes: number
+}
+
+export interface SaveProfileSummary {
+  id: string
+  fileCount: number
+  totalBytes: number
+  newestUnix: number
+  isActive: boolean
+}
+
+export interface ExportSaveResult {
+  path: string
+  profile: string
+  fileCount: number
+  totalBytes: number
+  archiveBytes: number
+}
+
+export interface ImportSaveResult {
+  profile: string
+  fileCount: number
+  totalBytes: number
+  verifiedManifest: boolean
+  sourceProfile: string | null
+  sourceVersion: string | null
+  activated: boolean
 }
 
 export interface Bindings {

@@ -129,7 +129,67 @@ fn format_gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
 
-fn build_summary_report(config: &Config, session_summary: Option<&str>) -> String {
+fn extract_latest_card_times(log_text: &str) -> Option<String> {
+    let lines: Vec<&str> = log_text.lines().collect();
+    let last_idx = lines
+        .iter()
+        .rposition(|line| line.contains("the card's time by what ran (LARP_CARD_TIMES)"))?;
+
+    let mut out = String::new();
+    let main_line = lines[last_idx].trim();
+    if let Some((head, rest)) = main_line.split_once("the heaviest as ms a frame") {
+        out.push_str(head.trim());
+        out.push('\n');
+        let (heaviest_part, draws_part) = rest
+            .split_once("; the draws of all pipelines")
+            .map(|(h, d)| (h, Some(d)))
+            .unwrap_or((rest, None));
+        let heaviest_body = heaviest_part
+            .split_once("):")
+            .map(|(_, b)| b.trim())
+            .unwrap_or(heaviest_part.trim());
+        out.push_str("Top GPU passes (ms/frame | stretches/frame, longest ms):\n");
+        for (idx, item) in heaviest_body.split("; ").enumerate().take(25) {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                out.push_str(&format!("  {:>2}. {trimmed}\n", idx + 1));
+            }
+        }
+        if let Some(draws_tail) = draws_part {
+            let draws_body = draws_tail
+                .split_once("a frame:")
+                .map(|(_, b)| b.trim())
+                .unwrap_or(draws_tail.trim());
+            if !draws_body.is_empty() {
+                out.push_str("Top pixel-stage draw groups (ms/frame):\n");
+                for (idx, item) in draws_body.split("; ").enumerate().take(15) {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() {
+                        out.push_str(&format!("  {:>2}. {trimmed}\n", idx + 1));
+                    }
+                }
+            }
+        }
+    } else {
+        out.push_str(main_line);
+        out.push('\n');
+    }
+
+    for extra in lines.iter().skip(last_idx + 1).take(12) {
+        if extra.contains("(LARP_CARD_TIMES)") {
+            out.push_str(extra.trim());
+            out.push('\n');
+        }
+    }
+
+    Some(out)
+}
+
+fn build_summary_report(
+    config: &Config,
+    session_summary: Option<&str>,
+    card_times_block: Option<&str>,
+) -> String {
     let hw = hardware::detect();
     let mut out = String::new();
     out.push_str("============================================================\n");
@@ -211,6 +271,12 @@ fn build_summary_report(config: &Config, session_summary: Option<&str>) -> Strin
         out.push('\n');
     }
 
+    if let Some(card_times) = card_times_block.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str("\n--- GPU Pass Breakdown (LARP_CARD_TIMES) ---\n");
+        out.push_str(&sanitize_usernames(card_times));
+        out.push('\n');
+    }
+
     out
 }
 
@@ -234,15 +300,22 @@ pub fn export_bundle(
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut files_included = Vec::new();
 
-    // 1. Hardware + active config + last session telemetry summary
-    let summary = build_summary_report(config, session_summary);
+    // 1. Read main launcher log (if present) so we can also embed any LARP_CARD_TIMES breakdown in summary.
+    let launcher_log = base.join("logs").join("launcher.log");
+    let log_text = read_tail_utf8(&launcher_log, MAX_LAUNCHER_LOG_BYTES);
+    let card_times_block = log_text
+        .as_deref()
+        .and_then(extract_latest_card_times)
+        .or_else(|| live_console.and_then(extract_latest_card_times));
+
+    // 2. Hardware + active config + last session telemetry + GPU pass breakdown
+    let summary = build_summary_report(config, session_summary, card_times_block.as_deref());
     zip.start_file("session-summary.txt", opts)?;
     zip.write_all(summary.as_bytes())?;
     files_included.push("session-summary.txt".into());
 
-    // 2. Main launcher + game runtime log (sanitized tail up to 3 MiB)
-    let launcher_log = base.join("logs").join("launcher.log");
-    if let Some(log_text) = read_tail_utf8(&launcher_log, MAX_LAUNCHER_LOG_BYTES) {
+    // 3. Main launcher + game runtime log (sanitized tail up to 3 MiB)
+    if let Some(log_text) = log_text {
         let clean = sanitize_usernames(&log_text);
         zip.start_file("launcher.log", opts)?;
         zip.write_all(clean.as_bytes())?;
@@ -392,5 +465,36 @@ mod tests {
 
         let ini = read_member("settings.ini");
         assert!(ini.contains("upscaler = dlss"));
+    }
+
+    #[test]
+    fn embeds_latest_larp_card_times_breakdown_in_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(base.join("logs")).unwrap();
+        fs::write(
+            base.join("logs").join("launcher.log"),
+            concat!(
+                "[stdout] INFO the card's time by what ran (LARP_CARD_TIMES), per frame over 120 frames: graphics queue 24.50 ms in 10 kinds, compute queue 2.10 ms in 2 kinds, 0.0 marks not taken (list full); the heaviest as ms a frame (stretches a frame, the longest stretch in ms): cs_ffd9788b 6.400 (1.0, 6.400); draws: ps_aa11 4.200 (12.0, 0.900); the draws of all pipelines by their last stage's program (the pixel program where there is one), the heaviest thirty of 2 as ms a frame: ps_aa11 4.200\n",
+                "[stdout] INFO the time submissions stood sent and not begun (LARP_CARD_TIMES), per frame over 120 frames, by the waits put on their queue ahead of them: behind a wait for the copy queue 0.420 ms\n",
+            ),
+        )
+        .unwrap();
+
+        let cfg = Config::initial(&base);
+        let dest = dir.path().join("gpu-pass-logs.zip");
+        export_bundle(&base, &cfg, &dest, None, None).unwrap();
+
+        let mut archive = ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let mut summary = String::new();
+        archive
+            .by_name("session-summary.txt")
+            .unwrap()
+            .read_to_string(&mut summary)
+            .unwrap();
+        assert!(summary.contains("GPU Pass Breakdown (LARP_CARD_TIMES)"));
+        assert!(summary.contains("1. cs_ffd9788b 6.400"));
+        assert!(summary.contains("1. ps_aa11 4.200"));
+        assert!(summary.contains("behind a wait for the copy queue 0.420 ms"));
     }
 }

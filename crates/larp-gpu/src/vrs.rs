@@ -7,11 +7,15 @@
 //!   Runs a lightweight compute shader (`CS_BuildShadingRateImage`, ~0.05 ms)
 //!   over the upscaler's linear HDR color + motion-vector buffers every frame to
 //!   populate a tiny 3-buffered `R8_UINT` Shading Rate Image (`ceil(W/16) × ceil(H/16)`,
-//!   ~192 KB total VRAM). High-contrast edges, faces, text, wires, and slow detail
-//!   stay **1×1 native**, horizontal/vertical edges pick **2×1 / 1×2**, and flat
-//!   regions (sky, asphalt, walls, shadows) or fast-moving motion tiles pick **2×2**.
-//!   Applied to all render-resolution 3D depth passes **including G-Buffer** while
-//!   always keeping UI, HUD, post-FX, and shadow maps at `1×1` with SRI unbound.
+//!   ~192 KB total VRAM). High-contrast edges, faces, text, wires, fine ground
+//!   grain, and slow detail stay **1×1 native**, horizontal/vertical edges pick
+//!   **2×1 / 1×2**, and genuinely uniform regions (sky, fog, smooth shadows) or
+//!   fast-moving/peripheral tiles pick **2×2**.
+//!   Follows NVIDIA DX12 VRS Best Practices: applied strictly to 1–2 RT depth
+//!   passes (deferred lighting, transparents, decals, volumetrics, water,
+//!   particles) while always keeping Multi-RT Deferred G-Buffer (`target_count >= 3`),
+//!   UI, HUD, post-FX, and shadow maps crisp at `1×1` with SRI unbound (preventing
+//!   `2×2` G-Buffer derivative/mip drops that show up as `16×16` ground blocks).
 //!   Gracefully falls back to Tier-1 `1×2` on Tier-1-only GPUs.
 //! - **`1x2` / `2x2` (Hardware VRS Tier 1)**:
 //!   Per-draw shading rate on eligible non-G-Buffer 3D depth passes.
@@ -383,6 +387,25 @@ void main(uint3 tid : SV_DispatchThreadID) {
             dy_max = max(dy_max, abs(lumas[(i + 1) * 4 + j] - lumas[i * 4 + j]));
         }
     }
+    // Fine 1-pixel micro-gradient probe at 4 interior samples so fine asphalt,
+    // gravel, concrete grain, and foliage detail never slip past the 4-pixel
+    // stride and trigger abrupt 16x16 blocky tiles on roads/ground.
+    float micro_x = 0.0;
+    float micro_y = 0.0;
+    [unroll]
+    for (int mj = 1; mj <= 2; ++mj) {
+        [unroll]
+        for (int mi = 1; mi <= 2; ++mi) {
+            int2 p = min(tile_org + int2(mi * step + (step >> 1), mj * step + (step >> 1)), max_px);
+            float lc = lumas[mj * 4 + mi];
+            float lx = perceptual_luma(min(p + int2(1, 0), max_px));
+            float ly = perceptual_luma(min(p + int2(0, 1), max_px));
+            micro_x = max(micro_x, abs(lx - lc));
+            micro_y = max(micro_y, abs(ly - lc));
+        }
+    }
+    float dx_eff = max(dx_max, micro_x * 1.35);
+    float dy_eff = max(dy_max, micro_y * 1.35);
     float lrange = lmax - lmin;
 
     // Sample 4 motion vectors inside the tile and convert to pixel displacement.
@@ -407,25 +430,33 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float speed = length(float2(mv_x, mv_y));
 
     // Ultrawide-aware perceptual foveated periphery weighting: keeps the central
-    // 65% focal region at 1.0x full sensitivity (faces, crosshairs, road ahead,
-    // signs, car windows) while gently relaxing contrast thresholds up to 1.28x
-    // in the outer 20% screen periphery where fast passing buildings sit.
+    // focal region at 1.0x full sensitivity (faces, crosshairs, road ahead,
+    // signs, car windows) while gently relaxing contrast thresholds up to 1.24x
+    // in the outer periphery.
     float2 uv = (float2(tid.xy) + 0.5) / max(float2(float(g_sri_w), float(g_sri_h)), float2(1.0, 1.0));
     float ecc = length((uv - float2(0.5, 0.5)) * float2(1.15, 0.95));
-    float periph = 1.0 + smoothstep(0.38, 0.64, ecc) * 0.28;
-    float aggr = clamp(g_aggression, 0.75, 1.55) * periph;
+    float periph = 1.0 + smoothstep(0.42, 0.66, ecc) * 0.24;
+    float aggr = clamp(g_aggression, 0.75, 1.35) * periph;
 
-    // Motion-adaptive perceptual thresholds: static sharp edges stay 1x1,
-    // flat surfaces (sky, roads, walls, shadows) & fast camera motion scale up to 2x2.
-    float boost_x = (1.0 + saturate((mv_x - 1.25) * 0.25) * 1.5) * aggr;
-    float boost_y = (1.0 + saturate((mv_y - 1.25) * 0.25) * 1.5) * aggr;
+    // Motion-adaptive perceptual thresholds: fine textures and edges stay 1x1;
+    // mild contrast picks 1x2/2x1; 2x2 is reserved for truly flat regions
+    // (sky, fog, smooth shadow) or fast motion / outer periphery.
+    float boost_x = (1.0 + saturate((mv_x - 1.5) * 0.22) * 1.35) * aggr;
+    float boost_y = (1.0 + saturate((mv_y - 1.5) * 0.22) * 1.35) * aggr;
 
-    bool coarse_x = (dx_max < 0.075 * boost_x) && (lrange < 0.24 * boost_x);
-    bool coarse_y = (dy_max < 0.075 * boost_y) && (lrange < 0.24 * boost_y);
+    bool coarse_x = (dx_eff < 0.045 * boost_x) && (lrange < 0.14 * boost_x);
+    bool coarse_y = (dy_eff < 0.045 * boost_y) && (lrange < 0.14 * boost_y);
 
-    if (speed > 6.5 && lrange < 0.48 * aggr) {
+    if (speed > 6.5 && lrange < 0.36 * aggr) {
         coarse_x = true;
         coarse_y = true;
+    }
+
+    // Prevent harsh 1x1 <-> 2x2 chessboard patches on textured static roads/ground
+    // in the central viewport: cap to 1x2 unless the tile is genuinely flat (sky/fog)
+    // or moving rapidly.
+    if (coarse_x && coarse_y && ecc < 0.44 && speed < 4.5 && lrange > 0.065) {
+        coarse_x = false;
     }
 
     // D3D12_MAKE_SHADING_RATE(x_axis, y_axis) = (x << 2) | y:
@@ -861,9 +892,13 @@ fn active_sri_for(target_size: [u32; 2]) -> Option<ID3D12Resource> {
 /// Decides the shading rate (and optional Tier-2 Shading Rate Image) for a raster draw call:
 /// - Always forces `1x1` (no SRI) for UI / HUD / post-processing (`!has_depth`), depth-only /
 ///   shadow maps (`target_count == 0`), missing pixel shader, or `exclude_hashes`.
-/// - Under `Mode::Adaptive` (Tier 2): binds the content-aware SRI on **all** render-resolution
-///   3D depth passes (`target_count >= 1`, including multi-RT G-Buffer!) whenever `target_size`
-///   matches the SRI render resolution. Falls back to Tier-1 `1x2` if Tier 2 is unavailable.
+/// - Under `Mode::Adaptive` (Tier 2): binds the content-aware SRI on 1–2 RT
+///   render-resolution 3D depth passes (deferred lighting, volumetrics, smoke,
+///   water, decals, transparents, foliage) whenever `target_size` matches the
+///   SRI render resolution, while always keeping Multi-RT Deferred G-Buffer
+///   (`target_count >= 3`) at `1x1` so G-Buffer normal/albedo/mip derivatives
+///   never produce `16×16` ground blocks. Falls back to Tier-1 `1x2` if Tier 2
+///   is unavailable.
 /// - Under `Mode::Rate1x2` / `Mode::Rate2x2` (Tier 1): applies flat shading rate to 1–2 RT
 ///   3D depth passes (volumetrics, particles, smoke, water, decals, transparents, forward lighting)
 ///   and keeps multi-RT G-Buffer (`target_count >= 3`) at `1x1`.
@@ -915,7 +950,11 @@ fn decide_adaptive(
             return c.include.contains(ps);
         }
     }
-    true
+    // NVIDIA DX12 VRS Best Practice: never apply coarse shading rates to
+    // Multi-RT Deferred G-Buffer passes (>= 3 targets) — doing so doubles
+    // ddx/ddy texture derivatives (+1 mip drop) and quantizes normals/roughness
+    // into visible 16x16 blocky tiles on sunlit roads & asphalt.
+    target_count <= 2
 }
 
 fn decide_apply(
@@ -1017,18 +1056,21 @@ mod tests {
         // Shadow map / depth-only -> never VRS
         assert!(!decide_apply(Mode::Rate1x2, ps, 0, true, None));
         assert!(!decide_adaptive(ps, 0, true, None));
-        // Multi-RT G-Buffer: skipped by flat Tier-1, INCLUDED by Tier-2 Adaptive SRI!
+        // Multi-RT G-Buffer (>= 3 targets): ALWAYS protected at 1x1 (both Tier-1 and Tier-2 SRI)
+        // so normal/roughness/mip derivatives never produce 16x16 ground blocks.
         assert!(!decide_apply(Mode::Rate2x2, ps, 4, true, None));
-        assert!(decide_adaptive(ps, 4, true, None));
-        // Forward / volumetric / decal depth pass -> VRS applied
+        assert!(!decide_adaptive(ps, 4, true, None));
+        assert!(!decide_adaptive(ps, 3, true, None));
+        // Forward / lighting / volumetric / decal depth pass (1-2 targets) -> VRS applied
         assert!(decide_apply(Mode::Rate1x2, ps, 1, true, None));
         assert!(decide_apply(Mode::Rate2x2, ps, 2, true, None));
         assert!(decide_adaptive(ps, 1, true, None));
+        assert!(decide_adaptive(ps, 2, true, None));
         // Explicit exclude always forces 1x1
         let mut cfg = HashConfig::default();
         cfg.exclude.insert("0123456789abcdef".into());
         assert!(!decide_apply(Mode::Rate1x2, ps, 1, true, Some(&cfg)));
-        assert!(!decide_adaptive(ps, 4, true, Some(&cfg)));
+        assert!(!decide_adaptive(ps, 1, true, Some(&cfg)));
     }
 
     #[test]

@@ -2808,6 +2808,121 @@ fn answer_off(list: usize, count: u64, descs: u64) {
     }
 }
 
+/// Whether static rehydrated world BLAS geometries whose console dehydrated BVH
+/// leaves are 100% marked opaque are promoted to hardware `GEOMETRY_FLAG_OPAQUE`
+/// (`LARP_RT_LEAF_OPAQUE`, default on). Eliminates software Any-Hit / Proceed()
+/// invocations on opaque buildings, walls, and roads with zero visual change.
+fn leaf_opaque_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_RT_LEAF_OPAQUE").ok().as_deref().map(str::trim),
+            Some(v)
+                if v.eq_ignore_ascii_case("0")
+                    || v.eq_ignore_ascii_case("off")
+                    || v.eq_ignore_ascii_case("false")
+                    || v.eq_ignore_ascii_case("no")
+        )
+    })
+}
+
+static LEAF_OPAQUE_PROMOTED: AtomicU64 = AtomicU64::new(0);
+static LEAF_OPAQUE_LOGGED: std::sync::Once = std::sync::Once::new();
+const LEAF_OPAQUE_MAX_LEAVES: u32 = 1 << 22;
+
+/// Pure decision helper: promotes geometry indices whose dehydrated console BVH
+/// leaves were all observed opaque (`seen > 0 && !non_opaque`).
+fn apply_leaf_opaque_flags(
+    geometries: &mut [D3D12_RAYTRACING_GEOMETRY_DESC],
+    seen: &[u32],
+    non_opaque: &[bool],
+) -> u64 {
+    let mut promoted = 0u64;
+    for (g, desc) in geometries.iter_mut().enumerate() {
+        if (desc.Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0) == 0
+            && seen.get(g).copied().unwrap_or(0) > 0
+            && !non_opaque.get(g).copied().unwrap_or(true)
+        {
+            desc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAGS(
+                desc.Flags.0 | D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0,
+            );
+            promoted += 1;
+        }
+    }
+    promoted
+}
+
+/// Inspects the console dehydrated BVH leaf arrays for a static rehydrated BLAS
+/// and promotes geometries whose leaves are 100% opaque to hardware `OPAQUE`
+/// before `size_job` / `BuildRaytracingAccelerationStructure`.
+fn promote_opaque_from_leaves(job: &mut Job, desc: u64, cpu: u64, i: u64) {
+    if !leaf_opaque_enabled() || job.top || job.geometries.is_empty() {
+        return;
+    }
+    if job
+        .geometries
+        .iter()
+        .all(|g| (g.Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0) != 0)
+    {
+        return;
+    }
+    let taken = |at: u64, len: usize| crate::regions::touches_taken(at as usize, len);
+    let source = read::<u64>(desc + 0x20).unwrap_or(0);
+    let header = if cpu != 0 { read::<u64>(cpu + 8 * i).unwrap_or(0) } else { source };
+    if header == 0 || source == 0 || taken(header, 0x38) {
+        return;
+    }
+    let Some(h) = read::<[u32; 14]>(header) else {
+        return;
+    };
+    let (leaves, base) = (h[3], h[13]);
+    if leaves == 0 || leaves > LEAF_OPAQUE_MAX_LEAVES {
+        return;
+    }
+    let num_geoms = job.geometries.len();
+    let mut seen = vec![0u32; num_geoms];
+    let mut non_opaque = vec![false; num_geoms];
+    thread_local! {
+        static LEAF_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let ok = LEAF_BUF.with_borrow_mut(|bytes| {
+        for g in 0..leaves.div_ceil(2048) {
+            let n = (leaves - g * 2048).min(2048) as usize;
+            let at = source.wrapping_add(u64::from(base)).wrapping_add(u64::from(g) * 0x20000);
+            if taken(at, 4 * n) {
+                return false;
+            }
+            bytes.resize(4 * n, 0);
+            if !crate::host::read_title(at as *const u8, bytes) {
+                return false;
+            }
+            for l in 0..n {
+                let gi = u32::from_le_bytes([bytes[3 * l], bytes[3 * l + 1], bytes[3 * l + 2], 0]) as usize;
+                if gi < num_geoms {
+                    seen[gi] = seen[gi].saturating_add(1);
+                    if (bytes[3 * n + l] & 1) == 0 {
+                        non_opaque[gi] = true;
+                    }
+                }
+            }
+        }
+        true
+    });
+    if !ok {
+        return;
+    }
+    let promoted = apply_leaf_opaque_flags(&mut job.geometries, &seen, &non_opaque);
+    if promoted > 0 {
+        let total = LEAF_OPAQUE_PROMOTED.fetch_add(promoted, Ordering::Relaxed) + promoted;
+        LEAF_OPAQUE_LOGGED.call_once(|| {
+            tracing::info!(
+                promoted = total,
+                "host ray tracing: leaf-level hardware-opaque BLAS promotion active (LARP_RT_LEAF_OPAQUE=0 disables)"
+            );
+        });
+    }
+}
+
 /// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
@@ -2818,8 +2933,6 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     }
     let Some(ready) = ready() else { return };
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = cpu;
     let mut jobs = Vec::new();
     // (the description's index, its address, its destination)
     let dests: Vec<(u64, u64, u64)> = (0..u64::from(count.min(4096)))
@@ -2833,16 +2946,18 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     let over = map_read().as_ref().map_or(0, |m| dests.iter().filter(|e| m.contains_key(&e.2)).count());
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
     for (i, d, dest) in dests {
-        #[cfg(not(feature = "diagnostics"))]
-        let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
             job.rehydrate = true;
             // Static rehydrated world BLASes live in Allan's dynamic `SLABS`:
             // opt into `ALLOW_COMPACTION` so background `COMPACT` copies shrink
-            // their BVH footprint by ~40-45% for higher GPU L2 hit rate & lower VRAM.
-            if compact_rehydrated_enabled() && !job.top && job.flags & 0x1 == 0 {
-                job.flags |= ALLOW_COMPACTION;
+            // their BVH footprint by ~40-45% for higher GPU L2 hit rate & lower VRAM,
+            // and promote 100%-opaque console leaves to hardware OPAQUE before sizing.
+            if !job.top && job.flags & 0x1 == 0 {
+                if compact_rehydrated_enabled() {
+                    job.flags |= ALLOW_COMPACTION;
+                }
+                promote_opaque_from_leaves(&mut job, d, cpu as u64, i);
             }
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -4240,6 +4355,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     // The builds.
     let mut descs = Vec::new();
+    // Unique destination AS resources written by `descs`, for resource-scoped post-build UAV barriers.
+    let mut written_as_seen: crate::host::FastSet<usize> = crate::host::FastSet::default();
+    let mut written_as: Vec<ID3D12Resource> = Vec::new();
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
     let mut build_memory = Vec::new();
@@ -4382,6 +4500,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 info.ResultDataMaxSizeInBytes
             };
             build_memory.push((scratch, need, size));
+            if written_as_seen.insert(resource.as_raw() as usize) {
+                written_as.push(resource.clone());
+            }
             l.keep(&resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
@@ -4621,7 +4742,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        let mut after = vec![uav_barrier()];
+        // Resource-scoped post-build UAV barriers on the written AS buffers (and positions pool
+        // when written) instead of a global NULL UAV barrier that stalls unrelated graphics/compute work.
+        let mut after: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(written_as.len() + 2);
+        for res in &written_as {
+            after.push(pool_uav_barrier(res));
+        }
+        if !writes.is_empty() || !instances_prepared.arrays.is_empty() {
+            after.push(pool_uav_barrier(&ready.copies._pool));
+        }
+        if after.is_empty() {
+            after.push(uav_barrier());
+        }
         if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
@@ -5482,36 +5614,57 @@ ByteAddressBuffer tf : register(t2);
 RWByteAddressBuffer outb : register(u0);
 uint byte_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 3u) * 8u)) & 0xFFu; }
 uint half_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu; }
-float unorm16(uint h) { return float(h) / 65535.0; }
-float snorm16(uint h) { return max(float(asint(h << 16u) >> 16) / 32767.0, -1.0); }
-float unorm8(uint b) { return float(b) / 255.0; }
-float snorm8(uint b) { return max(float(asint(b << 24u) >> 24) / 127.0, -1.0); }
+uint3 halves3(uint a) {
+    uint2 w = vb.Load2(a & ~3u);
+    if ((a & 2u) == 0u) return uint3(w.x & 0xFFFFu, w.x >> 16u, w.y & 0xFFFFu);
+    return uint3(w.x >> 16u, w.y & 0xFFFFu, w.y >> 16u);
+}
+uint2 halves2(uint a) {
+    if ((a & 2u) == 0u) { uint w = vb.Load(a); return uint2(w & 0xFFFFu, w >> 16u); }
+    uint2 w = vb.Load2(a & ~3u);
+    return uint2(w.x >> 16u, w.y & 0xFFFFu);
+}
+uint3 bytes3(uint a) {
+    uint r = a & 3u;
+    if (r <= 1u) {
+        uint w = vb.Load(a & ~3u) >> (r * 8u);
+        return uint3(w & 0xFFu, (w >> 8u) & 0xFFu, (w >> 16u) & 0xFFu);
+    }
+    return uint3(byte_at(a), byte_at(a + 1u), byte_at(a + 2u));
+}
+float unorm16(uint h) { return float(h) * (1.0 / 65535.0); }
+float snorm16(uint h) { return max(float(asint(h << 16u) >> 16) * (1.0 / 32767.0), -1.0); }
+float unorm8(uint b) { return float(b) * (1.0 / 255.0); }
+float snorm8(uint b) { return max(float(asint(b << 24u) >> 24) * (1.0 / 127.0), -1.0); }
 float3 vertex(uint v) {
     uint a = vbias + stride * min(v, vertices - 1u);
     if (format == 6u) return asfloat(vb.Load3(a));
-    if (format == 10u) return f16tof32(uint3(half_at(a), half_at(a + 2u), half_at(a + 4u)));
-    if (format == 34u) return float3(f16tof32(uint2(half_at(a), half_at(a + 2u))), 0.0);
-    if (format == 13u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), snorm16(half_at(a + 4u)));
-    if (format == 37u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), 0.0);
-    if (format == 11u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), unorm16(half_at(a + 4u)));
-    if (format == 35u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), 0.0);
+    if (format == 10u) return f16tof32(halves3(a));
+    if (format == 34u) return float3(f16tof32(halves2(a)), 0.0);
+    if (format == 13u) { uint3 h = halves3(a); return float3(snorm16(h.x), snorm16(h.y), snorm16(h.z)); }
+    if (format == 37u) { uint2 h = halves2(a); return float3(snorm16(h.x), snorm16(h.y), 0.0); }
+    if (format == 11u) { uint3 h = halves3(a); return float3(unorm16(h.x), unorm16(h.y), unorm16(h.z)); }
+    if (format == 35u) { uint2 h = halves2(a); return float3(unorm16(h.x), unorm16(h.y), 0.0); }
     if (format == 24u) {
         uint w = vb.Load(a);
-        return float3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
+        return float3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) * (1.0 / 1023.0);
     }
-    if (format == 28u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), unorm8(byte_at(a + 2u)));
-    if (format == 31u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), snorm8(byte_at(a + 2u)));
+    if (format == 28u) { uint3 b = bytes3(a); return float3(unorm8(b.x), unorm8(b.y), unorm8(b.z)); }
+    if (format == 31u) { uint3 b = bytes3(a); return float3(snorm8(b.x), snorm8(b.y), snorm8(b.z)); }
     if (format == 49u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), 0.0);
     if (format == 51u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), 0.0);
     return float3(0.0, 0.0, 0.0);
 }
-uint index_of(uint k) {
-    if (index_size == 0u) return k;
+uint3 tri_indices(uint t) {
+    uint k = 3u * t;
+    if (index_size == 0u) return uint3(k, k + 1u, k + 2u);
     if (index_size == 2u) {
         uint a = ibias + 2u * k;
-        return (ib.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu;
+        uint2 w = ib.Load2(a & ~3u);
+        if ((a & 2u) == 0u) return uint3(w.x & 0xFFFFu, w.x >> 16u, w.y & 0xFFFFu);
+        return uint3(w.x >> 16u, w.y & 0xFFFFu, w.y >> 16u);
     }
-    return ib.Load(ibias + 4u * k);
+    return ib.Load3(ibias + 4u * k);
 }
 float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
     if (transform == 0u) return p;
@@ -5534,9 +5687,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
-        float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
-        float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
-        float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
+        uint3 idx = tri_indices(t);
+        float3 p0 = placed(vertex(idx.x), r0, r1, r2);
+        float3 p1 = placed(vertex(idx.y), r0, r1, r2);
+        float3 p2 = placed(vertex(idx.z), r0, r1, r2);
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));
@@ -6706,6 +6860,54 @@ mod triangles_shader_tests {
         };
         assert!(res.is_ok(), "INSTANCES shader failed to compile: {res:?}");
         let blob = code.expect("compiled INSTANCES DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    #[test]
+    fn leaf_opaque_promotion_and_vectorized_triangles_shader_compile() {
+        let tri = |flags| D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: flags,
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC::default(),
+            },
+        };
+        let mut geoms = [
+            tri(D3D12_RAYTRACING_GEOMETRY_FLAG_NONE),
+            tri(D3D12_RAYTRACING_GEOMETRY_FLAG_NONE),
+            tri(D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE),
+            tri(D3D12_RAYTRACING_GEOMETRY_FLAG_NONE),
+        ];
+        // g0: 12 leaves all opaque -> promoted; g1: 1 non-opaque leaf -> stays non-opaque;
+        // g2: already opaque -> not recounted; g3: 0 leaves seen -> stays non-opaque.
+        let promoted = apply_leaf_opaque_flags(&mut geoms, &[12, 8, 5, 0], &[false, true, false, false]);
+        assert_eq!(promoted, 1);
+        assert_ne!(geoms[0].Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0, 0);
+        assert_eq!(geoms[1].Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0, 0);
+        assert_ne!(geoms[2].Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0, 0);
+        assert_eq!(geoms[3].Flags.0 & D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE.0, 0);
+
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: valid static HLSL source string & entry point.
+        let res = unsafe {
+            D3DCompile(
+                TRIANGLES.as_ptr().cast(),
+                TRIANGLES.len(),
+                s!("rt_triangles.hlsl"),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        assert!(res.is_ok(), "TRIANGLES shader failed to compile: {res:?}");
+        let blob = code.expect("compiled TRIANGLES DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
     }

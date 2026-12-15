@@ -84,9 +84,10 @@ pub fn build_profile(base_config: &Config, hw: &Hardware, mode: Mode) -> (Config
         ini.insert("upscaler".into(), "fsr".into());
     }
 
-    // Always keep GI high so RT shadows never flicker.
+    // Always keep GI high so RT shadows never flicker, and keep console VRS off
+    // so title-side coarse shading never creates 16x16 blocky asphalt tiles.
     ini.insert("global_illumination_quality".into(), "high".into());
-    ini.insert("vrs_enabled".into(), "on".into());
+    ini.insert("vrs_enabled".into(), "off".into());
     ini.insert("rt_half_rate".into(), "off".into());
     ini.insert("rt_bypass".into(), "off".into());
     ini.insert("heat_haze".into(), "off".into());
@@ -243,7 +244,7 @@ mod tests {
         assert_eq!(cfg.launch.foliage_preset, "performance");
         assert_eq!(cfg.launch.rt_half_rate, "off");
         assert_eq!(ini.get("global_illumination_quality").map(String::as_str), Some("high"));
-        assert_eq!(ini.get("vrs_enabled").map(String::as_str), Some("on"));
+        assert_eq!(ini.get("vrs_enabled").map(String::as_str), Some("off"));
         assert!(!ini.contains_key("rt_directional_shadows"));
         assert!(!ini.contains_key("shadow_soft_shadows"));
         assert!(summary.contains("High FPS (Safe)"));

@@ -323,6 +323,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DOWNGRADE_FP16_RT",
     "LARP_ASYNC_COMPUTE",
     "LARP_SCAN_RTGI",
+    "LARP_CARD_TIMES",
     "LARP_MFG_MENU_KEY",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
@@ -709,6 +710,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         )
         .env("LARP_SCAN_RTGI", if launch.scan_rtgi { "1" } else { "0" })
         .env("LARP_MFG_MENU_KEY", &launch.mfg_menu_key);
+    if launch.profile_gpu_passes {
+        child.env("LARP_CARD_TIMES", "1");
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -924,6 +928,7 @@ impl Runner {
         };
         drop(active);
         let runner = self.clone();
+        let base_dir = base.to_owned();
         output.message(format!("Starting {}", kind.label()));
         thread::spawn(move || {
             output.note(format!(
@@ -931,7 +936,20 @@ impl Runner {
                 kind.label(),
                 config.paths.larp_exe.display()
             ));
+            if kind == Kind::Play && config.launch.profile_gpu_passes {
+                output.note(
+                    "GPU Pass Profiler (LARP_CARD_TIMES=1) active for this session — per-pass timings will be embedded in Export Logs (.zip) and the toggle will auto-reset on exit.",
+                );
+            }
             let result = runner.run(first, &config, &root, &mut output);
+            if kind == Kind::Play
+                && config.launch.profile_gpu_passes
+                && let Ok(mut saved) = Config::load(&base_dir)
+                && saved.launch.profile_gpu_passes
+            {
+                saved.launch.profile_gpu_passes = false;
+                let _ = saved.save(&base_dir);
+            }
             if kind == Kind::Play
                 && config.launch.auto_minimize
                 && let Some(window) = output.app.get_webview_window("main")

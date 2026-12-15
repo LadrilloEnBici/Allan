@@ -494,10 +494,10 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         vcc = ex && (0.0f <= asfloat(v12)); // 00350
         if (ex) v20 = asuint(fsub(asfloat(v14), abs(asfloat(v12)))); // 00354
         if (ex) v17 = asuint(saturate(pmax(fneg(asfloat(v20)), fneg(asfloat(v20))))); // 0035c
-        if (ex) v10 = vcc ? asuint(fneg(asfloat(v17))) : asuint(asfloat(v17)); // 00364
+        if (ex) v10 = vcc ? asuint(fneg(asfloat(v17))) : asuint(v17); // 00364
         vcc = ex && (0.0f <= asfloat(v11)); // 0036c
         if (ex) v19 = asuint(fadd(asfloat(v10), asfloat(v12))); // 00370
-        if (ex) v18 = vcc ? asuint(fneg(asfloat(v17))) : asuint(asfloat(v17)); // 00374
+        if (ex) v18 = vcc ? asuint(fneg(asfloat(v17))) : asuint(v17); // 00374
         if (ex) v12 = asuint(fmad(asfloat(v37), 2.0f, -1.0f)); // 0037c
         if (ex) v17 = asuint(mul_legacy(255.0f, asfloat(v39))); // 00384
         if (ex) v8 = asuint(fadd(asfloat(v18), asfloat(v11))); // 0038c
@@ -950,10 +950,10 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         vcc = ex && (0.0f <= asfloat(v8)); // 00ad8
         if (ex) v44 = asuint(fsub(asfloat(v23), abs(asfloat(v8)))); // 00adc
         if (ex) v23 = asuint(saturate(pmax(fneg(asfloat(v44)), fneg(asfloat(v44))))); // 00ae4
-        if (ex) v38 = vcc ? asuint(fneg(asfloat(v23))) : asuint(asfloat(v23)); // 00aec
+        if (ex) v38 = vcc ? asuint(fneg(asfloat(v23))) : asuint(v23); // 00aec
         vcc = ex && (0.0f <= asfloat(v6)); // 00af4
         if (ex) v38 = asuint(fadd(asfloat(v38), asfloat(v8))); // 00af8
-        if (ex) v23 = vcc ? asuint(fneg(asfloat(v23))) : asuint(asfloat(v23)); // 00afc
+        if (ex) v23 = vcc ? asuint(fneg(asfloat(v23))) : asuint(v23); // 00afc
         if (ex) v6 = asuint(fadd(asfloat(v23), asfloat(v6))); // 00b04
         if (ex) v23 = asuint(mul_legacy(asfloat(v38), asfloat(v38))); // 00b08
         if (ex) v23 = asuint(fmad(asfloat(v6), asfloat(v6), asfloat(v23))); // 00b0c
@@ -2225,11 +2225,11 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         if (ex) v28 = asuint(mul_legacy(0.333333343f, asfloat(v28))); // 02730
         if (ex) v29 = asuint(fract_(asfloat(v27))); // 02738
         vcc = ex && (asfloat(v27) >= fneg(asfloat(v27))); // 0273c
-        if (ex) v27 = vcc ? asuint(asfloat(v29)) : asuint(fneg(asfloat(v29))); // 02744
+        if (ex) v27 = vcc ? asuint(v29) : asuint(fneg(asfloat(v29))); // 02744
         if (ex) v29 = asuint(fract_(asfloat(v28))); // 0274c
         vcc = ex && (asfloat(v28) >= fneg(asfloat(v28))); // 02750
         if (ex) v27 = asuint(mul_legacy(3.0f, asfloat(v27))); // 02758
-        if (ex) v28 = vcc ? asuint(asfloat(v29)) : asuint(fneg(asfloat(v29))); // 02760
+        if (ex) v28 = vcc ? asuint(v29) : asuint(fneg(asfloat(v29))); // 02760
         if (ex) v27 = asuint(fmad(9.0f, asfloat(v28), asfloat(v27))); // 02768
         if (ex) v27 = uint(int(asfloat(v27))); // 02770
         if (ex) v27 = s54 + v27; // 02774
@@ -4853,11 +4853,11 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
         if (ex) v28 = asuint(mul_legacy(0.333333343f, asfloat(v28))); // 05db8
         if (ex) v29 = asuint(fract_(asfloat(v27))); // 05dc0
         vcc = ex && (asfloat(v27) >= fneg(asfloat(v27))); // 05dc4
-        if (ex) v27 = vcc ? asuint(asfloat(v29)) : asuint(fneg(asfloat(v29))); // 05dcc
+        if (ex) v27 = vcc ? asuint(v29) : asuint(fneg(asfloat(v29))); // 05dcc
         if (ex) v29 = asuint(fract_(asfloat(v28))); // 05dd4
         vcc = ex && (asfloat(v28) >= fneg(asfloat(v28))); // 05dd8
         if (ex) v27 = asuint(mul_legacy(3.0f, asfloat(v27))); // 05de0
-        if (ex) v28 = vcc ? asuint(asfloat(v29)) : asuint(fneg(asfloat(v29))); // 05de8
+        if (ex) v28 = vcc ? asuint(v29) : asuint(fneg(asfloat(v29))); // 05de8
         if (ex) v27 = asuint(fmad(9.0f, asfloat(v28), asfloat(v27))); // 05df0
         if (ex) v27 = uint(int(asfloat(v27))); // 05df8
         if (ex) v27 = s50 + v27; // 05dfc

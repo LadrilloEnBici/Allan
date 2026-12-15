@@ -324,6 +324,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'profileGpuPasses',
+    label: 'Profile GPU Passes (1 session)',
+    description:
+      'Enables per-pass D3D12 GPU timing (LARP_CARD_TIMES=1) for the next launch only, embeds the top 25 heaviest passes into Export Logs (.zip), and auto-resets Off on exit.',
+    control: 'toggle',
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description:
@@ -341,7 +348,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'saveProfile',
     label: 'Savegame Profile',
     description:
-      'Auto-backs up story saves into save-profiles/ before launch and on exit, and auto-restores them if the save folder resets.',
+      'Auto-backs up story saves into save-profiles/ before launch and on exit, and supports portable .allansave export & import.',
     control: 'segmented',
     choices: [
       ['default', 'Default'],
@@ -824,6 +831,7 @@ export const advancedEngineFields: string[] = [
   'cardBudget',
   'keptMipsMb',
   'dstorageCacheGb',
+  'profileGpuPasses',
   'scanRtgi',
   'scaling_mode',
   'taa',
@@ -1443,6 +1451,17 @@ export function getSettingImpacts(key: string, rawValue: unknown): SettingImpact
 
     case 'dstorageCacheGb':
       return [pos('CPU', 'Caches decoded DirectStorage assets to cut decompression CPU spikes', rawValue != null && rawValue !== 0)]
+
+    case 'profileGpuPasses':
+      return [
+        neg(
+          'GPU',
+          on
+            ? 'Captures per-pass D3D12 timestamps for 1 session (auto-resets Off on exit)'
+            : 'When enabled: profiles GPU passes for 1 session (~2–4% query overhead)',
+          on,
+        ),
+      ]
 
     case 'taa':
       if (s === '0') return [pos('GPU', 'Disabling TAA skips the temporal AA pass')]
