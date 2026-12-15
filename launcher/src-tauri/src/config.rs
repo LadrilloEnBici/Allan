@@ -80,6 +80,8 @@ pub struct LaunchOptions {
     pub rt_max_dist: String,
     pub rt_foliage: String,
     pub rt_skip_far: bool,
+    pub city_governor: String,
+    pub max_anisotropy: String,
     pub igpu_offload: bool,
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
@@ -140,6 +142,8 @@ impl Default for LaunchOptions {
             rt_max_dist: "50".into(),
             rt_foliage: "off".into(),
             rt_skip_far: false,
+            city_governor: "off".into(),
+            max_anisotropy: "auto".into(),
             igpu_offload: false,
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
@@ -352,6 +356,14 @@ impl Config {
             "Choose a supported Selective RT Foliage mode"
         );
         ensure!(
+            matches!(options.city_governor.as_str(), "off" | "auto" | "city"),
+            "Choose a supported Big-City GPU Governor mode"
+        );
+        ensure!(
+            matches!(options.max_anisotropy.as_str(), "auto" | "16" | "8" | "4"),
+            "Choose a supported Max Anisotropy cap"
+        );
+        ensure!(
             matches!(
                 options.rt_half_rate.as_str(),
                 "off" | "balanced" | "staggered" | "half" | "third"
@@ -425,7 +437,10 @@ impl Config {
             "Choose a ray tracing mode"
         );
         ensure!(
-            matches!(options.vrs_mode.as_str(), "off" | "adaptive" | "1x2" | "2x2"),
+            matches!(
+                options.vrs_mode.as_str(),
+                "off" | "adaptive" | "adaptive-city" | "1x2" | "2x2"
+            ),
             "Choose a supported VRS mode"
         );
         ensure!(

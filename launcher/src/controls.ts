@@ -116,11 +116,11 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vramGuard',
     label: 'VRAM Guard (8 GB)',
     description:
-      'Caps effective card budget, shrinks D3D12MA texture blocks (16 MiB) and kept cache, enables dynamic Auto-Mip Clamping, cold shadow demotion to system RAM, and async D3D12MA VRAM defragmentation. Balanced: 6700 MB / auto-mip up to 1. 8 GB XeFG: 6400 MB / auto-mip up to 2.',
+      'Caps card budget, shrinks texture heaps (16 MiB), and enables auto-mip clamping + async defrag for 8 GB GPUs.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['balanced', '8 GB Balanced'],
+      ['balanced', 'Balanced'],
       ['aggressive', '8 GB XeFG'],
     ],
   },
@@ -128,19 +128,43 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'foliagePreset',
     label: 'Trees & Shadows (FG-Friendly)',
     description:
-      'Reduces heavy foliage alpha-shadow / RT AnyHit cost and screen-space shadow flicker with XeSS / DLSS Frame Generation. Balanced disables tree tessellation, tinted alpha shadows, and screen-space sun shadows. Performance also sets trees, alpha shadows, grass LOD, imposters, and RT BVH to Low.',
+      'Cuts heavy foliage alpha-shadow cost and shadow flicker with Frame Generation while keeping Illumination High.',
     control: 'segmented',
     choices: [
-      ['off', 'Off (Default)'],
+      ['off', 'Off'],
       ['balanced', 'Balanced'],
-      ['performance', 'Performance (FG)'],
+      ['performance', 'Performance'],
+    ],
+  },
+  {
+    key: 'cityGovernor',
+    label: 'Big-City GPU Auto-Governor',
+    description:
+      'Closed-loop Downtown FPS tuner: dynamically scales TLAS distance, Tier-2 VRS, Far-TLAS bypass & RT phase with zero resolution drop (live in F10).',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['auto', 'Auto'],
+      ['city', 'City Turbo'],
+    ],
+  },
+  {
+    key: 'maxAnisotropy',
+    label: 'Anisotropic Filtering Cap',
+    description:
+      'Caps dynamic world texture anisotropy (zero shader rebuild). 8× cuts grazing-angle city road/skyscraper TMU bandwidth by ~30% with crisp quality.',
+    control: 'segmented',
+    choices: [
+      ['auto', 'Auto (16×)'],
+      ['8', '8×'],
+      ['4', '4×'],
     ],
   },
   {
     key: 'rtMaxDist',
     label: 'RT Distance Culling (TLAS)',
     description:
-      'Sets InstanceMask=0 on distant TLAS instances beyond the selected radius around the camera (LARP_RT_MAX_DIST), keeping 100% hardware RT nearby while freeing Turing/8 GB RT Cores from distant trees and buildings (zero shader rebuild).',
+      'Culls distant TLAS props past the chosen radius while preserving near buildings (<30 m) and terrain (live in F10, zero shader rebuild).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
@@ -153,12 +177,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtFoliage',
     label: 'Selective RT Foliage (City)',
     description:
-      'Optimizes ray tracing for dense city trees, palm foliage, and fences (LARP_RT_FOLIAGE, zero shader rebuild). HW Opaque resolves foliage past 6 m in hardware without Any-Hit shaders; City Cull drops distant non-opaque foliage past 12 m from the TLAS while keeping buildings, roads, and cars untouched.',
+      'HW Opaque skips Any-Hit shaders past 6 m; City Cull drops non-opaque foliage past 12 m while keeping buildings & cars untouched (live in F10).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['opaque', 'HW Opaque (>6 m)'],
-      ['cull', 'City Cull (>12 m)'],
+      ['opaque', 'HW Opaque'],
+      ['cull', 'City Cull'],
     ],
   },
   {
@@ -211,12 +235,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtHalfRate',
     label: 'RT Phase Scheduler',
     description:
-      'Balances hardware ray tracing evenly across frames (LARP_RT_HALF_RATE, live in F10). Balanced keeps near RT shadows at 100% every frame while alternating RTGI and RT reflections. Staggered alternates RT shadows (even) vs RTGI + reflections (odd) for maximum flat FPS without half-rate stutter.',
+      'Balanced keeps near RT shadows at 100% while alternating RTGI & reflections. Staggered alternates shadows vs GI/reflections for flat FPS (live in F10).',
     control: 'segmented',
     choices: [
-      ['off', 'Full (1×)'],
+      ['off', 'Full'],
       ['balanced', 'Balanced'],
-      ['staggered', 'Staggered Turbo'],
+      ['staggered', 'Staggered'],
       ['half', 'Half'],
       ['third', 'Third'],
     ],
@@ -225,7 +249,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rtSkipFar',
     label: 'Far-Field TLAS Bypass',
     description:
-      'Bypasses verified 4–10 km far-field TLAS slots (scene1/scene2) in RT shadows, ScreenProbes RTGI, and RaytraceVBuffer (LARP_RT_SKIP_FAR=1, live in F10). Keeps all near-field shadows, cars, interiors, and reflections 100% hardware RT while eliminating expensive far-field BVH walks.',
+      'Skips verified 4–10 km far-field TLAS traces AND far-TLAS GPU rebuilds while keeping near shadows, cars, and interiors 100% RT (live in F10).',
     control: 'toggle',
   },
   {
@@ -246,11 +270,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'vrsMode',
     label: 'Variable Rate Shading (VRS)',
     description:
-      'Adaptive (Tier-2 SRI) builds a per-frame 16×16 shading rate image from HDR luminance contrast + motion vectors across G-Buffer & 3D passes — keeping sharp edges, faces, and UI at 1×1 while shading flat walls, sky, roads, and fast-moving tiles at 2×1 / 1×2 / 2×2 (LARP_VRS_MODE, live in F10).',
+      'Adaptive / City SRI (Tier 2): ultrawide-aware 16×16 contrast+motion VRS across G-Buffer & 3D passes — sharp focal edges stay 1×1 (live in F10).',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
-      ['adaptive', 'Adaptive (Tier 2)'],
+      ['adaptive', 'Adaptive'],
+      ['adaptive-city', 'City SRI'],
       ['1x2', '1×2'],
       ['2x2', '2×2'],
     ],
@@ -259,14 +284,14 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'offloadColdL0',
     label: 'Offload Cold Assets to RAM (L0)',
     description:
-      'Extends VRAM Guard (LARP_OFFLOAD_COLD_L0=1): demotes cold static buffers to system RAM (L0) above 85% VRAM and hints cold streamed textures (non-RT, non-G-Buffer) with minimum residency priority so Windows pages them before active Render Targets.',
+      'Demotes cold static buffers and low-priority streamed textures to system RAM above 85% VRAM so render targets stay resident.',
     control: 'toggle',
   },
   {
     key: 'prioritizeRam',
     label: 'Prioritize RAM Over Page File',
     description:
-      'Hints Windows (LARP_RAM_PRIORITY=1) to keep game memory, Cold L0 textures, and shader caches in physical RAM via normal memory priority and a safe soft working-set floor (leaves at least 4 GiB free for Windows, never hard-locks RAM), and keeps shadow caches warm longer on 16+ GB systems.',
+      'Keeps game memory and shader caches in physical RAM (reserves 4+ GiB for Windows) to reduce streaming hitches on 16+ GB systems.',
     control: 'toggle',
   },
   {
@@ -302,13 +327,13 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Console Profile',
     description:
-      'Series S uses less VRAM and hits higher FPS. 1660 No-RT (S) runs Series S with hardware RT disabled (LARP_RT=off, pairs with RT Bypass). 1660 RT On (S) keeps the same lean Series S profile with hardware RT cleanly enabled (disables conflicting RT Bypass/Skip RT Build). Bandaid CPU (S) enables CPU topology & SMT optimizations. Series X uses higher console presets.',
+      'Series S lowers VRAM and boosts FPS. 1660 RT keeps lean Series S budgets with hardware RT on; 1660 No-RT turns RT off; Bandaid optimizes CPU topology.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
-      ['series-s-1660', '1660 No-RT (S)'],
-      ['series-s-1660-rt', '1660 RT On (S)'],
-      ['series-s-bandaid', 'Bandaid CPU (S)'],
+      ['series-s-1660', '1660 No-RT'],
+      ['series-s-1660-rt', '1660 RT'],
+      ['series-s-bandaid', 'Bandaid CPU'],
       ['series-x', 'Series X'],
     ],
   },
@@ -316,7 +341,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'saveProfile',
     label: 'Savegame Profile',
     description:
-      'Automatically backs up your story saves into save-profiles/<profile>/ beside the launcher before launch and after exit, and auto-restores them if the game save folder is ever reset. Switching profiles safely preserves both slots.',
+      'Auto-backs up story saves into save-profiles/ before launch and on exit, and auto-restores them if the save folder resets.',
     control: 'segmented',
     choices: [
       ['default', 'Default'],
@@ -681,9 +706,9 @@ export const graphicsSections: SettingSectionGroup[] = [
   },
   {
     id: 'gfx-rt-boosters',
-    title: 'Allan GPU & Ray Tracing Boosters',
-    subtitle: 'Live-switchable in F10 with zero shader rebuild — huge Turing/RTX FPS gains while keeping hardware RT active.',
-    keys: ['vrsMode', 'rtHalfRate', 'rtSkipFar', 'rtMaxDist', 'rtFoliage'],
+    title: 'Allan GPU & Big-City Boosters',
+    subtitle: 'Zero shader rebuild — dynamic Downtown auto-governor, ultrawide Tier-2 VRS, sampler bandwidth & RT optimizers.',
+    keys: ['cityGovernor', 'vrsMode', 'rtHalfRate', 'rtSkipFar', 'maxAnisotropy', 'rtMaxDist', 'rtFoliage'],
   },
   {
     id: 'gfx-vram',

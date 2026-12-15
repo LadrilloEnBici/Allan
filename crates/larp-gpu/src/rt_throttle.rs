@@ -340,7 +340,7 @@ pub(crate) fn should_skip_dispatch(
     }
     // Safe 3D volumetric/cloud froxel half-rate: strictly targets non-RTAS 3D
     // volume-writing compute dispatches (z >= 8) that RAGE 9 reprojects temporally.
-    if volumetrics_half_rate()
+    if (volumetrics_half_rate() || crate::governor::promote_volumetrics_half())
         && !has_rtas
         && stores_images
         && grid[2] >= 8
@@ -365,7 +365,7 @@ pub(crate) fn should_skip_dispatch(
     let rc_bypass = crate::radiance_cascades::active();
     let hemi_bypass = crate::radiance_cascades::hemispheric_active();
     let full_bypass = rc_bypass || hemi_bypass;
-    let active = mode();
+    let active = crate::governor::promote_rt_mode(mode());
     if !full_bypass && active == Mode::Off {
         return false;
     }

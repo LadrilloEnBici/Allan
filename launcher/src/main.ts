@@ -1362,26 +1362,26 @@ function renderQuickGraphicsInner(): string {
     <div class="quick-grid">
       ${row(
         'Hardware Auto-Config',
-        'Detects your GPU, VRAM & CPU to build a personalized, glitch-free profile (keeps GI High for zero shadow flicker).',
+        'Builds a personalized, flicker-free profile from your GPU, VRAM, and CPU.',
         `<div class="path-inline">
           <button type="button" class="btn sm" data-action="auto-config-balanced">Balanced</button>
-          <button type="button" class="btn sm primary" data-action="auto-config-high-fps">High FPS (Safe)</button>
+          <button type="button" class="btn sm primary" data-action="auto-config-high-fps">High FPS</button>
         </div>`,
       )}
       ${row(
         'Console profile',
-        '1660 No-RT (S) disables hardware RT (LARP_RT=off). 1660 RT On (S) keeps the same lean Series S profile with hardware RT cleanly enabled.',
+        'Lean Series S presets (1660 RT keeps hardware RT on; 1660 No-RT turns RT off) or Series X.',
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
-          { value: 'series-s-1660', label: '1660 No-RT (S)' },
-          { value: 'series-s-1660-rt', label: '1660 RT On (S)' },
-          { value: 'series-s-bandaid', label: 'Bandaid CPU (S)' },
+          { value: 'series-s-1660', label: '1660 No-RT' },
+          { value: 'series-s-1660-rt', label: '1660 RT' },
+          { value: 'series-s-bandaid', label: 'Bandaid CPU' },
           { value: 'series-x', label: 'Series X' },
         ]),
       )}
       ${row(
         'Savegame profile',
-        'Auto-backs up your saves in save-profiles/ before launch and on exit, and auto-restores if ever reset.',
+        'Auto-backs up saves in save-profiles/ before launch and on exit.',
         renderSegmentedHtml('option', 'saveProfile', config.launch.saveProfile || 'default', [
           { value: 'default', label: 'Default' },
           { value: 'profile-2', label: 'Profile 2' },
@@ -2976,8 +2976,8 @@ function renderRuntimes(): string {
           <button type="button" class="btn sm" data-open-runtime-folder="" ${!root ? 'disabled' : ''}>
             ${icons.folder}<span>Open Folder</span>
           </button>
-          <button type="button" class="btn primary" data-runtime="all" data-unavailable="${!canInstallAll}">
-            ${icons.download}<span>${missingCount > 0 ? `Install All Missing (${missingCount})` : 'All Runtimes Verified'}</span>
+          <button type="button" class="btn primary sm" data-runtime="all" data-unavailable="${!canInstallAll}">
+            ${icons.download}<span>${missingCount > 0 ? `Install Missing (${missingCount})` : 'All Verified'}</span>
           </button>
         </div>
       </section>
@@ -3199,10 +3199,10 @@ function renderExternalFg(): string {
         </div>
         <div class="runtimes-top-actions">
           <button type="button" class="btn primary sm" data-action="prepare-external-fg">
-            ${icons.spark}<span>Prepare Allan for Lossless Scaling</span>
+            ${icons.spark}<span>Prepare Allan</span>
           </button>
           <button type="button" class="btn sm" data-action="open-link" data-link="lossless-scaling">
-            ${icons.arrowRight}<span>Get Lossless Scaling on Steam</span>
+            ${icons.arrowRight}<span>Steam Store</span>
           </button>
         </div>
       </section>
@@ -3343,7 +3343,7 @@ function renderMods(): string {
         </div>
         <div class="runtimes-top-actions">
           <button type="button" class="btn primary sm" data-action="add-mod">
-            ${icons.upload}<span>Add Mod (.dll / .asi)</span>
+            ${icons.upload}<span>Add Mod</span>
           </button>
           <button type="button" class="btn sm" data-action="open-mods-dir">
             ${icons.folder}<span>Open Folder</span>
@@ -4149,8 +4149,8 @@ function renderSetup(): string {
         </div>
         <div class="runtimes-top-actions">
           <button type="button" class="btn sm" data-action="setup-recheck"${setupLoading ? ' disabled' : ''}>${icons.refresh}<span>Recheck</span></button>
-          <button type="button" class="btn primary" data-action="setup-apply-all"${!fixable.length || setupBusy || setupLoading ? ' disabled' : ''}>
-            ${icons.check}<span>${fixable.length ? `Apply all recommended (${fixable.length})` : 'Nothing to fix'}</span>
+          <button type="button" class="btn primary sm" data-action="setup-apply-all"${!fixable.length || setupBusy || setupLoading ? ' disabled' : ''}>
+            ${icons.check}<span>${fixable.length ? `Apply Fixes (${fixable.length})` : 'All Clear'}</span>
           </button>
         </div>
       </section>
@@ -5125,7 +5125,7 @@ function mountShell(): void {
                 <span class="rail-status-tag">FAT LTO</span>
               </div>
               <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v47</span>
+                <span class="rail-update-ver">v48</span>
                 <span class="rail-update-label">Check updates</span>
               </button>
             </div>

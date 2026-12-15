@@ -72,7 +72,7 @@ pub enum Target {
     RtBypassGiIntensity,
     /// Allan RT Bypass / Radiance Cascades HDR soft-clamp (0.05..0.50).
     RtBypassHdrClamp,
-    /// Allan Hardware VRS mode (`larp_gpu::vrs`): 0 off, 1 1x2, 2 2x2, 3 adaptive Tier-2 SRI.
+    /// Allan Hardware VRS mode (`larp_gpu::vrs`): 0 off, 1 1x2, 2 2x2, 3 adaptive Tier-2 SRI, 4 adaptive-city Tier-2 SRI.
     VrsMode,
     /// Allan Cold L0 RAM offload (`larp_gpu::cardmem`): 0 off, 1 on.
     OffloadColdL0,
@@ -107,6 +107,12 @@ pub enum Target {
     Fov(FovView),
     /// Safe 3D volumetric/cloud froxel half-rate compute throttling (`LARP_VOLUMETRICS_HALF_RATE`).
     VolumetricsHalfRate,
+    /// Closed-Loop Big-City GPU Auto-Governor (`LARP_CITY_GOVERNOR`): 0 off, 1 auto, 2 city turbo.
+    CityGovernor,
+    /// Live TLAS instance distance culling radius in meters (`LARP_RT_MAX_DIST`): 0 off, 50/75/100m.
+    RtMaxDist,
+    /// Live Selective RT Foliage mode (`LARP_RT_FOLIAGE`): 0 off, 1 HW-opaque >6m, 2 City cull >12m.
+    RtFoliage,
 }
 
 impl Target {
@@ -147,6 +153,9 @@ impl Target {
             Target::ShadowLift => Some("off"),
             Target::Fov(_) => Some("the title's own"),
             Target::VolumetricsHalfRate => Some("off"),
+            Target::CityGovernor => Some("off"),
+            Target::RtMaxDist => Some("off"),
+            Target::RtFoliage => Some("off"),
         }
     }
 
@@ -186,7 +195,10 @@ impl Target {
             | Target::Gamma
             | Target::ShadowLift
             | Target::Fov(_)
-            | Target::VolumetricsHalfRate => false,
+            | Target::VolumetricsHalfRate
+            | Target::CityGovernor
+            | Target::RtMaxDist
+            | Target::RtFoliage => false,
         }
     }
 }
@@ -836,6 +848,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "city_governor",
+        page: Page::Allan,
+        label: "Big-City GPU Auto-Governor",
+        about: "Closed-loop GPU budget tuner for dense Downtown areas: dynamically scales TLAS distance, VRS Tier-2 SRI, Far-TLAS bypass & RT phase without dropping resolution.",
+        target: Target::CityGovernor,
+        choices: &[c("off", 0.0), c("auto", 1.0), c("city", 2.0)],
+        when: When::Now,
+        env: Some("LARP_CITY_GOVERNOR"),
+    },
+    Setting {
         key: "rt_half_rate",
         page: Page::Allan,
         label: "RT Phase Scheduler",
@@ -855,11 +877,31 @@ pub const SETTINGS: &[Setting] = &[
         key: "rt_skip_far",
         page: Page::Allan,
         label: "Far-Field TLAS Bypass",
-        about: "Bypasses verified 4-10 km far-field TLAS slots (scene1/scene2) in RT shadows, ScreenProbes & VBuffer while keeping near RT 100% intact.",
+        about: "Bypasses verified 4-10 km far-field TLAS slots AND skips rebuilding exclusively far-field TLASes while keeping near RT 100% intact.",
         target: Target::RtSkipFar,
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_RT_SKIP_FAR"),
+    },
+    Setting {
+        key: "rt_max_dist",
+        page: Page::Allan,
+        label: "RT Distance Culling (TLAS)",
+        about: "Zeros InstanceMask beyond the radius around the camera (protects near building shells <30m & terrain anchors).",
+        target: Target::RtMaxDist,
+        choices: &[c("off", 0.0), c("100m", 100.0), c("75m", 75.0), c("50m", 50.0)],
+        when: When::Now,
+        env: Some("LARP_RT_MAX_DIST"),
+    },
+    Setting {
+        key: "rt_foliage",
+        page: Page::Allan,
+        label: "Selective RT Foliage (City)",
+        about: "HW Opaque eliminates Any-Hit shaders past 6m; City Cull drops non-opaque foliage past 12m while keeping buildings & cars untouched.",
+        target: Target::RtFoliage,
+        choices: &[c("off", 0.0), c("opaque", 1.0), c("cull", 2.0)],
+        when: When::Now,
+        env: Some("LARP_RT_FOLIAGE"),
     },
     Setting {
         key: "volumetrics_half_rate",
@@ -895,9 +937,15 @@ pub const SETTINGS: &[Setting] = &[
         key: "vrs_mode",
         page: Page::Allan,
         label: "Variable Rate Shading (VRS)",
-        about: "Adaptive (Tier 2 SRI): content-aware 16x16 contrast+motion VRS across G-Buffer & 3D passes (edges stay 1x1). 1x2/2x2: flat Tier 1.",
+        about: "Adaptive / City SRI (Tier 2): ultrawide-aware 16x16 contrast+motion VRS across G-Buffer & 3D passes (focal edges stay 1x1). 1x2/2x2: flat Tier 1.",
         target: Target::VrsMode,
-        choices: &[c("off", 0.0), c("adaptive", 3.0), c("1x2", 1.0), c("2x2", 2.0)],
+        choices: &[
+            c("off", 0.0),
+            c("adaptive", 3.0),
+            c("adaptive-city", 4.0),
+            c("1x2", 1.0),
+            c("2x2", 2.0),
+        ],
         when: When::Now,
         env: Some("LARP_VRS_MODE"),
     },

@@ -296,6 +296,7 @@ pub(crate) fn render_ratio() -> Option<f32> {
 pub fn resetting() {
     crate::dlssfg::on_upscaler_reset();
     crate::rt_throttle::on_frame_reset();
+    crate::governor::on_frame_reset();
     crate::slotfree::frame_reset();
     let asked = asked_for();
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;

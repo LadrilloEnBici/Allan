@@ -78,6 +78,8 @@ export interface LaunchOptions {
   rtMaxDist: string
   rtFoliage: string
   rtSkipFar: boolean
+  cityGovernor: string
+  maxAnisotropy: string
   igpuOffload: boolean
   rtBypass: string
   rtBypassGiIntensity: number

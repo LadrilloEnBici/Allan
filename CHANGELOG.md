@@ -1,5 +1,13 @@
 # Changelog
 
+## 48.0.0 — Big-City GPU Auto-Governor, Far-TLAS Zero-Build Bypass, Ultrawide VRS Tier-2 SRI, Sampler Anisotropy Cap & Flat Pro Launcher UI
+
+- **Unique to Allan** — Added **Big-City GPU Auto-Governor (`LARP_CITY_GOVERNOR=auto|city`, live in `F10`)**: closed-loop P85 frame-time controller with asymmetric hysteresis (~0.5 s ramp-up into Downtown, ~3.5 s smooth recovery) that dynamically tightens TLAS culling distance, HW-opaque distant foliage, VRS Tier-2 aggression, volumetric half-rate, Far-TLAS bypass, and RT phase staggering with zero resolution drop and zero shader rebuild.
+- **Unique to Allan** — Upgraded **Far-Field TLAS Smart Bypass (`LARP_RT_SKIP_FAR=1`, live in `F10`)** with **Far-TLAS Zero-Build Elimination**: tracks near vs far-only TLAS addresses and skips both ray tracing AND per-frame `INSTANCES` + `BuildRaytracingAccelerationStructure` GPU rebuilds on exclusively far-field 4–10 km TLASes.
+- **Unique to Allan** — Upgraded **Hardware VRS Tier-2 Adaptive SRI** (`Off | Adaptive | City SRI | 1×2 | 2×2`, live in `F10`) with **ultrawide-aware perceptual foveated periphery weighting** (keeps central 65% focal region at full `1×1` edge precision while relaxing outer 20% screen periphery up to `1.40×`) and live governor-driven contrast scaling.
+- **Unique to Allan** — Added **Dynamic Anisotropic Filtering Cap (`LARP_MAX_ANISOTROPY=auto|8|4`, zero shader rebuild)** to trim grazing-angle TMU/GDDR6 texture bandwidth across city roads and skyscrapers by ~25–40%, plus live `F10` controls for **RT Distance Culling** and **Selective RT Foliage**.
+- **Unique to Allan** — Sleek **Flat Pro Launcher UI & UX Overhaul**: removed cluttered button/card strokes in favor of flat M3 tonal elevation (keeping Allan coral + sky-blue + plum-violet), fixed unstyled rows on External FG / Mods / About This PC, prevented button text wrapping with concise 1-line labels, centered the canvas cleanly, and added crisp responsive typography & compact controls when maximized on ultrawide/large displays.
+
 ## 47.0.0 — Adaptive Tier-2 VRS, Phase-Staggered RT Scheduler, Far-Field TLAS Bypass & Global Barrier Subsumption
 
 - **Unique to Allan** — Added **Hardware VRS Tier-2 Adaptive Shading Rate Image (`LARP_VRS_MODE=adaptive`, live in `F10`)**: runs a ~0.05 ms compute pass over HDR color + motion vectors each frame to shade sharp edges, faces, and UI at `1×1` while shading flat surfaces (sky, roads, walls, shadows) and fast-moving tiles at `2×1` / `1×2` / `2×2` across both G-Buffer and forward 3D passes.

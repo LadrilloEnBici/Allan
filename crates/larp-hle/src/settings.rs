@@ -253,6 +253,28 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1x2" | "1" => Some(1.0),
             "2x2" | "2" => Some(2.0),
             "adaptive" | "tier2" | "auto" | "smart" | "3" => Some(3.0),
+            "adaptive-city" | "city" | "adaptive_city" | "tier2-city" | "4" => Some(4.0),
+            _ => None,
+        },
+        Target::CityGovernor => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "auto" | "1" | "on" | "balanced" => Some(1.0),
+            "city" | "turbo" | "aggressive" | "2" => Some(2.0),
+            _ => None,
+        },
+        Target::RtMaxDist => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            s => s
+                .trim_end_matches('m')
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 10.0 && *v <= 2000.0),
+        },
+        Target::RtFoliage => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "1" | "opaque" | "hw" | "hw-opaque" => Some(1.0),
+            "2" | "cull" | "city" | "aggressive" => Some(2.0),
             _ => None,
         },
         Target::FramePacing => match text.trim().to_ascii_lowercase().as_str() {
@@ -364,10 +386,21 @@ fn ours(target: Target, value: Option<f64>) {
                 Some(1) => larp_gpu::vrs::Mode::Rate1x2,
                 Some(2) => larp_gpu::vrs::Mode::Rate2x2,
                 Some(3) => larp_gpu::vrs::Mode::Adaptive,
+                Some(4) => larp_gpu::vrs::Mode::AdaptiveCity,
                 _ => larp_gpu::vrs::Mode::Off,
             };
             larp_gpu::vrs::ask_mode(mode);
         }
+        Target::CityGovernor => {
+            let mode = match value.map(|v| v.round() as i32) {
+                Some(1) => larp_gpu::governor::Mode::Auto,
+                Some(2) => larp_gpu::governor::Mode::City,
+                _ => larp_gpu::governor::Mode::Off,
+            };
+            larp_gpu::governor::ask_mode(mode);
+        }
+        Target::RtMaxDist => larp_gpu::rt::ask_max_dist(value.unwrap_or(0.0) as f32),
+        Target::RtFoliage => larp_gpu::rt::ask_foliage_mode(value.unwrap_or(0.0).max(0.0).round() as u32),
         Target::OffloadColdL0 => larp_gpu::cardmem::ask_offload_cold_l0(value.is_some_and(|v| v >= 0.5)),
         Target::FramePacing => larp_gpu::frame::ask_pacing(value.is_some_and(|v| v >= 0.5)),
         Target::FramePacingOffsetMs => larp_gpu::frame::ask_pacing_offset_ms(value.unwrap_or(1.5) as f32),
@@ -421,6 +454,8 @@ fn ours_status(target: Target) -> String {
             }
         }
         Target::VrsMode => larp_gpu::vrs::status(),
+        Target::CityGovernor => larp_gpu::governor::status(),
+        Target::RtMaxDist | Target::RtFoliage => String::new(),
         Target::RtHalfRate => larp_gpu::rt_throttle::status(),
         Target::RtSkipFar => larp_gpu::rt::skip_far_status(),
         Target::VolumetricsHalfRate => larp_gpu::rt_throttle::volumetrics_status(),
@@ -818,7 +853,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Gamma
             | Target::ShadowLift
             | Target::Fov(_)
-            | Target::VolumetricsHalfRate => None,
+            | Target::VolumetricsHalfRate
+            | Target::CityGovernor
+            | Target::RtMaxDist
+            | Target::RtFoliage => None,
         }
     }
 }
@@ -870,7 +908,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Gamma
             | Target::ShadowLift
             | Target::Fov(_)
-            | Target::VolumetricsHalfRate => {}
+            | Target::VolumetricsHalfRate
+            | Target::CityGovernor
+            | Target::RtMaxDist
+            | Target::RtFoliage => {}
         }
     }
 }

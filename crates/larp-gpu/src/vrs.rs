@@ -37,6 +37,8 @@ use crate::host::{HostList, transition};
 pub enum Mode {
     Off,
     Adaptive,
+    /// Stronger Tier-2 Adaptive SRI with ultrawide periphery boost tuned for dense city blocks.
+    AdaptiveCity,
     Rate1x2,
     Rate2x2,
 }
@@ -44,6 +46,7 @@ pub enum Mode {
 impl Mode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "adaptive-city" | "city" | "adaptive_city" | "tier2-city" => Mode::AdaptiveCity,
             "adaptive" | "tier2" | "auto" | "smart" => Mode::Adaptive,
             "1x2" => Mode::Rate1x2,
             "2x2" => Mode::Rate2x2,
@@ -54,7 +57,7 @@ impl Mode {
     pub fn shading_rate(self) -> D3D12_SHADING_RATE {
         match self {
             Mode::Off => D3D12_SHADING_RATE_1X1,
-            Mode::Adaptive | Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
+            Mode::Adaptive | Mode::AdaptiveCity | Mode::Rate1x2 => D3D12_SHADING_RATE_1X2,
             Mode::Rate2x2 => D3D12_SHADING_RATE_2X2,
         }
     }
@@ -63,8 +66,22 @@ impl Mode {
         match self {
             Mode::Off => "off",
             Mode::Adaptive => "adaptive",
+            Mode::AdaptiveCity => "adaptive-city",
             Mode::Rate1x2 => "1x2",
             Mode::Rate2x2 => "2x2",
+        }
+    }
+
+    #[inline]
+    pub fn is_adaptive(self) -> bool {
+        matches!(self, Mode::Adaptive | Mode::AdaptiveCity)
+    }
+
+    #[inline]
+    fn base_aggression(self) -> f32 {
+        match self {
+            Mode::AdaptiveCity => 1.32,
+            _ => 1.0,
         }
     }
 }
@@ -96,6 +113,7 @@ fn encode_mode(m: Mode) -> u8 {
         Mode::Rate1x2 => 1,
         Mode::Rate2x2 => 2,
         Mode::Adaptive => 3,
+        Mode::AdaptiveCity => 4,
     }
 }
 
@@ -104,6 +122,7 @@ fn decode_mode(v: u8) -> Mode {
         1 => Mode::Rate1x2,
         2 => Mode::Rate2x2,
         3 => Mode::Adaptive,
+        4 => Mode::AdaptiveCity,
         _ => Mode::Off,
     }
 }
@@ -258,11 +277,21 @@ fn collect_hashes(raw: &str, out: &mut HashSet<String>) {
     }
 }
 
-/// Fast-path check: `true` when VRS is active OR previously bound so `draw.rs`
-/// can cleanly reset `1x1` after live mode switches in the F10 menu.
+/// Effective VRS mode, accounting for Big-City GPU Governor Tier-2 SRI promotion.
+#[inline]
+fn effective_mode() -> Mode {
+    let m = mode();
+    if m == Mode::Off && tier2_supported() && crate::governor::promote_vrs_adaptive() {
+        Mode::Adaptive
+    } else {
+        m
+    }
+}
+
+/// Fast-path check: `true` when VRS is active OR promoted by the Big-City Governor.
 #[inline]
 pub fn active() -> bool {
-    mode() != Mode::Off && HOST_TIER.get().is_some_and(|&tier| tier > 0)
+    effective_mode() != Mode::Off && HOST_TIER.get().is_some_and(|&tier| tier > 0)
 }
 
 /* ============================================================================
@@ -287,7 +316,7 @@ struct SriParams {
     mv_h: u32,
     mv_scale_x: f32,
     mv_scale_y: f32,
-    _pad: u32,
+    aggression: f32,
 }
 
 const _: () = assert!(size_of::<SriParams>() == (CONSTANTS as usize) * 4);
@@ -303,7 +332,7 @@ cbuffer SriParams : register(b0) {
     uint  g_mv_h;
     float g_mv_scale_x;
     float g_mv_scale_y;
-    uint  g_pad;
+    float g_aggression;
 };
 
 Texture2D<float4> g_color : register(t0);
@@ -377,15 +406,24 @@ void main(uint3 tid : SV_DispatchThreadID) {
     mv_y *= 0.25;
     float speed = length(float2(mv_x, mv_y));
 
+    // Ultrawide-aware perceptual foveated periphery weighting: keeps the central
+    // 65% focal region at 1.0x full sensitivity (faces, crosshairs, road ahead,
+    // signs) while gently relaxing contrast thresholds up to 1.40x in the outer
+    // 20% screen periphery where fast passing buildings and streets sit.
+    float2 uv = (float2(tid.xy) + 0.5) / max(float2(float(g_sri_w), float(g_sri_h)), float2(1.0, 1.0));
+    float ecc = length((uv - float2(0.5, 0.5)) * float2(1.15, 0.95));
+    float periph = 1.0 + smoothstep(0.36, 0.62, ecc) * 0.40;
+    float aggr = clamp(g_aggression, 0.75, 2.0) * periph;
+
     // Motion-adaptive perceptual thresholds: static sharp edges stay 1x1,
     // flat surfaces (sky, roads, walls, shadows) & fast camera motion scale up to 2x2.
-    float boost_x = 1.0 + saturate((mv_x - 1.25) * 0.25) * 1.5;
-    float boost_y = 1.0 + saturate((mv_y - 1.25) * 0.25) * 1.5;
+    float boost_x = (1.0 + saturate((mv_x - 1.25) * 0.25) * 1.5) * aggr;
+    float boost_y = (1.0 + saturate((mv_y - 1.25) * 0.25) * 1.5) * aggr;
 
     bool coarse_x = (dx_max < 0.075 * boost_x) && (lrange < 0.24 * boost_x);
     bool coarse_y = (dy_max < 0.075 * boost_y) && (lrange < 0.24 * boost_y);
 
-    if (speed > 6.5 && lrange < 0.48) {
+    if (speed > 6.5 && lrange < 0.48 * aggr) {
         coarse_x = true;
         coarse_y = true;
     }
@@ -640,7 +678,8 @@ pub(crate) fn update_adaptive_sri(
     render: [u32; 2],
     mv_scale: [f32; 2],
 ) {
-    if mode() != Mode::Adaptive || !tier2_supported() {
+    let eff = effective_mode();
+    if !eff.is_adaptive() || !tier2_supported() {
         return;
     }
     if color_raw.is_null() || mvec_raw.is_null() || render[0] < 64 || render[1] < 64 {
@@ -759,6 +798,7 @@ pub(crate) fn update_adaptive_sri(
         },
     };
 
+    let aggression = (eff.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 2.0);
     let params = SriParams {
         render_w: render[0],
         render_h: render[1],
@@ -769,7 +809,7 @@ pub(crate) fn update_adaptive_sri(
         mv_h: mvec_desc.Height.max(1),
         mv_scale_x: if mv_scale[0].is_finite() { mv_scale[0] } else { 1.0 },
         mv_scale_y: if mv_scale[1].is_finite() { mv_scale[1] } else { 1.0 },
-        _pad: 0,
+        aggression,
     };
 
     // SAFETY: live device, open direct command list, valid descriptors and resource transitions.
@@ -833,12 +873,12 @@ pub(crate) fn decide_draw(
     has_depth: bool,
     target_size: [u32; 2],
 ) -> DrawVrs {
-    let m = mode();
+    let m = effective_mode();
     if m == Mode::Off || !active() {
         return DrawVrs::Flat(D3D12_SHADING_RATE_1X1);
     }
     let cfg = HASH_CONFIG.get();
-    if m == Mode::Adaptive && tier2_supported() {
+    if m.is_adaptive() && tier2_supported() {
         if decide_adaptive(pixel_hash, target_count, has_depth, cfg)
             && let Some(sri) = active_sri_for(target_size)
         {
@@ -911,17 +951,20 @@ fn decide_apply(
 /// Human-readable status for the in-game `F10` / `F11` overlay.
 pub fn status() -> String {
     let tier = HOST_TIER.get().copied().unwrap_or(0);
-    let m = mode();
+    let m = effective_mode();
     if tier <= 0 {
         "Unsupported on this GPU / driver (1x1)".into()
     } else if m == Mode::Off {
         format!("Off (Tier {tier} ready)")
-    } else if m == Mode::Adaptive && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
+    } else if m.is_adaptive() && tier >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
         let frames = SRI_FRAMES.load(Ordering::Relaxed);
+        let tag = if m == Mode::AdaptiveCity { "City SRI" } else { "Adaptive SRI" };
+        let aggr = (m.base_aggression() * crate::governor::vrs_aggression()).clamp(0.75, 2.0);
         format!(
-            "Adaptive Tier-2 SRI ({}x{} tiles · {} draws · {} SRI frames)",
+            "Tier-2 {tag} ({}x{} · {:.2}x · {} draws · {} frames)",
             HOST_TILE_SIZE.load(Ordering::Relaxed),
             HOST_TILE_SIZE.load(Ordering::Relaxed),
+            aggr,
             APPLIED_DRAWS.load(Ordering::Relaxed),
             frames
         )
@@ -944,6 +987,8 @@ mod tests {
         assert_eq!(Mode::parse(""), Mode::Off);
         assert_eq!(Mode::parse("off"), Mode::Off);
         assert_eq!(Mode::parse("adaptive"), Mode::Adaptive);
+        assert_eq!(Mode::parse("adaptive-city"), Mode::AdaptiveCity);
+        assert_eq!(Mode::parse("city"), Mode::AdaptiveCity);
         assert_eq!(Mode::parse("tier2"), Mode::Adaptive);
         assert_eq!(Mode::parse("1x2"), Mode::Rate1x2);
         assert_eq!(Mode::parse("2X2"), Mode::Rate2x2);

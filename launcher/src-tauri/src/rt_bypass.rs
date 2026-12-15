@@ -360,6 +360,16 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             "rt_skip_far",
             if options.rt_skip_far { "on" } else { "off" }.into(),
         ),
+        ("city_governor", options.city_governor.clone()),
+        (
+            "rt_max_dist",
+            if options.rt_max_dist == "off" {
+                "off".into()
+            } else {
+                format!("{}m", options.rt_max_dist)
+            },
+        ),
+        ("rt_foliage", options.rt_foliage.clone()),
         (
             "downgrade_fp16_rt",
             if options.downgrade_fp16_rt { "on" } else { "off" }.into(),

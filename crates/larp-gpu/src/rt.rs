@@ -155,10 +155,13 @@ fn camera_fwd() -> Option<[f32; 3]> {
     ])
 }
 
-/// Optional TLAS instance distance culling radius in meters (`LARP_RT_MAX_DIST`).
+/// Optional TLAS instance distance culling radius in meters (`LARP_RT_MAX_DIST`),
+/// live-updatable via [`ask_max_dist`] and combinable with the Big-City GPU Governor.
 /// `0` (default) keeps all instances; positive values (e.g. `50`, `75`, `100`)
 /// zero `InstanceMask` on non-origin instances beyond that radius so Turing RT
 /// cores focus strictly on nearby geometry (zero shader-cache invalidation).
+static LIVE_MAX_DIST_SQ: AtomicU32 = AtomicU32::new(u32::MAX);
+
 fn parse_rt_max_dist_sq(raw: Option<&str>) -> f32 {
     let Some(s) = raw else { return 0.0 };
     let Ok(m) = s.trim().parse::<f32>() else { return 0.0 };
@@ -169,24 +172,54 @@ fn parse_rt_max_dist_sq(raw: Option<&str>) -> f32 {
     clamped * clamped
 }
 
-fn rt_max_dist_sq() -> f32 {
-    static SQ: OnceLock<f32> = OnceLock::new();
-    *SQ.get_or_init(|| {
-        let sq = parse_rt_max_dist_sq(std::env::var("LARP_RT_MAX_DIST").ok().as_deref());
-        if sq > 0.0 {
-            tracing::info!(
-                meters = sq.sqrt(),
-                "host ray tracing: TLAS instance distance culling active (LARP_RT_MAX_DIST)"
-            );
-        }
-        sq
-    })
+fn manual_rt_max_dist_sq() -> f32 {
+    let raw = LIVE_MAX_DIST_SQ.load(Ordering::Relaxed);
+    if raw != u32::MAX {
+        return f32::from_bits(raw);
+    }
+    let sq = parse_rt_max_dist_sq(std::env::var("LARP_RT_MAX_DIST").ok().as_deref());
+    let _ = LIVE_MAX_DIST_SQ.compare_exchange(u32::MAX, sq.to_bits(), Ordering::AcqRel, Ordering::Acquire);
+    let active = f32::from_bits(LIVE_MAX_DIST_SQ.load(Ordering::Relaxed));
+    if active > 0.0 {
+        tracing::info!(
+            meters = active.sqrt(),
+            "host ray tracing: TLAS instance distance culling active (LARP_RT_MAX_DIST)"
+        );
+    }
+    active
 }
 
-/// Optional Selective RT mode for dense city foliage (`LARP_RT_FOLIAGE`):
+/// Effective TLAS distance culling radius squared: the stricter (smaller positive
+/// radius) of the user's `LARP_RT_MAX_DIST` and the Big-City GPU Governor.
+fn rt_max_dist_sq() -> f32 {
+    let user = manual_rt_max_dist_sq();
+    let gov = crate::governor::tlas_max_dist_sq();
+    match (user > 0.0, gov > 0.0) {
+        (true, true) => user.min(gov),
+        (true, false) => user,
+        (false, true) => gov,
+        (false, false) => 0.0,
+    }
+}
+
+/// Updates TLAS distance culling radius in meters live (`0` = off).
+pub fn ask_max_dist(meters: f32) {
+    let sq = if meters.is_finite() && meters >= 10.0 {
+        let clamped = meters.clamp(10.0, 2000.0);
+        clamped * clamped
+    } else {
+        0.0
+    };
+    LIVE_MAX_DIST_SQ.store(sq.to_bits(), Ordering::Relaxed);
+}
+
+/// Optional Selective RT mode for dense city foliage (`LARP_RT_FOLIAGE`), live-updatable
+/// via [`ask_foliage_mode`] and combinable with the Big-City GPU Governor:
 /// - `0` (`off`, default): standard behavior (force opaque past 20 m when `LARP_RT_MAX_DIST` is set).
 /// - `1` (`opaque`): force small/foliage instances hardware-opaque past 6 m (eliminates Any-Hit shaders).
 /// - `2` (`cull` / `city`): hardware-opaque past 4 m and cull `FORCE_NON_OPAQUE` foliage past 12 m.
+static LIVE_FOLIAGE_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+
 fn parse_rt_foliage_mode(raw: Option<&str>) -> u32 {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("1" | "opaque" | "hw" | "hw-opaque") => 1,
@@ -195,27 +228,85 @@ fn parse_rt_foliage_mode(raw: Option<&str>) -> u32 {
     }
 }
 
+fn manual_rt_foliage_mode() -> u32 {
+    let raw = LIVE_FOLIAGE_MODE.load(Ordering::Relaxed);
+    if raw != u8::MAX {
+        return u32::from(raw);
+    }
+    let mode = parse_rt_foliage_mode(std::env::var("LARP_RT_FOLIAGE").ok().as_deref());
+    let _ = LIVE_FOLIAGE_MODE.compare_exchange(u8::MAX, mode as u8, Ordering::AcqRel, Ordering::Acquire);
+    let active = u32::from(LIVE_FOLIAGE_MODE.load(Ordering::Relaxed));
+    if active > 0 {
+        let label = if active == 1 { "hardware-opaque foliage (>6m)" } else { "city selective cull (>12m non-opaque)" };
+        tracing::info!(mode = active, "host ray tracing: selective RT foliage active ({label})");
+    }
+    active
+}
+
+/// Effective selective RT foliage mode (max of manual setting and Big-City GPU Governor).
 fn rt_foliage_mode() -> u32 {
-    static MODE: OnceLock<u32> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let mode = parse_rt_foliage_mode(std::env::var("LARP_RT_FOLIAGE").ok().as_deref());
-        if mode > 0 {
-            let label = if mode == 1 { "hardware-opaque foliage (>6m)" } else { "city selective cull (>12m non-opaque)" };
-            tracing::info!(mode, "host ray tracing: selective RT foliage active ({label})");
-        }
-        mode
-    })
+    manual_rt_foliage_mode().max(crate::governor::foliage_mode())
+}
+
+/// Updates selective RT foliage mode live (`0` off, `1` HW-opaque >6m, `2` City cull >12m).
+pub fn ask_foliage_mode(mode: u32) {
+    LIVE_FOLIAGE_MODE.store(mode.min(2) as u8, Ordering::Relaxed);
 }
 
 static LIVE_SKIP_FAR: AtomicU8 = AtomicU8::new(u8::MAX);
 static FAR_TLAS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static FAR_TLAS_BUILDS_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
-/// Whether Far-Field TLAS Smart Bypass is active (`LARP_RT_SKIP_FAR=1`, live-toggleable
-/// via [`ask_skip_far`]). Binds the empty TLAS on verified 4–10 km far-field structure
-/// slots (`scene1`/`scene2`) so Turing RT Cores focus 100% on near-field shadows,
-/// reflections, interiors, and GI without walking far-field BVHs or `FORCE_NON_OPAQUE`
-/// site-7 loops (zero shader rebuild).
-pub fn skip_far() -> bool {
+/// Tracks title TLAS addresses observed on near vs verified far-field view slots.
+/// A TLAS address seen ONLY on verified far-field slots (never on any near slot)
+/// can skip its per-frame `INSTANCES` + `BuildRaytracingAccelerationStructure`
+/// rebuild whenever Far-Field TLAS Smart Bypass is active.
+#[derive(Default)]
+struct TlasRoles {
+    near: BTreeSet<u64>,
+    far: BTreeSet<u64>,
+}
+
+impl TlasRoles {
+    fn note(&mut self, addr: u64, far_slot: bool) {
+        if addr == 0 {
+            return;
+        }
+        if self.near.len() + self.far.len() > 256 {
+            self.near.clear();
+            self.far.clear();
+        }
+        if far_slot {
+            self.far.insert(addr);
+        } else {
+            self.near.insert(addr);
+        }
+    }
+
+    fn is_far_only(&self, addr: u64) -> bool {
+        addr != 0 && self.far.contains(&addr) && !self.near.contains(&addr)
+    }
+}
+
+static TLAS_ROLES: Mutex<TlasRoles> = Mutex::new(TlasRoles {
+    near: BTreeSet::new(),
+    far: BTreeSet::new(),
+});
+
+fn note_tlas_role(addr: u64, far_slot: bool) {
+    if let Ok(mut roles) = TLAS_ROLES.lock() {
+        roles.note(addr, far_slot);
+    }
+}
+
+fn is_far_only_tlas(addr: u64) -> bool {
+    TLAS_ROLES
+        .lock()
+        .is_ok_and(|roles| roles.is_far_only(addr))
+}
+
+/// Whether manual `LARP_RT_SKIP_FAR` is enabled.
+fn manual_skip_far() -> bool {
     let raw = LIVE_SKIP_FAR.load(Ordering::Relaxed);
     if raw != u8::MAX {
         return raw != 0;
@@ -229,6 +320,14 @@ pub fn skip_far() -> bool {
     active
 }
 
+/// Whether Far-Field TLAS Smart Bypass is active (manual `LARP_RT_SKIP_FAR=1` or
+/// promoted by the Big-City GPU Governor). Binds the empty TLAS on verified 4–10 km
+/// far-field structure slots (`scene1`/`scene2`) AND skips rebuilding exclusively
+/// far-field TLASes so Turing RT Cores focus 100% on near-field geometry.
+pub fn skip_far() -> bool {
+    manual_skip_far() || crate::governor::promote_skip_far()
+}
+
 /// Updates Far-Field TLAS Smart Bypass live from the in-game `F10` menu.
 pub fn ask_skip_far(on: bool) {
     LIVE_SKIP_FAR.store(u8::from(on), Ordering::Relaxed);
@@ -238,11 +337,12 @@ pub fn ask_skip_far(on: bool) {
 pub fn skip_far_status() -> String {
     if skip_far() {
         format!(
-            "Active: bypassing far-field TLAS slots ({} binds skipped).",
-            FAR_TLAS_SKIPPED.load(Ordering::Relaxed)
+            "Active: {} far binds + {} far TLAS builds skipped.",
+            FAR_TLAS_SKIPPED.load(Ordering::Relaxed),
+            FAR_TLAS_BUILDS_SKIPPED.load(Ordering::Relaxed)
         )
     } else {
-        "Off (tracing full 4-10 km far-field TLAS structures).".into()
+        "Off (tracing & building full 4-10 km far-field TLAS structures).".into()
     }
 }
 
@@ -1645,7 +1745,11 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     };
     list.note_rt_read();
     let pool = ready.copies.gpu;
-    if skip_far() && is_far_tlas_view(hash, view) {
+    let far_slot = is_far_tlas_view(hash, view);
+    if let Some(addr) = title {
+        note_tlas_role(addr, far_slot);
+    }
+    if skip_far() && far_slot {
         FAR_TLAS_SKIPPED.fetch_add(1, Ordering::Relaxed);
         list.keep(&ready.empty);
         count(hash, P_BOUND_EMPTY);
@@ -2533,6 +2637,18 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
         let posts = post_asks(d);
         if let Some(mut job) = job(dest, d + 8) {
+            // Far-Field TLAS Zero-Build Elimination: when Far-Field TLAS Bypass is
+            // active (manual or governor-promoted), skip rebuilding TLAS addresses
+            // proven to be bound exclusively on verified far-field slots (never near).
+            if job.top
+                && posts.is_empty()
+                && skip_far()
+                && crate::frame::current() >= 120
+                && is_far_only_tlas(dest)
+            {
+                FAR_TLAS_BUILDS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             job.posts = posts;
             size_job(ready, &mut job);
             // An update writes where its source stands and needs the source's bytes (D3D12: "the
@@ -6554,6 +6670,17 @@ mod triangles_shader_tests {
         assert!(is_far_tlas_view("8e5d070d8d4793ea", 2));
         assert!(is_far_tlas_view("306e8053bb5c7b83", 2));
         assert!(is_far_tlas_view("b58eb3ca6ee46427", 2));
+
+        // Pure far-only TLAS addresses can skip rebuilds; any address also used near MUST NOT.
+        let mut roles = TlasRoles::default();
+        roles.note(0x1000, true);
+        roles.note(0x2000, true);
+        roles.note(0x2000, false);
+        roles.note(0x3000, false);
+        assert!(roles.is_far_only(0x1000));
+        assert!(!roles.is_far_only(0x2000));
+        assert!(!roles.is_far_only(0x3000));
+        assert!(!roles.is_far_only(0x4000));
 
         let mut code: Option<ID3DBlob> = None;
         let mut errors: Option<ID3DBlob> = None;

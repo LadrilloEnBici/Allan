@@ -290,6 +290,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT_MAX_DIST",
     "LARP_RT_FOLIAGE",
     "LARP_RT_SKIP_FAR",
+    "LARP_CITY_GOVERNOR",
+    "LARP_MAX_ANISOTROPY",
     "LARP_IGPU_OFFLOAD",
     "LARP_NO_MODS",
     "LARP_SMALL_PC_HEAPS",
@@ -681,6 +683,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.neural_denoiser { "1" } else { "0" },
         )
         .env("LARP_VRS_MODE", &launch.vrs_mode)
+        .env("LARP_CITY_GOVERNOR", &launch.city_governor)
+        .env("LARP_MAX_ANISOTROPY", &launch.max_anisotropy)
         .env(
             "LARP_OFFLOAD_COLD_L0",
             if launch.offload_cold_l0 { "1" } else { "0" },
