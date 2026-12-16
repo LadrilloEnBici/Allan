@@ -385,6 +385,7 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             "async_compute",
             if options.async_compute { "on" } else { "off" }.into(),
         ),
+        ("volumetrics_half_rate", "off".into()),
     ];
     match options.foliage_preset.as_str() {
         "balanced" => {
@@ -687,6 +688,7 @@ mod tests {
         assert!(out.contains("rt_bypass_gi_intensity = 0.0600\r\n"));
         assert!(out.contains("rt_bypass_hdr_clamp = 0.1500\r\n"));
         assert!(out.contains("neural_denoiser = on\r\n"));
+        assert!(out.contains("volumetrics_half_rate = off\r\n"));
         assert!(!out.contains("tree_tessellation_enabled"));
 
         let fg_opts = LaunchOptions {

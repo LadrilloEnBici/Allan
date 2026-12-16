@@ -345,13 +345,18 @@ pub(crate) fn should_skip_dispatch(
         return false;
     }
     // Safe 3D volumetric/cloud froxel half-rate: strictly opt-in via explicit
-    // LARP_VOLUMETRICS_HALF_RATE (never auto-promoted by the governor). Always
-    // exclude RAGE 9's AliasPool sky/cloud froxel pass (`052a2316a03b9ba1`) which
-    // flickers and produces rainbow fringes when skipped on alternate frames.
+    // LARP_VOLUMETRICS_HALF_RATE AND an explicit `include_hashes` whitelist in
+    // `shader-replace/rt_half_rate.toml` (never auto-promoted and never blindly
+    // skips arbitrary `grid[2] >= 8` passes because RAGE 9's sky/cloud
+    // (`052a2316a03b9ba1`) and volumetric lighting/fog (`ae2aad6c8cb8159f`)
+    // 3D froxel grids live in AliasPool and produce alternate-frame sky flicker
+    // and RGB/rainbow light corruption when skipped).
     if volumetrics_half_rate()
         && !has_rtas
         && stores_images
         && hash != "052a2316a03b9ba1"
+        && hash != "ae2aad6c8cb8159f"
+        && cfg.is_some_and(|c| c.include.contains(hash))
         && grid[2] >= 8
         && grid[0] >= 4
         && grid[1] >= 4
@@ -537,5 +542,16 @@ mod tests {
         assert!(cfg.include.contains("b58eb3ca6ee46427"));
         assert!(cfg.include.contains("f607780aa8e502d0"));
         assert!(cfg.exclude.contains("3592426e3e9142d8"));
+    }
+
+    #[test]
+    fn volumetrics_half_rate_never_skips_alias_pool_froxels_without_whitelist() {
+        ask_volumetrics_half_rate(true);
+        // Neither sky/cloud froxels (`052a2316a03b9ba1`) nor volumetric lighting/fog
+        // froxels (`ae2aad6c8cb8159f`) nor unknown 3D passes may ever be blindly skipped.
+        assert!(!should_skip_dispatch("052a2316a03b9ba1", [5, 5, 33], false, true));
+        assert!(!should_skip_dispatch("ae2aad6c8cb8159f", [16, 16, 8], false, true));
+        assert!(!should_skip_dispatch("deadbeef00000001", [16, 16, 8], false, true));
+        ask_volumetrics_half_rate(false);
     }
 }

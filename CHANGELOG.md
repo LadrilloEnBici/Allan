@@ -1,5 +1,18 @@
 # Changelog
 
+## 58.0.0 — Fix Sky/Volumetric Flickering & RGB Light/Reflection NaNs (Sound Legacy Mul Default, Smem Barrier Fence Fix & Full-Rate AliasPool Froxels)
+
+- **Fixed Sky / Cloud / Volumetric Light Flickering Across ALL Profiles (`crates/larp-gpu/src/rt_throttle.rs`, `launcher/src-tauri/src/process.rs`, `rt_bypass.rs`)**:
+  - Identified that `Bestia 3` in v55 had left `volumetrics_half_rate = on` inside `settings.ini`, which persisted even after switching back to `Series S` / `Bestia 1` / `Series X`, causing `rt_throttle.rs` to skip RAGE 9's 3D AliasPool sky/cloud froxel pass (`052a2316a03b9ba1`) and 3D volumetric lighting/fog froxel pass (`ae2aad6c8cb8159f`, `grid=[16, 16, 8]`) on odd frames.
+  - Stopped `rt_throttle.rs` from ever blindly throttling arbitrary `grid[2] >= 8` 3D volume dispatches (now excludes both `052a2316a03b9ba1` and `ae2aad6c8cb8159f` and requires an explicit `rt_half_rate.toml` `include_hashes` whitelist).
+  - Launcher `process.rs` and `rt_bypass.rs` now unconditionally enforce `LARP_VOLUMETRICS_HALF_RATE=0` and `volumetrics_half_rate = off` across every profile so stale `settings.ini` entries heal automatically.
+- **Fixed RGB Lights, RGB Reflections & Sky NaN Flashes (`crates/larp-shader/src/emit/lower.rs`)**:
+  - Reverted `LARP_FAST_LEGACY_ALL` from default ON (introduced in v55) back to opt-in OFF (`false`). Stripping `v_mul_legacy_f32` `0 * NaN/Inf == 0` guards on shaders outside the 56-hash `SOUND_LEGACY_MULS` list bypassed `may_be_non_finite` and allowed `rcp`/`rsqrt`/`log`/`exp` single-channel NaNs in linear HDR lighting, specular, sky, and reflection shaders to explode into neon RGB lights and flashing clouds.
+  - Kept the 56 known ultra-sensitive HDR/bloom/denoiser/GI/decal passes (`SOUND_LEGACY_MULS`) strictly guarded at all times, while keeping provably-sound static finiteness elision (`!may_be_non_finite(..., 5)`) active across all other shaders for zero NaNs with full ALU performance.
+- **Fixed Scalar-Memory (`Fields::Smem`) UAV Barrier Fence Soundness (`crates/larp-shader/src/emit/lower.rs`)**:
+  - Included `Fields::Smem` (`s_load_*`, `s_buffer_load_*`, `s_store_*`, `s_buffer_store_*`, `s_atomic_*`) and `Fields::Ds { gds: true, .. }` in `is_uav_write_inst` and `is_uav_access_inst` so `LARP_BARRIER_FENCE=precise` never drops global UAV memory fences (`mode |= 2`) when a compute threadgroup writes a UAV and reads it via scalar loads after `s_barrier`.
+  - Automatic shader-cache build-key invalidation cleanly re-translates affected shaders without touching savegames or DirectStorage cache.
+
 ## 57.0.0 — Retail DirectX SM 6.10 Linear Algebra (FP16 + INT8), Opt-In Neural Radiance Cache & Bestia 2/3 Visual Fixes
 
 - **Visual Fixes for Hybrid Zero-RT 2.0 (`Bestia 2` & `Bestia 3`)**:

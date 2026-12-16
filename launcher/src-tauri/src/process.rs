@@ -673,10 +673,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else if launch.rr_rt_blend != "off" {
         child.env("LARP_RR_RT_BLEND", &launch.rr_rt_blend);
     }
-    if bestia_3 {
-        // Keep 3D sky/cloud froxels full-rate so AliasPool clouds never flicker.
-        child.env("LARP_VOLUMETRICS_HALF_RATE", "0");
-    }
+    // Always keep 3D sky/cloud and volumetric lighting froxels full-rate across all
+    // profiles so stale `volumetrics_half_rate = on` entries in `settings.ini` never
+    // cause alternate-frame sky flicker or AliasPool RGB light corruption.
+    child.env("LARP_VOLUMETRICS_HALF_RATE", "0");
     if !gtx1660_nort && launch.rt_max_dist != "off" {
         child.env("LARP_RT_MAX_DIST", &launch.rt_max_dist);
     }

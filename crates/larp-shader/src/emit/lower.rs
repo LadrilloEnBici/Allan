@@ -2857,14 +2857,22 @@ fn barrier_fence_precise() -> bool {
 fn is_uav_write_inst(inst: &Inst) -> bool {
     matches!(
         inst.fields,
-        Fields::Image { .. } | Fields::Buffer { .. } | Fields::Flat { .. }
+        Fields::Image { .. }
+            | Fields::Buffer { .. }
+            | Fields::Flat { .. }
+            | Fields::Smem { .. }
+            | Fields::Ds { gds: true, .. }
     ) && (inst.name().contains("store") || inst.name().contains("atomic"))
 }
 
 fn is_uav_access_inst(inst: &Inst) -> bool {
     matches!(
         inst.fields,
-        Fields::Image { .. } | Fields::Buffer { .. } | Fields::Flat { .. }
+        Fields::Image { .. }
+            | Fields::Buffer { .. }
+            | Fields::Flat { .. }
+            | Fields::Smem { .. }
+            | Fields::Ds { gds: true, .. }
     ) && !inst.name().starts_with("image_bvh")
 }
 
@@ -3008,14 +3016,20 @@ pub(super) fn with_sound_legacy_muls<R>(on: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Whether non-HDR-sensitive shaders (outside `by_hash::SOUND_LEGACY_MULS`) lower legacy
-/// multiplies directly to native 1-cycle hardware `fmul` (`LARP_FAST_LEGACY_ALL`, default ON).
+/// Whether non-HDR-sensitive shaders (outside `by_hash::SOUND_LEGACY_MULS`) skip
+/// `may_be_non_finite` checks and lower all legacy multiplies directly to native 1-cycle
+/// hardware `fmul` (`LARP_FAST_LEGACY_ALL=1`, default OFF).
+///
+/// Leaving this OFF by default preserves provably-sound static finiteness elision
+/// (`!may_be_non_finite(..., 5)`) across all shaders while guaranteeing `0 * Inf/NaN == 0`
+/// for lighting, sky, specular, volumetric, and reflection shaders outside the 56-hash list,
+/// eliminating single-channel HDR NaN explosions (RGB lights / RGB reflections / sky flashes).
 fn fast_legacy_all() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_FAST_LEGACY_ALL").ok().is_none_or(|v| {
+        std::env::var("LARP_FAST_LEGACY_ALL").ok().is_some_and(|v| {
             let s = v.trim();
-            !matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+            matches!(s.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
         })
     })
 }
@@ -6423,7 +6437,8 @@ impl<'a> Lower<'a> {
         }
         let fast = super::shader_opt() & super::FAST_MUL_LEGACY != 0
             && !self.has_class_check
-            && ((!SOUND_LEGACY_MULS.get() && fast_legacy_all())
+            && !SOUND_LEGACY_MULS.get()
+            && (fast_legacy_all()
                 || (!self.s.m.may_be_non_finite(a, 5) && !self.s.m.may_be_non_finite(b, 5)));
         legacy_product(&mut self.s.m, c, a, b, fast)
     }
