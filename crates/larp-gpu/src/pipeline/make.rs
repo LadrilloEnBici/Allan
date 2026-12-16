@@ -485,8 +485,17 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     } else {
         wait(p, frame);
-        if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+        if p.made.get().is_none()
+            && p.lasting()
+            && p.asked.load(Ordering::Relaxed) == frame
+        {
             wait_lasting(p, frame);
+        } else if p.made.get().is_none()
+            && !p.lasting()
+            && !p.computes()
+            && crate::viking_drop::over(Arc::as_ptr(p) as usize)
+        {
+            wait_for(p, frame);
         }
     }
     p.made.get()?.as_ref()

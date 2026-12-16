@@ -101,11 +101,23 @@ fn describe(mode: Mode) -> String {
 
 /// The offset to add for `mode`, given the scene's width over the display's
 /// (`None`: upscaler off). Always finite.
+///
+/// For `Mode::Auto`, high render ratios (`> 0.85`, Near-Native / DLAA / ultrawide)
+/// smoothly ease the extra `-1.0` DLSS shift toward `-0.25` (LMB #46) so native
+/// textures stay razor-sharp without fine-pattern moiré shimmer.
 pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
     let log = |ratio: Option<f32>| ratio.filter(|r| r.is_finite() && *r > 0.0).map(f32::log2);
     let v = match mode {
         Mode::Off => 0.0,
-        Mode::Auto => log(ratio).map_or(0.0, |l| l - 1.0),
+        Mode::Auto => ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(0.0, |r| {
+            let extra = if r > 0.85 {
+                let t = ((r - 0.85) / 0.15).clamp(0.0, 1.0);
+                1.0 - 0.75 * t
+            } else {
+                1.0
+            };
+            r.log2() - extra
+        }),
         Mode::AutoSoft => log(ratio).unwrap_or(0.0),
         Mode::Offset(v) => v,
     };

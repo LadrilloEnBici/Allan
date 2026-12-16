@@ -62,11 +62,12 @@ pub fn wanted() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
 }
 
-/// The upscalers: the title's own (TAA2), DLSS, FSR, XeSS.
+/// The upscalers: the title's own (TAA2), DLSS, FSR, XeSS, or Allan Native-FG (zero AI upscaler + FG).
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
 pub const XESS: u32 = 3;
+pub const NATIVE_FG: u32 = 4;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
@@ -117,6 +118,7 @@ fn name(upscaler: u32) -> &'static str {
         DLSS => "DLSS",
         FSR => "FSR",
         XESS => "XeSS",
+        NATIVE_FG => "Native-FG",
         _ => "the title's own",
     }
 }
@@ -147,11 +149,16 @@ fn asked_for() -> u64 {
 fn asked_scale() -> f32 {
     let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
     if scale >= NATIVE && crate::console::current() == crate::console::Console::SeriesS {
+        let is_native_fg = asked_upscaler() == NATIVE_FG;
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead");
+            if is_native_fg {
+                tracing::info!("upscaler: Series S asserts at 1.0x; Native-FG automatically caps to Near-Native (0.92)");
+            } else {
+                tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead (use Near-Native 0.92 or Ultra+ 0.85)");
+            }
         }
-        return 2.0 / 3.0;
+        return if is_native_fg { 0.92 } else { 2.0 / 3.0 };
     }
     scale
 }
@@ -164,7 +171,7 @@ const NATIVE: f32 = 0.98;
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | XESS)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | XESS | NATIVE_FG)).unwrap_or(DEFAULT);
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -226,6 +233,7 @@ pub fn status() -> String {
             DLSS => said.push("DLSS answers.".to_owned()),
             FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
             XESS => said.push(crate::xess::version().map_or("XeSS answers.".to_owned(), |v| format!("XeSS {v} answers."))),
+            NATIVE_FG => said.push("Allan Native-FG answers (zero AI upscaler; Frame Gen live).".to_owned()),
             _ => {}
         },
     }
@@ -881,6 +889,8 @@ struct Context {
     fsr: Option<crate::fsr::Context>,
     /// Made for XeSS: the runtime's side ([`crate::xess`]).
     xess: Option<crate::xess::Context>,
+    /// Allan Native-FG: zero AI upscaler passthrough + FXAA / Lanczos-2 with Frame Gen live.
+    native_fg: bool,
 }
 
 /// Since the start: features made and released, the detour's answers that
@@ -1015,6 +1025,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         dispatches: AtomicU64::new(0),
         fsr,
         xess,
+        native_fg: upscaler == NATIVE_FG,
     };
     tracing::info!(
         upscaler = name(upscaler),
@@ -1070,10 +1081,12 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     }
     // SAFETY: the title's slot, holding what `create_context` wrote.
     let ctx = if context.is_null() { std::ptr::null_mut() } else { unsafe { context.read() } };
+    let mut is_native_fg = false;
     if !ctx.is_null() {
         // SAFETY: made by `create_context`, alive until the title destroys
         // it.
         let ctx = unsafe { &*ctx.cast::<Context>() };
+        is_native_fg = ctx.native_fg;
         if let Some(fsr) = &ctx.fsr
             && let Some(code) = crate::fsr::query(fsr, desc)
         {
@@ -1096,8 +1109,13 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            // Native-FG disables temporal camera jitter completely (phase count 1).
+            let count = if is_native_fg {
+                1
+            } else {
+                // As FSR: 8 times the ratio of pixel areas.
+                (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32
+            };
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -1109,6 +1127,14 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             let (x, y): (*mut f32, *mut f32) = (read(desc, 0x18), read(desc, 0x20));
             if count <= 0 || x.is_null() || y.is_null() {
                 return FFX_PARAMETER;
+            }
+            if is_native_fg {
+                // Zero-jitter lock: rock-steady native pixels without temporal upscaling.
+                unsafe {
+                    x.write(0.0);
+                    y.write(0.0);
+                }
+                return FFX_OK;
             }
             let i = index.rem_euclid(count) + 1;
             // SAFETY: the title's out pointers.
@@ -1550,6 +1576,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     "FSR"
                 } else if ctx.xess.is_some() {
                     "XeSS"
+                } else if ctx.native_fg {
+                    "Native-FG"
                 } else {
                     "DLSS"
                 },
@@ -1633,6 +1661,85 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
         return code;
     }
+    if ctx.native_fg {
+        let mut code = FFX_ERROR;
+        let (title_color, title_depth, title_vectors) = (color, depth, vectors);
+        let hdr = ctx.flags & FFX_HDR != 0;
+        let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+        let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
+        let fov = read(desc, 0x1A4);
+        crate::list::with_state(title_list, |list, state| {
+            let color_res = input_resource(list, title_color).cloned();
+            let depth_res = input_resource(list, title_depth).cloned();
+            let vectors_raw = input(list, title_vectors);
+            let out_res = output_resource(list, out).cloned();
+            let (Some(mut color_tex), Some(out_tex)) = (color_res, out_res) else {
+                SKIPPED.fetch_add(1, Relaxed);
+                return;
+            };
+            if let Some(v_raw) = vectors_raw {
+                crate::vrs::update_adaptive_sri(list, state, color_tex.as_raw(), v_raw, render, scale);
+            }
+            if let Some(ref d_tex) = depth_res
+                && let Some(rc) = crate::radiance_cascades::record(
+                    list,
+                    state,
+                    color_tex.as_raw(),
+                    d_tex.as_raw(),
+                    render,
+                    depth_inverted,
+                    hdr,
+                    pre_exposure,
+                )
+            {
+                list.keep(&rc);
+                color_tex = rc;
+            }
+            let sharpen_src = crate::sharpen::prepare_dlss_target(out_tex.as_raw(), hdr);
+            let dst_tex = sharpen_src.as_ref().map_or(&out_tex, |(r, _, _)| {
+                list.keep(r);
+                r
+            });
+            if crate::native_fg::record(&list.list, &color_tex, render, dst_tex, upscale, hdr) {
+                state.after_foreign(list);
+                crate::cardzones::own(list, "layer: Allan Native-FG (zero upscaler)");
+                if let Some((src, strength, mode)) = sharpen_src {
+                    crate::sharpen::record_from(
+                        list,
+                        state,
+                        &src,
+                        out_tex.as_raw(),
+                        depth_res.as_ref(),
+                        depth_inverted,
+                        hdr,
+                        strength,
+                        mode,
+                    );
+                }
+                crate::dlssfg::dispatched(
+                    list,
+                    title_list,
+                    &crate::dlssfg::Dispatched {
+                        depth: title_depth,
+                        vectors: title_vectors,
+                        render,
+                        upscale,
+                        vectors_scale: scale,
+                        jitter: [0.0, 0.0],
+                        reset,
+                        planes,
+                        fov,
+                        depth_inverted,
+                        vectors_jittered: false,
+                        vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
+                    },
+                );
+                EVALUATED.fetch_add(1, Relaxed);
+                code = FFX_OK;
+            }
+        });
+        return code;
+    }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let mut code = FFX_ERROR;
     let mut ran = false;
@@ -1640,9 +1747,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed) + 1;
     crate::list::with_state(title_list, |list, state| {
         ran = true;
-        // The colour's host copy once, for the upscaler and Ray Reconstruction both.
+        // The colour & depth host copies once, for the upscaler, Ray Reconstruction, and Allan Clarity.
         let color_res = input_resource(list, title_color).cloned();
-        let found = (color_res.as_ref().map(Interface::as_raw), input(list, depth), input(list, vectors), output(list, out));
+        let depth_res = input_resource(list, depth).cloned();
+        let found = (
+            color_res.as_ref().map(Interface::as_raw),
+            depth_res.as_ref().map(Interface::as_raw),
+            input(list, vectors),
+            output(list, out),
+        );
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -1811,7 +1924,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
         if code == FFX_OK {
             if let Some((src, strength, mode)) = sharpen_src {
-                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
+                crate::sharpen::record_from(list, state, &src, out, depth_res.as_ref(), depth_inverted, hdr, strength, mode);
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.

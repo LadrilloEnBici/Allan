@@ -161,6 +161,8 @@ pub(crate) struct Psv<'a> {
     /// Compute: thread-group size and required wave size.
     pub threads: [u32; 3],
     pub wave_size: Option<u32>,
+    /// Optional exact `dx.viewIdState` dependency bitmasks (`ni * no.div_ceil(32)` words).
+    pub view_id_table: Option<&'a [u32]>,
 }
 
 /// `PSV0` with runtime info version 2 (validator 1.6).
@@ -273,7 +275,7 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
         }
     }
     // Input-to-output dependencies, as the view-id state declares them:
-    // every output scalar on every input scalar.
+    // exact dependency bitmasks when provided, else every output on every input.
     if in_vectors > 0 && out_vectors > 0 {
         let scalars = |els: &[SigElement]| {
             els.iter()
@@ -283,17 +285,26 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
         };
         let (ni, no) = (scalars(p.inputs), scalars(p.outputs));
         let per = (out_vectors * 4).div_ceil(32);
+        let dxil_per = no.div_ceil(32);
         for i in 0..in_vectors * 4 {
             for k in 0..per {
-                let bits = if i < ni {
-                    no.saturating_sub(32 * k).min(32)
+                let mask = if let Some(tbl) = p.view_id_table {
+                    if i < ni && k < dxil_per {
+                        tbl[(i * dxil_per + k) as usize]
+                    } else {
+                        0
+                    }
                 } else {
-                    0
-                };
-                let mask = if bits == 32 {
-                    u32::MAX
-                } else {
-                    (1u32 << bits) - 1
+                    let bits = if i < ni {
+                        no.saturating_sub(32 * k).min(32)
+                    } else {
+                        0
+                    };
+                    if bits == 32 {
+                        u32::MAX
+                    } else {
+                        (1u32 << bits) - 1
+                    }
                 };
                 u32s(&mut out, &[mask]);
             }

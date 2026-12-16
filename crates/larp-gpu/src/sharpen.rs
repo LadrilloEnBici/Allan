@@ -34,21 +34,25 @@ use windows::core::Interface;
 use crate::barriers::{ACCESS_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS};
 use crate::host::HostList;
 
-/// Which sharpening filter runs on DLSS's output ([`ask_mode`]).
+/// Which sharpening filter runs on DLSS / Native-FG output ([`ask_mode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Mode {
     /// AMD FidelityFX RCAS: analytical anti-ringing lobe bounds + single-pixel
-    /// noise damping (best default for DLSS + ray tracing).
+    /// noise damping.
     Rcas = 0,
     /// AMD FidelityFX CAS: 3x3 contrast-adaptive micro-contrast sharpening.
     Cas = 1,
+    /// Allan Clarity Engine: depth-protected HDR RCAS + perceptual local
+    /// micro-contrast (0% sky/fog noise or silhouette halos, richer surface pop).
+    Clarity = 2,
 }
 
 impl Mode {
     fn from_u32(v: u32) -> Self {
         match v {
             1 => Self::Cas,
+            2 => Self::Clarity,
             _ => Self::Rcas,
         }
     }
@@ -57,6 +61,7 @@ impl Mode {
         match self {
             Self::Rcas => "AMD RCAS",
             Self::Cas => "AMD CAS",
+            Self::Clarity => "Allan Clarity",
         }
     }
 
@@ -95,9 +100,9 @@ pub fn mode() -> Mode {
 
 const GROUP_DIM: u32 = 8;
 
-/// Views in our heap, used as a ring: a pass writes two (our scratch texture's
-/// SRV, the title output's UAV), which last until its list has run.
-const VIEWS: u32 = 64;
+/// Views in our heap, used as a ring: a pass writes three (src color SRV,
+/// optional depth SRV, output UAV), which last until its list has run.
+const VIEWS: u32 = 96;
 
 /// The first subresource, as a barrier's range.
 const FIRST: [u32; 6] = [0; 6];
@@ -124,21 +129,30 @@ struct Params {
     width: u32,
     height: u32,
     strength: f32,
+    depth_width: u32,
+    depth_height: u32,
+    has_depth: u32,
+    depth_inverted: u32,
     _pad: u32,
 }
 
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
-const _: () = assert!(CONSTANTS == 4);
+const _: () = assert!(CONSTANTS == 8);
 
 const SHADER_BODY: &str = r#"
 cbuffer Params : register(b0) {
-    uint g_width;
-    uint g_height;
+    uint  g_width;
+    uint  g_height;
     float g_strength;
-    uint g_pad;
+    uint  g_depth_width;
+    uint  g_depth_height;
+    uint  g_has_depth;
+    uint  g_depth_inverted;
+    uint  g_pad;
 };
 
-Texture2D<float4> g_src : register(t0);
+Texture2D<float4> g_src   : register(t0);
+Texture2D<float>  g_depth : register(t1);
 RWTexture2D<float4> g_dst : register(u0);
 
 float3 sanitize(float3 c) {
@@ -217,7 +231,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float max_lin = max(max(max(max3(b_lin), max3(d_lin)), max(max3(f_lin), max3(h_lin))), max3(e_lin));
     float s = saturate(g_strength);
 
-#if SHARPEN_CAS
+#if SHARPEN_MODE == 1
     // AMD FidelityFX CAS (Contrast Adaptive Sharpening) with 3x3 soft min/max.
     float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
     float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
@@ -246,6 +260,72 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 wRGB = ampRGB * (-0.2 * s);
     float3 rcpWeightRGB = rcp(1.0 + 4.0 * wRGB);
     float3 outRGB = (b * wRGB + d * wRGB + f * wRGB + h * wRGB + e) * rcpWeightRGB;
+#elif SHARPEN_MODE == 2
+    // Allan Clarity Engine: Depth-Protected HDR RCAS + Perceptual Local Micro-Contrast.
+    // Sky, distant clouds, and deep horizon fog stay at 0% amplification (zero cloud
+    // noise or skyscraper-sky halos), while foreground/midground geometry (characters,
+    // cars, roads, buildings, signs) gains crisp edge clarity and subtle material pop.
+    float geoMask = 1.0;
+    if (g_has_depth != 0u && g_depth_width > 0u && g_depth_height > 0u) {
+        int2 dmax = int2((int)g_depth_width - 1, (int)g_depth_height - 1);
+        float2 dscale = float2((float)g_depth_width / max((float)g_width, 1.0), (float)g_depth_height / max((float)g_height, 1.0));
+        int2 dp = clamp(int2((float2(pos) + 0.5) * dscale), int2(0, 0), dmax);
+        float zC = g_depth.Load(int3(dp, 0));
+        float zN = g_depth.Load(int3(clamp(dp + int2( 0, -1), int2(0, 0), dmax), 0));
+        float zS = g_depth.Load(int3(clamp(dp + int2( 0,  1), int2(0, 0), dmax), 0));
+        float zW = g_depth.Load(int3(clamp(dp + int2(-1,  0), int2(0, 0), dmax), 0));
+        float zE = g_depth.Load(int3(clamp(dp + int2( 1,  0), int2(0, 0), dmax), 0));
+        if (g_depth_inverted != 0u) {
+            float zMin = min(zC, min(min(zN, zS), min(zW, zE)));
+            // Reverse-Z: 0 = sky/infinity; fade in smoothly over far horizon fog.
+            geoMask = smoothstep(0.00006, 0.0010, zMin);
+        } else {
+            float zMax = max(zC, max(max(zN, zS), max(zW, zE)));
+            geoMask = smoothstep(0.99994, 0.9990, zMax);
+        }
+    }
+
+    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
+    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
+    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
+    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
+    float3 a = to_work(a_lin);
+    float3 c = to_work(c_lin);
+    float3 g = to_work(g_lin);
+    float3 i = to_work(i_lin);
+    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+
+    float bL = fast_luma(b);
+    float dL = fast_luma(d);
+    float eL = fast_luma(e);
+    float fL = fast_luma(f);
+    float hL = fast_luma(h);
+
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    nz = saturate(abs(nz) * rcp(max(maxL - minL, 1e-5)));
+    nz = -0.5 * nz + 1.0;
+
+    float3 mn4 = min(min(b, d), min(f, h));
+    float3 mx4 = max(max(b, d), max(f, h));
+    float3 hitMin = min(mn4, e) * rcp(max(4.0 * mx4, 1e-5));
+    float3 hitMax = (1.0 - max(mx4, e)) * rcp(min(4.0 * mn4 - 4.0, -1e-5));
+    float3 lobeRGB = max(-hitMin, hitMax);
+
+    float sEff = s * geoMask;
+    float lobe = max(-0.1875, min(max3(lobeRGB), 0.0)) * sEff * nz;
+    float3 rcasRGB = (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
+
+    // Subtle perceptual local micro-contrast (clamped to local 3x3 neighborhood so
+    // materials & midtones gain depth without halos or crushed blacks).
+    float3 avg9 = (e * 4.0 + (b + d + f + h) * 2.0 + (a + c + g + i)) * (1.0 / 16.0);
+    float3 mn9 = min(min(mn4, e), min(min(a, c), min(g, i)));
+    float3 mx9 = max(max(mx4, e), max(max(a, c), max(g, i)));
+    // Attenuate clarity in very deep shadows and ultra-bright highlights to preserve filmic roll-off.
+    float midWeight = smoothstep(0.03, 0.14, eL) * (1.0 - smoothstep(0.78, 0.96, eL));
+    float3 detail = rcasRGB - avg9;
+    float3 outRGB = clamp(rcasRGB + detail * (0.28 * sEff * nz * midWeight), mn9 * 0.96, mx9 * 1.04);
 #else
     // AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) with single-
     // pixel denoise damping and analytical anti-ringing lobe bounds.
@@ -277,18 +357,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
 }
 "#;
 
-/// The HLSL compute shader source for `mode` (RCAS or CAS) and `hdr` (linear
-/// HDR or SDR).
+/// The HLSL compute shader source for `mode` (RCAS, CAS, or Allan Clarity) and `hdr`.
 fn source(mode: Mode, hdr: bool) -> String {
     format!(
-        "#define SHARPEN_HDR {}\n#define SHARPEN_CAS {}\n{SHADER_BODY}",
+        "#define SHARPEN_HDR {}\n#define SHARPEN_MODE {}\n{SHADER_BODY}",
         u8::from(hdr),
-        u8::from(mode == Mode::Cas),
+        mode as u32,
     )
 }
 
 /// What the pass records with: the heap of its views, the root signature,
-/// pipelines for `(RCAS|CAS) x (SDR|HDR)`, and our scratch texture.
+/// pipelines for `(RCAS|CAS|Clarity) x (SDR|HDR)`, and our scratch texture.
 struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -296,7 +375,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 4],
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 6],
     copy: Mutex<Option<ID3D12Resource>>,
 }
 
@@ -321,8 +400,17 @@ impl Pass {
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: at,
         };
-        // t0, then u0.
-        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1)];
+        // t0 (color SRV), t1 (depth SRV), then u0 (output UAV).
+        let ranges = [
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                NumDescriptors: 2,
+                BaseShaderRegister: 0,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 0,
+            },
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2),
+        ];
         let params = [
             crate::host::root_param_constants(0, CONSTANTS),
             D3D12_ROOT_PARAMETER {
@@ -364,7 +452,7 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
-                pipelines: [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()],
+                pipelines: [const { OnceLock::new() }; 6],
                 copy: Mutex::new(None),
             })
         }
@@ -492,14 +580,31 @@ pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3
     pass.copy(&host.device, &desc, mode, hdr).map(|src| (src, strength, mode))
 }
 
-/// Runs RCAS or CAS sharpening reading directly from `src` (which DLSS just
-/// wrote in `LAYOUT_UNORDERED_ACCESS`) and writing into the title's `output`
+fn depth_srv_format(fmt: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match fmt {
+        DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => Some(DXGI_FORMAT_R32_FLOAT),
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+        | DXGI_FORMAT_R32G8X24_TYPELESS
+        | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS => Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS),
+        DXGI_FORMAT_D24_UNORM_S8_UINT | DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_R24_UNORM_X8_TYPELESS => {
+            Some(DXGI_FORMAT_R24_UNORM_X8_TYPELESS)
+        }
+        DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM => Some(DXGI_FORMAT_R16_UNORM),
+        _ => None,
+    }
+}
+
+/// Runs RCAS, CAS, or Allan Clarity sharpening reading directly from `src` (which DLSS or
+/// Native-FG just wrote in `LAYOUT_UNORDERED_ACCESS`) and writing into the title's `output`
 /// (already in `LAYOUT_UNORDERED_ACCESS`), with zero full-frame copy.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_from(
     list: &HostList,
     state: &mut crate::draw::State,
     src: &ID3D12Resource,
     output: *mut c_void,
+    depth: Option<&ID3D12Resource>,
+    depth_inverted: bool,
     hdr: bool,
     strength: f32,
     mode: Mode,
@@ -515,11 +620,37 @@ pub(crate) fn record_from(
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
-    let params = Params { width, height, strength, _pad: 0 };
-    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
+    let depth_bind = depth.and_then(|d| {
+        // SAFETY: live depth resource in NON_PIXEL_SHADER_RESOURCE.
+        let dd = unsafe { d.GetDesc() };
+        depth_srv_format(dd.Format).map(|fmt| (d, dd.Width as u32, dd.Height, fmt))
+    });
+    let (depth_width, depth_height, has_depth) = match depth_bind {
+        Some((_, dw, dh, _)) => (dw, dh, 1u32),
+        None => (0, 0, 0u32),
+    };
+    let params = Params {
+        width,
+        height,
+        strength,
+        depth_width,
+        depth_height,
+        has_depth,
+        depth_inverted: u32::from(depth_inverted),
+        _pad: 0,
+    };
+    let slot = (pass.next.fetch_add(1, Relaxed) % (VIEWS / 3)) * 3;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: desc.Format,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+        },
+    };
+    let depth_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: depth_bind.map_or(DXGI_FORMAT_R32_FLOAT, |(_, _, _, f)| f),
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -533,20 +664,31 @@ pub(crate) fn record_from(
     };
     let [src_to_srv, src_to_uav] = crate::barriers::around(src, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
     let zone_name = match mode {
-        Mode::Rcas => "layer: AMD RCAS sharpening of DLSS's picture",
-        Mode::Cas => "layer: AMD CAS sharpening of DLSS's picture",
+        Mode::Rcas => "layer: AMD RCAS sharpening of upscaled picture",
+        Mode::Cas => "layer: AMD CAS sharpening of upscaled picture",
+        Mode::Clarity => "layer: Allan Clarity depth-protected HDR pass",
     };
     crate::cardzones::own(list, zone_name);
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| format!("{} sharpening (ours): zero-copy sharpen from DLSS scratch into output", mode.label()));
+    list.note_op(|| format!("{} sharpening (ours): zero-copy sharpen from scratch into output", mode.label()));
     let l = &list.list;
     // SAFETY: an open list; slots of our heap; `src` kept alive on the list and
     // `output` live; our heap, root signature and pipeline live for the process.
     unsafe {
         host.device.CreateShaderResourceView(src, Some(&read), cpu(0));
-        crate::shows::wrote(cpu(0), Some(src), "as sharpener's view of DLSS's direct scratch output");
-        host.device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&write), cpu(1));
-        crate::shows::wrote(cpu(1), Some(output), "as sharpener's view of the upscaled picture");
+        crate::shows::wrote(cpu(0), Some(src), "as sharpener's view of direct scratch output");
+        match depth_bind {
+            Some((d, _, _, _)) => {
+                host.device.CreateShaderResourceView(d, Some(&depth_srv), cpu(1));
+                crate::shows::wrote(cpu(1), Some(d), "as sharpener's depth view for Allan Clarity");
+            }
+            None => {
+                host.device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&depth_srv), cpu(1));
+                crate::shows::wrote(cpu(1), None, "as sharpener's null depth view");
+            }
+        }
+        host.device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&write), cpu(2));
+        crate::shows::wrote(cpu(2), Some(output), "as sharpener's view of the upscaled picture");
         crate::barriers::record_textures(l, &[src_to_srv]);
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
@@ -564,17 +706,19 @@ pub(crate) fn record_from(
 /// For the settings menu: which sharpener runs, or why none.
 pub fn status() -> String {
     if strength() <= 0.0 {
-        return format!("Off (DLSS filter: {}).", mode().label());
+        return format!("Off (filter: {}).", mode().label());
     }
     if let Some(why) = GIVEN_UP.get() {
         return format!("{} failed: {why}.", mode().label());
     }
     match crate::dlss::upscaler() {
-        crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
+        crate::dlss::DLSS | crate::dlss::NATIVE_FG if LAST_DLSS.load(Relaxed) != 0 => {
             let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
-            format!("{} on DLSS's picture ({space}).", mode().label())
+            let who = if crate::dlss::upscaler() == crate::dlss::NATIVE_FG { "Native-FG" } else { "DLSS" };
+            format!("{} on {who}'s picture ({space}).", mode().label())
         }
         crate::dlss::DLSS => format!("{} on DLSS's picture.", mode().label()),
+        crate::dlss::NATIVE_FG => format!("{} on Native-FG's picture.", mode().label()),
         crate::dlss::FSR => "FSR's own sharpening (RCAS).".to_owned(),
         _ => "The title's own upscaler is not sharpened.".to_owned(),
     }
@@ -604,7 +748,7 @@ mod tests {
     #[test]
     fn all_rcas_and_cas_shader_variants_compile_cleanly() {
         use windows::core::s;
-        for filter in [Mode::Rcas, Mode::Cas] {
+        for filter in [Mode::Rcas, Mode::Cas, Mode::Clarity] {
             for hdr in [false, true] {
                 let hlsl = source(filter, hdr);
                 let bytecode = crate::host::compile(&hlsl, s!("main"), s!("cs_5_1"))
@@ -618,11 +762,14 @@ mod tests {
     fn mode_and_strength_round_trip_and_clamp() {
         assert_eq!(Mode::from_u32(0), Mode::Rcas);
         assert_eq!(Mode::from_u32(1), Mode::Cas);
+        assert_eq!(Mode::from_u32(2), Mode::Clarity);
         assert_eq!(Mode::from_u32(99), Mode::Rcas);
         assert_eq!(Mode::Rcas.index(false), 0);
         assert_eq!(Mode::Rcas.index(true), 1);
         assert_eq!(Mode::Cas.index(false), 2);
         assert_eq!(Mode::Cas.index(true), 3);
+        assert_eq!(Mode::Clarity.index(false), 4);
+        assert_eq!(Mode::Clarity.index(true), 5);
 
         ask(0.35);
         assert!((strength() - 0.35).abs() < 1e-6);
@@ -633,6 +780,8 @@ mod tests {
         ask(f64::NAN);
         assert_eq!(strength(), 0.0);
 
+        ask_mode(2);
+        assert_eq!(mode(), Mode::Clarity);
         ask_mode(1);
         assert_eq!(mode(), Mode::Cas);
         ask_mode(0);

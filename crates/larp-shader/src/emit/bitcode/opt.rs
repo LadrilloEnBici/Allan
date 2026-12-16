@@ -8328,6 +8328,341 @@ impl Module {
         u
     }
 
+    /// Exact `dx.viewIdState` dependency bitmasks (`ni` input scalars × `no.div_ceil(32)`
+    /// output words) for DXIL graphics shaders (ported from `larp-more-better` v0.6.0,
+    /// GPL-3.0-or-later), allowing `nvgpucomp64` and other drivers to prune dead
+    /// inter-stage attributes and lower VS/PS register pressure.
+    pub(crate) fn exact_view_id_state(
+        &self,
+        inputs: &[crate::emit::container::SigElement],
+        outputs: &[crate::emit::container::SigElement],
+        ni: u32,
+        no: u32,
+    ) -> Vec<u32> {
+        let words_per_in = no.div_ceil(32) as usize;
+        let mut table = vec![0u32; (ni as usize) * words_per_in];
+        if self.blocks.is_empty() || ni == 0 || no == 0 {
+            return table;
+        }
+        let succs = |t: Option<Term>| -> Vec<usize> {
+            match t {
+                Some(Term::Br(b)) => vec![b],
+                Some(Term::CondBr(_, a, b)) => {
+                    if a == b { vec![a] } else { vec![a, b] }
+                }
+                _ => Vec::new(),
+            }
+        };
+        let n_insts = self.insts.len();
+        let n_blocks = self.blocks.len();
+        let reached = self.reached();
+        let tree = self.dominator_tree();
+
+        // Compute post-dominators via reverse CFG with a virtual exit block.
+        let exit = n_blocks;
+        let mut reverse = tree.preds.clone();
+        reverse.push(Vec::new());
+        for &b in &tree.order {
+            if succs(self.blocks[b].term).is_empty() {
+                reverse[exit].push(b);
+            }
+        }
+        let rpo = |adj: &[Vec<usize>], root: usize| -> Vec<usize> {
+            let mut seen = vec![false; adj.len()];
+            let mut stack = vec![(root, 0usize)];
+            let mut order = Vec::new();
+            seen[root] = true;
+            while let Some((b, next)) = stack.last_mut() {
+                if let Some(&s) = adj[*b].get(*next) {
+                    *next += 1;
+                    if !std::mem::replace(&mut seen[s], true) {
+                        stack.push((s, 0));
+                    }
+                } else {
+                    order.push(*b);
+                    stack.pop();
+                }
+            }
+            order.reverse();
+            order
+        };
+        let mut pd_order = rpo(&reverse, exit);
+        if pd_order.len() <= tree.order.len() {
+            let mut in_pd = vec![false; exit + 1];
+            for &b in &pd_order {
+                in_pd[b] = true;
+            }
+            reverse[exit].extend(tree.order.iter().copied().filter(|&b| !in_pd[b]));
+            pd_order = rpo(&reverse, exit);
+        }
+        let mut rev_preds: Vec<Vec<usize>> = self.blocks.iter().map(|b| succs(b.term)).collect();
+        rev_preds.push(Vec::new());
+        for &b in &reverse[exit] {
+            rev_preds[b].push(exit);
+        }
+        let mut pd_num = vec![usize::MAX; exit + 1];
+        for (rank, &b) in pd_order.iter().enumerate() {
+            pd_num[b] = rank;
+        }
+        let mut pd = vec![usize::MAX; exit + 1];
+        pd[pd_order[0]] = pd_order[0];
+        loop {
+            let mut changed = false;
+            for &b in &pd_order[1..] {
+                let mut ps = rev_preds[b].iter().copied().filter(|&p| pd[p] != usize::MAX);
+                let Some(mut common) = ps.next() else { continue };
+                for mut other in ps {
+                    while common != other {
+                        if pd_num[common] > pd_num[other] {
+                            common = pd[common];
+                        } else {
+                            other = pd[other];
+                        }
+                    }
+                }
+                changed |= std::mem::replace(&mut pd[b], common) != common;
+            }
+            if !changed {
+                break;
+            }
+        }
+        let post_dominates = |a: usize, mut b: usize| -> bool {
+            let mut steps = 0usize;
+            while b < n_blocks && steps <= n_blocks {
+                if b == a {
+                    return true;
+                }
+                let next = pd[b];
+                if next == b {
+                    break;
+                }
+                b = next;
+                steps += 1;
+            }
+            false
+        };
+
+        if ni > 128 {
+            for in_idx in 0..ni as usize {
+                for k in 0..words_per_in {
+                    let bits = (no - 32 * k as u32).min(32);
+                    table[in_idx * words_per_in + k] = if bits == 32 { u32::MAX } else { (1 << bits) - 1 };
+                }
+            }
+            return table;
+        }
+        let all_in_mask: u128 = if ni == 128 { u128::MAX } else { (1u128 << ni) - 1 };
+
+        let mut cond_blks: Vec<(usize, V)> = Vec::new();
+        for &b in &tree.order {
+            if let Some(Term::CondBr(c, _, _)) = self.blocks[b].term {
+                cond_blks.push((b, c));
+            }
+        }
+        let mut blk_ctrl_deps: Vec<Vec<V>> = vec![Vec::new(); n_blocks];
+        for &(cb, cv) in &cond_blks {
+            let mut seen = vec![false; n_blocks];
+            let mut work = succs(self.blocks[cb].term);
+            while let Some(cur) = work.pop() {
+                if seen[cur] || cur == cb {
+                    continue;
+                }
+                seen[cur] = true;
+                if !post_dominates(cur, cb) {
+                    blk_ctrl_deps[cur].push(cv);
+                    work.extend(succs(self.blocks[cur].term));
+                }
+            }
+        }
+
+        let sig_read_mask = |args: &[V]| -> u128 {
+            if args.len() >= 4
+                && let Some((_, sig_id)) = self.int_k(args[1])
+                && let Some(el) = inputs.get(sig_id as usize)
+                && let Some(base_row) = el.row
+            {
+                let row_off = self.int_k(args[2]).map(|(_, r)| r as u32);
+                let col_off = self.int_k(args[3]).map(|(_, c)| c as u32);
+                match (row_off, col_off) {
+                    (Some(ro), Some(co)) => {
+                        let sc = (base_row + ro) * 4 + u32::from(el.col) + co;
+                        if sc < ni { 1u128 << sc } else { 0 }
+                    }
+                    _ => {
+                        let mut m = 0u128;
+                        for c in 0..u32::from(el.cols) {
+                            let sc = base_row * 4 + u32::from(el.col) + c;
+                            if sc < ni {
+                                m |= 1u128 << sc;
+                            }
+                        }
+                        m
+                    }
+                }
+            } else {
+                all_in_mask
+            }
+        };
+
+        let mut in_deps = vec![0u128; n_insts];
+        for &b in &tree.order {
+            if !reached[b] {
+                continue;
+            }
+            for &i in &self.blocks[b].body {
+                if let Op::Call(f, args) = &self.insts[i as usize].op {
+                    let fname = self.funcs[*f as usize].name.as_str();
+                    let code = args.first().and_then(|&a| self.int_k(a)).map(|(_, c)| c);
+                    let is_indexed_sig_read = (fname.starts_with("dx.op.loadInput.") && code == Some(4))
+                        || (fname.starts_with("dx.op.attributeAtVertex.") && code == Some(137))
+                        || ((fname.starts_with("dx.op.evalSnapped.")
+                            || fname.starts_with("dx.op.evalSampleIndex.")
+                            || fname.starts_with("dx.op.evalCentroid."))
+                            && matches!(code, Some(87 | 88 | 89)));
+                    if is_indexed_sig_read {
+                        in_deps[i as usize] |= sig_read_mask(args);
+                    } else if fname.starts_with("dx.op.eval")
+                        || fname.starts_with("dx.op.loadInput")
+                        || fname.starts_with("dx.op.attributeAtVertex")
+                    {
+                        in_deps[i as usize] |= all_in_mask;
+                    }
+                }
+            }
+        }
+
+        let val_deps = |v: V, deps: &[u128]| -> u128 {
+            match v {
+                V::Inst(i) => deps[i as usize],
+                _ => 0,
+            }
+        };
+        loop {
+            let mut changed = false;
+            for &b in &tree.order {
+                if !reached[b] {
+                    continue;
+                }
+                let mut phi_ctrl = 0u128;
+                for &cv in &blk_ctrl_deps[b] {
+                    phi_ctrl |= val_deps(cv, &in_deps);
+                }
+                for &p in &self.blocks[b].phis {
+                    let mut m = in_deps[p as usize] | phi_ctrl;
+                    if let Op::Phi(inc) = &self.insts[p as usize].op {
+                        for &(v, pred_b) in inc {
+                            m |= val_deps(v, &in_deps);
+                            for &cv in &blk_ctrl_deps[pred_b] {
+                                m |= val_deps(cv, &in_deps);
+                            }
+                        }
+                    }
+                    if m != in_deps[p as usize] {
+                        in_deps[p as usize] = m;
+                        changed = true;
+                    }
+                }
+                for &i in &self.blocks[b].body {
+                    let mut m = in_deps[i as usize];
+                    for_each_operand(&self.insts[i as usize].op, |v| {
+                        m |= val_deps(v, &in_deps);
+                    });
+                    if let Op::Call(f, _) = &self.insts[i as usize].op {
+                        let nm = self.funcs[*f as usize].name.as_str();
+                        if nm.starts_with("dx.op.wave")
+                            || nm.starts_with("dx.op.quad")
+                            || nm.starts_with("dx.op.sample.")
+                            || nm.starts_with("dx.op.deriv")
+                        {
+                            m |= phi_ctrl;
+                        }
+                    }
+                    if m != in_deps[i as usize] {
+                        in_deps[i as usize] = m;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut discard_deps = 0u128;
+        for &b in &tree.order {
+            if !reached[b] {
+                continue;
+            }
+            let mut b_ctrl = 0u128;
+            for &cv in &blk_ctrl_deps[b] {
+                b_ctrl |= val_deps(cv, &in_deps);
+            }
+            for &i in &self.blocks[b].body {
+                if let Op::Call(f, args) = &self.insts[i as usize].op
+                    && self.funcs[*f as usize].name == "dx.op.discard"
+                    && args.len() >= 2
+                {
+                    discard_deps |= b_ctrl | val_deps(args[1], &in_deps);
+                }
+            }
+        }
+
+        for &b in &tree.order {
+            if !reached[b] {
+                continue;
+            }
+            let mut b_ctrl = discard_deps;
+            for &cv in &blk_ctrl_deps[b] {
+                b_ctrl |= val_deps(cv, &in_deps);
+            }
+            for &i in &self.blocks[b].body {
+                if let Op::Call(f, args) = &self.insts[i as usize].op
+                    && self.funcs[*f as usize].name.starts_with("dx.op.storeOutput.")
+                    && args.len() >= 5
+                    && self.int_k(args[0]) == Some((32, 5))
+                {
+                    let deps = b_ctrl
+                        | val_deps(args[2], &in_deps)
+                        | val_deps(args[3], &in_deps)
+                        | val_deps(args[4], &in_deps);
+                    let mut out_scalars: Vec<u32> = Vec::new();
+                    if let Some((_, sig_id)) = self.int_k(args[1])
+                        && let Some(el) = outputs.get(sig_id as usize)
+                        && let Some(base_row) = el.row
+                    {
+                        match (self.int_k(args[2]), self.int_k(args[3])) {
+                            (Some((_, ro)), Some((_, co))) => {
+                                let sc = (base_row + ro as u32) * 4 + u32::from(el.col) + co as u32;
+                                if sc < no {
+                                    out_scalars.push(sc);
+                                }
+                            }
+                            _ => {
+                                for c in 0..u32::from(el.cols) {
+                                    let sc = base_row * 4 + u32::from(el.col) + c;
+                                    if sc < no {
+                                        out_scalars.push(sc);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        out_scalars.extend(0..no);
+                    }
+                    for in_sc in 0..ni {
+                        if (deps >> in_sc) & 1 != 0 {
+                            for &out_sc in &out_scalars {
+                                table[(in_sc as usize) * words_per_in + (out_sc as usize) / 32] |=
+                                    1u32 << (out_sc % 32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        table
+    }
+
     /// A constant table no remaining load reads leaves the module (the
     /// validator refuses an internal declaration nothing uses). Shared
     /// memory stays declared whether it is read or not.

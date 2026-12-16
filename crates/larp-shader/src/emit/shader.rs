@@ -1126,9 +1126,8 @@ impl Shader {
         }
 
         let graphics = self.threads.is_none() || self.mesh.is_some();
+        let mut exact_view_id_table: Option<Vec<u32>> = None;
         if graphics {
-            // shortcut: every output is declared to depend on every input; the
-            // exact sets need a dependence pass. Drivers read this state.
             let scalars = |els: &[SigElement]| {
                 els.iter()
                     .filter_map(|e| e.row.map(|r| r * 4 + u32::from(e.col + e.cols)))
@@ -1141,14 +1140,20 @@ impl Shader {
             if self.mesh.is_some() {
                 view.push(scalars(&self.prims));
             }
-            for _ in 0..ni {
-                for k in 0..no.div_ceil(32) {
-                    let bits = (no - 32 * k).min(32);
-                    view.push(if bits == 32 {
-                        u32::MAX
-                    } else {
-                        (1 << bits) - 1
-                    });
+            if ni > 0 && no > 0 && self.geometry.is_none() && exact_view_id_enabled() {
+                let exact = self.m.exact_view_id_state(&self.inputs, &self.outputs, ni, no);
+                view.extend(&exact);
+                exact_view_id_table = Some(exact);
+            } else {
+                for _ in 0..ni {
+                    for k in 0..no.div_ceil(32) {
+                        let bits = (no - 32 * k).min(32);
+                        view.push(if bits == 32 {
+                            u32::MAX
+                        } else {
+                            (1 << bits) - 1
+                        });
+                    }
                 }
             }
             // A geometry shader lists four streams: the other three have
@@ -1323,6 +1328,7 @@ impl Shader {
             bindings: &bindings,
             threads: self.host_threads().unwrap_or_default(),
             wave_size: self.wave_size,
+            view_id_table: exact_view_id_table.as_deref(),
         });
         let hash = [0u8; 20];
         let psg1 = program_signature(&self.prims, false);
@@ -1670,6 +1676,71 @@ mod tests {
         let (_, qm_rec) = simple_ps(false, false, false, true);
         assert!(!qm_rec, "PS with quad_mask must not recover Early-Z");
     }
+
+    #[test]
+    fn exact_view_id_prunes_dead_inputs_and_validates_with_dxil_dll() {
+        let mut s = Shader::new(true);
+        // Input 0: TEXCOORD0 (row 0, 4 cols); only col 0 (.x) is read -> cols 1..3 must have 0 dependency.
+        s.inputs.push(SigElement {
+            name: "TEXCOORD".into(),
+            index: 0,
+            kind: 0,
+            comp: 9,
+            interp: 2,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0x1,
+            half: false,
+        });
+        s.outputs.push(SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xf,
+            half: false,
+        });
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let c0 = s.m.i8(0);
+        let undef_i32 = s.m.undef(s.t.i32);
+        let one_f = s.m.f32(1.0f32.to_bits());
+        let f32t = s.t.f32;
+        let voidt = s.t.void;
+        let in_x = s.op(b, "loadInput.f32", Attr::ReadNone, f32t, 4, &[zero, zero, c0, undef_i32]);
+        s.op(b, "storeOutput.f32", Attr::NoUnwind, voidt, 5, &[zero, zero, c0, in_x]);
+        for col in 1..4u8 {
+            let c = s.m.i8(col);
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, voidt, 5, &[zero, zero, c, one_f]);
+        }
+        s.m.terminate(b, Term::Ret);
+        let tbl = s.m.exact_view_id_state(&s.inputs, &s.outputs, 4, 4);
+        assert_eq!(tbl, vec![0b0001, 0, 0, 0], "only input scalar 0 feeds output scalar 0");
+        let mut dxbc = s.finish();
+        if let Ok(mut validator) = super::super::validator::Validator::load(None) {
+            validator.validate(&mut dxbc).expect("exact dx.viewIdState + PSV0 must pass dxil.dll validation");
+        }
+    }
+}
+
+/// Whether exact `dx.viewIdState` inter-stage dependency pruning is enabled
+/// (`LARP_EXACT_VIEW_ID`, default on).
+pub(super) fn exact_view_id_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_EXACT_VIEW_ID").ok().is_none_or(|v| {
+            let v = v.trim();
+            v != "0"
+                && !v.eq_ignore_ascii_case("off")
+                && !v.eq_ignore_ascii_case("false")
+                && !v.eq_ignore_ascii_case("no")
+        })
+    })
 }
 
 /// Whether `ForceEarlyDepthStencil` recovery is enabled for clean opaque pixel

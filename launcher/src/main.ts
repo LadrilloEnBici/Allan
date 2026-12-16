@@ -98,15 +98,18 @@ const TITLE_CASE: Values = {
   xess: 'XeSS',
   rcas: 'RCAS',
   cas: 'CAS',
+  clarity: 'Allan Clarity',
   off: 'Off',
   on: 'On',
   boost: 'Boost',
   hardware: 'Hardware',
-  native: 'Native / DLAA (Experimental)',
+  native: 'Native / DLAA (100%)',
+  'near-native': 'Near-Native (92%)',
+  'ultra+': 'Ultra+ (85%)',
   quality: 'Quality',
   balanced: 'Balanced',
   performance: 'Perf',
-  'ultra quality': 'Ultra Quality (Experimental)',
+  'ultra quality': 'Ultra Quality (77%)',
   'ultra performance': 'Ultra Perf',
   '2x': '2×',
   '3x': '3×',
@@ -1277,6 +1280,8 @@ function dlssRenderScaleSummary(res: string): string {
   const mode = settingValue('upscaler_mode')
   const scaleMap: Record<string, [number, string]> = {
     native: [1.0, 'Native / DLAA'],
+    'near-native': [0.92, 'Near-Native'],
+    'ultra+': [0.85, 'Ultra+'],
     'ultra quality': [0.77, 'Ultra Quality'],
     quality: [0.6667, 'Quality'],
     balanced: [0.58, 'Balanced'],
@@ -1288,7 +1293,7 @@ function dlssRenderScaleSummary(res: string): string {
   const snap = (out: number) => Math.max(1, Math.min(Math.floor(out / grid), Math.floor((out * scale) / grid + 0.5))) * grid
   const rw = snap(ow)
   const rh = snap(oh)
-  const upLabel = up === 'fsr' ? 'FSR' : 'DLSS'
+  const upLabel = up === 'fsr' ? 'FSR' : up === 'xess' ? 'XeSS' : up === 'native' ? 'Native-FG' : 'DLSS'
   const uwNote = isUltrawideResolution(res) ? ' (Ultrawide auto-enabled)' : ''
   return `${ow}×${oh} → ${upLabel} ${modeLabel} renders at ${rw}×${rh}${uwNote}.`
 }
@@ -1824,6 +1829,8 @@ function renderPlaySummaryStrip(): string {
     if (up === 'off') return `${ow}×${oh} Native`
     const scales: Record<string, number> = {
       native: 1.0,
+      'near-native': 0.92,
+      'ultra+': 0.85,
       'ultra quality': 0.77,
       quality: 0.6667,
       balanced: 0.58,
@@ -1839,7 +1846,8 @@ function renderPlaySummaryStrip(): string {
   const upShort = (() => {
     if (config.launch.anrFrameGeneration !== 'off') return `ANR ${config.launch.anrFrameGeneration.toUpperCase()} FG`
     if (config.launch.xessFrameGeneration !== 'off') return `XeSS ${config.launch.xessFrameGeneration.toUpperCase()} FG`
-    const upPart = up === 'off' ? 'No Upscaler' : `${up === 'fsr' ? 'FSR' : 'DLSS'} ${formatChoiceLabel(mode === 'default' ? 'quality' : mode)}`
+    const upName = up === 'fsr' ? 'FSR' : up === 'xess' ? 'XeSS' : up === 'native' ? 'Native-FG' : 'DLSS'
+    const upPart = up === 'off' ? 'No Upscaler' : `${upName} ${formatChoiceLabel(mode === 'default' ? 'quality' : mode)}`
     const fgPart = fg !== 'default' && fg !== 'off' ? ` · ${fg.toUpperCase()} FG` : ''
     return upPart + fgPart
   })()

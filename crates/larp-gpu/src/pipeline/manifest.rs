@@ -162,6 +162,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_DYN_BLAS_THROTTLE",
     "LARP_HEAP_SCATTER",
     "LARP_VBAR_SCRATCH_MB",
+    "VIKING_PIPELINE_DROP_MS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
