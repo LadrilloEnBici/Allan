@@ -37,6 +37,14 @@ import {
   type SettingSectionGroup,
 } from './controls'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from './i18n'
+import { FAQ_CATEGORIES, FAQ_ENTRIES, type FaqCategoryId } from './faq'
+import {
+  ADVANCED_SECTION_IDS,
+  SIMPLE_GRAPHICS_KEYS,
+  SIMPLE_UPSCALING_KEYS,
+  getSettingHelp,
+  isAdvancedOnlyKey,
+} from './settingHelp'
 import type {
   AutoCenterMode,
   Bindings,
@@ -44,6 +52,7 @@ import type {
   Bootstrap,
   CacheResolution,
   Config,
+  ControlsTab,
   Definition,
   ExportLogsResult,
   ExportSaveResult,
@@ -70,7 +79,9 @@ import type {
   ShaderStats,
   SprintMode,
   StoredLogLine,
+  SystemTab,
   Tab,
+  UiMode,
   UpdateInfo,
   UpdateProgress,
   Values,
@@ -81,12 +92,10 @@ import './shell.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
-  { id: 'Setup', label: 'PC Setup', icon: icons.setup },
-  { id: 'Settings', label: 'Settings', icon: icons.settings },
-  { id: 'ExternalFG', label: 'External FG', icon: icons.externalFg },
-  { id: 'Mods', label: 'Mods', icon: icons.mods },
-  { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
-  { id: 'Console', label: 'Console', icon: icons.console },
+  { id: 'Settings', label: 'Graphics', icon: icons.settings },
+  { id: 'Controls', label: 'Controls', icon: icons.controls },
+  { id: 'System', label: 'System', icon: icons.system },
+  { id: 'FAQ', label: 'FAQ', icon: icons.faq },
 ]
 
 const TITLE_CASE: Values = {
@@ -170,7 +179,26 @@ let logFilter: LogFilter = 'all'
 let autoScroll = true
 let search = ''
 let settingsTab: SettingsTab = 'graphics'
+let controlsTab: ControlsTab = 'keybinds'
+let systemTab: SystemTab = 'setup'
+const UI_MODE_KEY = 'allan.uiMode'
+let uiMode: UiMode = (() => {
+  try {
+    return localStorage.getItem(UI_MODE_KEY) === 'advanced' ? 'advanced' : 'simple'
+  } catch {
+    return 'simple'
+  }
+})()
+let faqCategory: FaqCategoryId = 'all'
+let faqSearch = ''
+const openFaqIds = new Set<string>(['gpu-8gb-midrange'])
 let untestedOpen = false
+
+/* Floating `!` Info Popover State */
+let popoverAnchor: HTMLButtonElement | null = null
+let popoverPinned = false
+let popoverShowTimer: number | undefined
+let popoverHideTimer: number | undefined
 let bindingsState: Bindings | undefined
 let bindingsPath = ''
 let bindingsExists = false
@@ -635,7 +663,7 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   pendingSettingWrites = {}
 
   if (!config.paths.dataDir) {
-    setNotice('Configure Data Directory in Settings → Game & Paths to save settings.ini.', true)
+    setNotice('Configure Data Directory in System → Game & Paths to save settings.ini.', true)
     return Promise.resolve()
   }
 
@@ -963,10 +991,10 @@ function ingestLogMetrics(line: LogLine): void {
  * ============================================================================ */
 
 function getPageTitleHtml(): string {
-  if (tab === 'Setup') return esc(t('PC Setup'))
-  if (tab === 'ExternalFG') return 'External <b>FG</b>'
-  if (tab === 'Mods') return '<b>Mods</b>'
-  if (tab !== 'Play') return esc(t(tab))
+  if (tab === 'Settings') return '<b>Graphics</b> &amp; Tuning'
+  if (tab === 'Controls') return '<b>Controls</b> &amp; Mods'
+  if (tab === 'System') return '<b>System</b> &amp; Diagnostics'
+  if (tab === 'FAQ') return '<b>FAQ</b> &amp; GPU Guide'
   if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
   if (process?.active && process.kind === 'shaders') return 'Preparing <b>shaders</b>'
   if (!ready) return 'Set up <b>Allan</b>'
@@ -983,29 +1011,40 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `Allan v${formatAllanVersion(boot?.appVersion)} · Quick settings save automatically and apply when the game starts.`
+        ? `Allan v${formatAllanVersion(boot?.appVersion)} · Quick settings auto-save. Hover or click ! beside any setting for tips.`
         : 'Two steps: point Allan at the game and at allan.exe. Everything else is set up for you.'
-    case 'Setup':
-      return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
-      return 'Synced with settings.ini and the launcher config. Changes save automatically and apply the next time the game starts.'
-    case 'ExternalFG':
-      return 'Lossless Scaling guide & Dual-GPU / iGPU frame generation offload for laptops and multi-GPU PCs.'
-    case 'Mods': {
-      const total = modsInfo?.mods.length ?? 0
-      const active = modsInfo?.mods.filter(m => m.enabled).length ?? 0
-      return modsInfo
-        ? `${active} / ${total} enabled · ${modsInfo.dir}`
-        : 'Manage .dll and .asi mods loaded beside allan.exe.'
-    }
-    case 'Runtimes': {
-      const verified = packages.filter(p => p.status === 'Verified').length
-      return runtimesChecked
-        ? `${verified} / ${packages.length} verified · SHA-256`
-        : 'Signed runtimes & MFG-Unlocker'
-    }
-    case 'Console':
-      return `${logLines.length.toLocaleString()} lines captured`
+      if (settingsTab === 'external_fg') {
+        return 'Lossless Scaling guide & Dual-GPU / iGPU frame generation offload for laptops and multi-GPU PCs.'
+      }
+      return uiMode === 'simple'
+        ? 'Simple mode: showing essential everyday controls. Switch to Advanced in the top bar for GPU Lab & engine overrides.'
+        : 'Advanced mode: all graphics, GPU Lab, RT Boosters, and engine overrides unlocked. Auto-saved to settings.ini.'
+    case 'Controls':
+      if (controlsTab === 'mods') {
+        const total = modsInfo?.mods.length ?? 0
+        const active = modsInfo?.mods.filter(m => m.enabled).length ?? 0
+        return modsInfo
+          ? `${active} / ${total} mods active · ${modsInfo.dir}`
+          : 'Manage .dll and .asi plugins loaded beside allan.exe.'
+      }
+      return 'Keyboard, mouse, DualSense adaptive triggers, and button prompts synced to bindings.ini.'
+    case 'System':
+      if (systemTab === 'runtimes') {
+        const verified = packages.filter(p => p.status === 'Verified').length
+        return runtimesChecked
+          ? `${verified} / ${packages.length} runtimes verified · SHA-256`
+          : 'Signed DLSS, FSR, XeSS, Agility SDK & MFG-Unlocker runtimes.'
+      }
+      if (systemTab === 'game') {
+        return 'Startup options, launcher language & scale, game folders, and NVIDIA driver profile.'
+      }
+      if (systemTab === 'console') {
+        return `${logLines.length.toLocaleString()} log lines captured · Export sanitized diagnostic .zip anytime.`
+      }
+      return 'Hardware inspection, Windows crash/FPS checks, save imports, and shareable JSON profiles.'
+    case 'FAQ':
+      return 'Hardware tuning guides from GTX 1060 6 GB to RTX 5090, Bestia profiles, crash fixes, and tips.'
   }
 }
 
@@ -1039,6 +1078,35 @@ function updateTopbarLiveChip(): void {
   }
 }
 
+function updateSystemBadges(): void {
+  const missingRuntimes =
+    runtimesChecked && packages.length > 0 ? packages.filter(p => p.status !== 'Verified').length : 0
+  const setupProblems = setupChecks.filter(c => c.status === 'bad' || c.status === 'warn').length
+  const totalAlerts = missingRuntimes + setupProblems
+
+  const systemBadge = el('nav-badge-system')
+  if (systemBadge) {
+    systemBadge.hidden = totalAlerts === 0
+    systemBadge.textContent = String(totalAlerts)
+  }
+
+  const systemDot = el('nav-dot-system')
+  if (systemDot) systemDot.hidden = !process?.active
+
+  const subSetup = el('sys-badge-setup')
+  if (subSetup) {
+    subSetup.hidden = setupProblems === 0
+    subSetup.textContent = String(setupProblems)
+  }
+  const subRuntimes = el('sys-badge-runtimes')
+  if (subRuntimes) {
+    subRuntimes.hidden = missingRuntimes === 0
+    subRuntimes.textContent = String(missingRuntimes)
+  }
+  const subConsoleDot = el('sys-dot-console')
+  if (subConsoleDot) subConsoleDot.hidden = !process?.active
+}
+
 function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
     const selected = btn.dataset.tab === tab
@@ -1046,19 +1114,11 @@ function updateChrome(): void {
     btn.tabIndex = selected ? 0 : -1
   }
 
-  const runtimesBadge = el('nav-badge-runtimes')
-  if (runtimesBadge) {
-    const missing = packages.filter(p => p.status !== 'Verified').length
-    if (!runtimesChecked || packages.length === 0 || missing === 0) {
-      runtimesBadge.hidden = true
-    } else {
-      runtimesBadge.hidden = false
-      runtimesBadge.textContent = String(missing)
-    }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('#ui-mode-toggle [data-ui-mode]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.uiMode === uiMode))
   }
 
-  const consoleDot = el('nav-dot-console')
-  if (consoleDot) consoleDot.hidden = !process?.active
+  updateSystemBadges()
 
   const statusDot = el('rail-status-dot')
   const statusText = el('rail-status-text')
@@ -1618,7 +1678,7 @@ function renderFirstRunSetup(): string {
           ? `<div class="setup-extra-issue">
               <span class="dot warn"></span>
               <span>${esc(extraIssue)}</span>
-              <button type="button" class="link-btn" data-jump-settings="game">Fix in Game &amp; Paths</button>
+              <button type="button" class="link-btn" data-jump-system="game">Fix in System → Game &amp; Paths</button>
             </div>`
           : ''
       }
@@ -1717,22 +1777,49 @@ function renderQuickGraphicsInner(): string {
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
+  const saveInfo = activeSaveProfileSummary()
+  const saveLive =
+    saveInfo && saveInfo.fileCount > 0
+      ? `Active slot: ${saveInfo.fileCount} file${saveInfo.fileCount === 1 ? '' : 's'} (${formatBytes(saveInfo.totalBytes)}) · Portable .allansave export & import.`
+      : 'Auto-backs up saves in save-profiles/ · Portable .allansave export & import.'
+  const resSummary = dlssRenderScaleSummary(config.launch.resolution)
+  const fgNote =
+    !fgOff && gen === 'xess' && !isIntelGpu()
+      ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
+      : !fgOff && gen === 'fsr'
+        ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
+        : ''
 
-  const row = (label: string, hint: string, control: string, impactsHtml = ''): string => `
+  const row = (
+    helpKey: string,
+    label: string,
+    fallbackDesc: string,
+    control: string,
+    impactsHtml = '',
+    liveNote = '',
+    inlineTag = '',
+  ): string => `
       <div class="quick-item">
         <div class="quick-copy">
           <div class="quick-label-row">
+            ${renderInfoTrigger(helpKey, label, fallbackDesc, liveNote)}
             <span class="quick-label">${label}</span>
+            ${inlineTag ? `<span class="setting-inline-note">${esc(inlineTag)}</span>` : ''}
             ${impactsHtml}
           </div>
-          <small class="quick-hint">${hint}</small>
         </div>
         <div class="quick-pair">${control}</div>
       </div>`
 
+  const saveTag =
+    saveInfo && saveInfo.fileCount > 0
+      ? `${saveInfo.fileCount} file${saveInfo.fileCount === 1 ? '' : 's'} · ${formatBytes(saveInfo.totalBytes)}`
+      : ''
+
   return `
     <div class="quick-grid">
       ${row(
+        'autoConfig',
         'Hardware Auto-Config',
         'Builds a personalized, flicker-free profile from your GPU, VRAM, and CPU.',
         `<div class="path-inline">
@@ -1741,6 +1828,7 @@ function renderQuickGraphicsInner(): string {
         </div>`,
       )}
       ${row(
+        'console',
         'Console profile',
         'Console & 1660 presets plus Bestia 1 (RT Turbo + RR), Bestia 2 (Hybrid Zero-RT 2.0 + SSR), and Bestia 3 (Max FPS Overdrive).',
         renderSegmentedHtml('option', 'console', config.launch.console, [
@@ -1756,14 +1844,9 @@ function renderQuickGraphicsInner(): string {
         renderImpactBadges('console', config.launch.console),
       )}
       ${row(
+        'saveProfile',
         'Savegame profile',
-        (() => {
-          const info = activeSaveProfileSummary()
-          if (info && info.fileCount > 0) {
-            return `Active slot: ${info.fileCount} file${info.fileCount === 1 ? '' : 's'} (${formatBytes(info.totalBytes)}) · Portable .allansave export & import.`
-          }
-          return 'Auto-backs up saves in save-profiles/ · Portable .allansave export & import.'
-        })(),
+        'Switches between 3 independent story save slots with automatic backups and portable .allansave export/import.',
         renderSegmentedHtml('option', 'saveProfile', config.launch.saveProfile || 'default', [
           { value: 'default', label: 'Default' },
           { value: 'profile-2', label: 'Profile 2' },
@@ -1771,14 +1854,20 @@ function renderQuickGraphicsInner(): string {
         ]) +
           `<button type="button" class="btn sm" data-action="export-savegame" title="Export active savegame profile as a verified .allansave file">${icons.upload}<span>Export</span></button>` +
           `<button type="button" class="btn sm" data-action="import-savegame" title="Import a .allansave or .zip savegame archive into the active profile (existing saves backed up first)">${icons.download}<span>Import</span></button>`,
+        '',
+        saveLive,
+        saveTag,
       )}
       ${row(
+        'resolution',
         'Resolution',
-        dlssRenderScaleSummary(config.launch.resolution),
+        resSummary,
         renderResolutionSelectHtml('quick-resolution', false),
         renderImpactBadges('resolution', config.launch.resolution),
+        resSummary,
       )}
       ${row(
+        'upscaler',
         t('Upscaler'),
         t('Draws at a lower resolution and upscales the picture.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
@@ -1786,23 +1875,23 @@ function renderQuickGraphicsInner(): string {
         renderImpactBadges('upscaler', up),
       )}
       ${row(
+        'frame_generation',
         t('Frame generation'),
-        !fgOff && gen === 'xess' && !isIntelGpu()
-          ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
-          : !fgOff && gen === 'fsr'
-            ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
-            : 'Inserts generated frames between rendered ones.',
+        'Inserts generated frames between rendered ones.',
         renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
           renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
         renderImpactBadges('frame_generation', fg),
+        fgNote,
       )}
       ${row(
+        'frame_rate',
         'FPS cap',
         'Highest frame rate the game runs at.',
         renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
         renderImpactBadges('frame_rate', settingValue('frame_rate')),
       )}
       ${row(
+        'cacheDir',
         'Shader cache folder',
         'Pick a cache folder or an original VODKA folder to auto-reuse its shaders & pipeline blobs.',
         `<div class="path-inline">
@@ -1920,11 +2009,11 @@ function renderFactsBarInner(): string {
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
-    <button type="button" class="fact-item clickable" data-jump-settings="game" title="${esc(config.paths.gameDir)}">
+    <button type="button" class="fact-item clickable" data-jump-system="game" title="${esc(config.paths.gameDir)}">
       ${icons.folder}
       <span>${esc(gameName)}</span>
     </button>
-    <button type="button" class="fact-item clickable" data-tab="Runtimes">
+    <button type="button" class="fact-item clickable" data-jump-system="runtimes">
       <span class="dot ${!runtimesChecked ? 'hollow' : rtOk ? 'ok' : 'warn'}"></span>
       <span>${esc(rtLabel)}</span>
     </button>`
@@ -2008,6 +2097,201 @@ function renderPlay(): string {
 }
 
 /* ============================================================================
+ * FLOATING `!` INFO POPOVER + UI MODE & SUB-TAB HELPERS
+ * ============================================================================ */
+
+function setUiMode(next: UiMode): void {
+  if (uiMode === next) return
+  uiMode = next
+  try {
+    localStorage.setItem(UI_MODE_KEY, next)
+  } catch {
+    // ignore storage failures
+  }
+  if (uiMode === 'simple' && settingsTab === 'advanced') {
+    settingsTab = 'graphics'
+  }
+  hideInfoPopover(true)
+  if (tab === 'Settings') {
+    renderPane()
+  } else {
+    updateChrome()
+  }
+}
+
+function openGraphicsSubTab(sub: SettingsTab, clearSearch = true): void {
+  capturingBind = null
+  if (clearSearch) {
+    search = ''
+    const g = el<HTMLInputElement>('global-search')
+    if (g) g.value = ''
+  }
+  if (sub === 'advanced' && uiMode === 'simple') {
+    uiMode = 'advanced'
+    try {
+      localStorage.setItem(UI_MODE_KEY, 'advanced')
+    } catch {
+      // ignore
+    }
+  }
+  settingsTab = sub
+  if (tab === 'Settings') {
+    renderPane()
+    const canvas = el('canvas')
+    if (canvas) canvas.scrollTop = 0
+  } else {
+    selectTab('Settings')
+  }
+}
+
+function openControlsSubTab(sub: ControlsTab): void {
+  capturingBind = null
+  controlsTab = sub
+  if (tab === 'Controls') {
+    renderPane()
+    const canvas = el('canvas')
+    if (canvas) canvas.scrollTop = 0
+    if (sub === 'mods') void refreshMods()
+  } else {
+    selectTab('Controls')
+  }
+}
+
+function openSystemSubTab(sub: SystemTab): void {
+  capturingBind = null
+  systemTab = sub
+  if (tab === 'System') {
+    renderPane()
+    const canvas = el('canvas')
+    if (canvas) canvas.scrollTop = 0
+    if (sub === 'setup') void refreshSetup()
+    if (sub === 'runtimes' && !runtimeBusy) void refreshRuntimes()
+  } else {
+    selectTab('System')
+  }
+}
+
+function currentValueForHelp(key: string): unknown {
+  if (key === 'resolution') return config?.launch?.resolution
+  if (config?.launch && key in config.launch) {
+    return config.launch[key as keyof LaunchOptions]
+  }
+  if (definitions.has(key)) return settingValue(key)
+  return undefined
+}
+
+function renderInfoTrigger(key: string, label: string, fallbackDesc = '', liveNote = ''): string {
+  return `<button type="button" class="info-trigger" data-info-key="${esc(key)}" data-info-label="${esc(label)}" data-info-desc="${esc(fallbackDesc)}"${liveNote ? ` data-info-live="${esc(liveNote)}"` : ''} aria-label="About ${esc(label)}" aria-haspopup="dialog" aria-expanded="false">${icons.exclaim}</button>`
+}
+
+function hideInfoPopover(force = false): void {
+  window.clearTimeout(popoverShowTimer)
+  window.clearTimeout(popoverHideTimer)
+  if (!force && popoverPinned) return
+  popoverPinned = false
+  if (popoverAnchor) {
+    popoverAnchor.setAttribute('aria-expanded', 'false')
+    popoverAnchor.classList.remove('is-open')
+    popoverAnchor = null
+  }
+  const pop = el('info-popover')
+  if (pop) {
+    pop.hidden = true
+    pop.classList.remove('is-visible', 'is-pinned')
+  }
+}
+
+function positionInfoPopover(trigger: HTMLButtonElement): void {
+  const pop = el('info-popover')
+  if (!pop || pop.hidden) return
+  const rect = trigger.getBoundingClientRect()
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const pad = 12
+  const gap = 8
+
+  pop.style.left = '0px'
+  pop.style.top = '0px'
+  const popRect = pop.getBoundingClientRect()
+
+  let left = rect.left
+  if (left + popRect.width > vw - pad) {
+    left = vw - pad - popRect.width
+  }
+  if (left < pad) left = pad
+
+  let top = rect.bottom + gap
+  if (top + popRect.height > vh - pad) {
+    const above = rect.top - gap - popRect.height
+    if (above >= pad) {
+      top = above
+    } else {
+      top = Math.max(pad, vh - pad - popRect.height)
+    }
+  }
+
+  pop.style.left = `${Math.round(left)}px`
+  pop.style.top = `${Math.round(top)}px`
+}
+
+function showInfoPopover(trigger: HTMLButtonElement, pin: boolean): void {
+  const pop = el('info-popover')
+  if (!pop) return
+  window.clearTimeout(popoverHideTimer)
+  window.clearTimeout(popoverShowTimer)
+
+  if (popoverAnchor && popoverAnchor !== trigger) {
+    popoverAnchor.setAttribute('aria-expanded', 'false')
+    popoverAnchor.classList.remove('is-open')
+  }
+
+  const key = trigger.dataset.infoKey || ''
+  const label = trigger.dataset.infoLabel || key
+  const fallbackDesc = trigger.dataset.infoDesc || ''
+  const liveNote = trigger.dataset.infoLive || ''
+  const rawVal = currentValueForHelp(key)
+  const help = getSettingHelp(key, fallbackDesc, rawVal)
+  const dim = getFieldDimState(key)
+  const impacts = renderImpactBadges(key, rawVal)
+  const advTag = help.advanced ? '<span class="setting-badge is-adv">Advanced</span>' : ''
+
+  pop.innerHTML = `
+    <div class="info-popover-head">
+      <div class="info-popover-title-row">
+        <strong class="info-popover-title">${esc(label)}</strong>
+        ${advTag}
+      </div>
+      ${pin ? `<button type="button" class="info-popover-close" data-action="close-popover" aria-label="Close help">${icons.close}</button>` : ''}
+    </div>
+    ${impacts ? `<div class="info-popover-impacts">${impacts}</div>` : ''}
+    ${dim.disabled && dim.offHint ? `<div class="info-popover-note is-locked">${esc(dim.offHint)}</div>` : ''}
+    ${liveNote && !(dim.disabled && dim.offHint) ? `<div class="info-popover-note">${esc(liveNote)}</div>` : ''}
+    <div class="info-popover-body">
+      <div class="info-popover-sec">
+        <span class="info-popover-k">What it does</span>
+        <p>${esc(help.what)}</p>
+      </div>
+      <div class="info-popover-sec">
+        <span class="info-popover-k">How it helps</span>
+        <p>${esc(help.helps)}</p>
+      </div>
+      <div class="info-popover-sec">
+        <span class="info-popover-k">Recommended for</span>
+        <p>${esc(help.recommended)}</p>
+      </div>
+    </div>`
+
+  popoverAnchor = trigger
+  popoverPinned = pin
+  trigger.setAttribute('aria-expanded', 'true')
+  trigger.classList.add('is-open')
+  pop.hidden = false
+  pop.classList.toggle('is-pinned', pin)
+  positionInfoPopover(trigger)
+  pop.classList.add('is-visible')
+}
+
+/* ============================================================================
  * SETTINGS VIEW (Downhill Revived Style: Clean Tabs, Flat Rows, Auto-Save)
  * ============================================================================ */
 
@@ -2023,7 +2307,7 @@ function renderImpactBadges(key: string, currentValue: unknown): string {
     .join('')
 }
 
-function renderSettingBadges(key: string, disabled: boolean, currentValue?: unknown): string {
+function renderSettingBadges(key: string, disabled: boolean, currentValue?: unknown, showAdvChip = false): string {
   const out: string[] = []
   const impacts = renderImpactBadges(key, currentValue)
   if (impacts) out.push(impacts)
@@ -2033,20 +2317,22 @@ function renderSettingBadges(key: string, disabled: boolean, currentValue?: unkn
   if (experimentalSettingKeys.has(key)) {
     out.push('<span class="setting-badge is-exp">Experimental</span>')
   }
+  if (showAdvChip) {
+    out.push('<span class="setting-badge is-adv">Advanced</span>')
+  }
   return out.join('')
 }
 
-function renderTitleSettingRow(def: Definition): string {
+function renderTitleSettingRow(def: Definition, showAdvChip = false): string {
   const isRes = def.launchOnly && def.key === 'resolution'
   const current = isRes ? config.launch.resolution : settingValue(def.key)
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
-  const desc = dim.disabled && dim.offHint
-    ? dim.offHint
-    : isRes
-      ? dlssRenderScaleSummary(config.launch.resolution)
-      : friendlyDescriptions[def.key] ?? def.description
+  const desc = isRes
+    ? dlssRenderScaleSummary(config.launch.resolution)
+    : friendlyDescriptions[def.key] ?? def.description
+  const liveNote = isRes ? dlssRenderScaleSummary(config.launch.resolution) : ''
 
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
@@ -2101,11 +2387,11 @@ function renderTitleSettingRow(def: Definition): string {
     <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(def.key)}">
       <div class="setting-info">
         <div class="setting-label-row">
+          ${renderInfoTrigger(def.key, def.label, t(desc), liveNote)}
           <label class="setting-label" for="${id}">${esc(def.label)}</label>
-          ${renderSettingBadges(def.key, dim.disabled, current)}
+          ${renderSettingBadges(def.key, dim.disabled, current, showAdvChip)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
-        <p class="setting-desc">${esc(t(desc))}</p>
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
@@ -2116,7 +2402,7 @@ function renderTitleSettingRow(def: Definition): string {
     </div>`
 }
 
-function renderLaunchFieldRow(field: LaunchFieldMeta): string {
+function renderLaunchFieldRow(field: LaunchFieldMeta, showAdvChip = false): string {
   if (
     (field.key === 'rtBypassGiIntensity' ||
       field.key === 'rtBypassHdrClamp' ||
@@ -2133,18 +2419,23 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const modified = isLaunchModified(field.key)
   const dim = getFieldDimState(field.key)
 
-  let desc = dim.disabled && dim.offHint ? dim.offHint : field.description
+  let liveNote = ''
   let extraAction = ''
 
   if (field.key === 'useMfgUnlocker' && !dim.disabled) {
     const stack = dlssFgStackState()
     if (stack.checked) {
       if (stack.streamlineReady && stack.mfgReady) {
-        desc = 'MFG-Unlocker v1.7.3 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.'
+        liveNote = 'MFG-Unlocker v1.7.3 verified — unlocks native DLSS Frame Gen (2×–4×) on RTX 20/30/40.'
       } else {
-        desc = 'Requires NVIDIA Streamline + MFG-Unlocker runtimes to unlock DLSS Frame Gen on RTX 20/30/40.'
+        liveNote = 'Requires NVIDIA Streamline + MFG-Unlocker runtimes to unlock DLSS Frame Gen on RTX 20/30/40.'
         extraAction = `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>Install</span></button>`
       }
+    }
+  } else if (field.key === 'saveProfile') {
+    const info = activeSaveProfileSummary()
+    if (info && info.fileCount > 0) {
+      liveNote = `Active slot: ${info.fileCount} file${info.fileCount === 1 ? '' : 's'} (${formatBytes(info.totalBytes)}).`
     }
   }
 
@@ -2155,10 +2446,11 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         <div class="setting-path-head">
           <div class="setting-info">
             <div class="setting-label-row">
+              ${renderInfoTrigger(field.key, field.label, field.description, liveNote)}
               <label class="setting-label" for="${id}">${esc(field.label)}</label>
+              ${showAdvChip ? '<span class="setting-badge is-adv">Advanced</span>' : ''}
               <span class="mod-dot" title="Modified from default"></span>
             </div>
-            <p class="setting-desc">${esc(desc)}</p>
           </div>
           <button type="button" class="btn sm icon-only ghost revert-btn"
             data-revert-kind="option" data-revert-key="${esc(field.key)}"
@@ -2238,11 +2530,11 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
     <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(field.key)}">
       <div class="setting-info">
         <div class="setting-label-row">
+          ${renderInfoTrigger(field.key, field.label, field.description, liveNote)}
           <label class="setting-label" for="${id}">${esc(field.label)}</label>
-          ${renderSettingBadges(field.key, dim.disabled, val)}
+          ${renderSettingBadges(field.key, dim.disabled, val, showAdvChip)}
           <span class="mod-dot" title="Modified from default"></span>
         </div>
-        <p class="setting-desc">${esc(t(desc))}</p>
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
@@ -2269,11 +2561,11 @@ function renderPathSettingRow(key: keyof Paths): string {
       <div class="setting-path-head">
         <div class="setting-info">
           <div class="setting-label-row">
+            ${renderInfoTrigger(field.key, field.label, field.help)}
             <span class="dot ${dotCls}" id="path-dot-${field.key}"></span>
             <label class="setting-label" for="path-${field.key}">${esc(field.label)}</label>
             <span class="path-state-inline ${stateCls}" id="path-state-${field.key}">${esc(st.detail)}</span>
           </div>
-          <p class="setting-desc">${esc(field.help)}</p>
         </div>
       </div>
       <div class="path-input-group">
@@ -2285,11 +2577,11 @@ function renderPathSettingRow(key: keyof Paths): string {
     </div>`
 }
 
-function renderFieldByKey(key: string): string {
+function renderFieldByKey(key: string, showAdvChip = false): string {
   const def = definitions.get(key)
-  if (def) return renderTitleSettingRow(def)
+  if (def) return renderTitleSettingRow(def, showAdvChip)
   const lf = launchFields.find(f => f.key === key)
-  if (lf) return renderLaunchFieldRow(lf)
+  if (lf) return renderLaunchFieldRow(lf, showAdvChip)
   return ''
 }
 
@@ -2505,7 +2797,7 @@ async function refreshBindings(notify = false): Promise<void> {
     if (notify) setNotice(error, true)
   } finally {
     bindingsLoading = false
-    if (tab === 'Settings' && settingsTab === 'keybinds') drawSettingsTabContent()
+    if (tab === 'Controls' && controlsTab === 'keybinds') drawControlsTabContent()
   }
 }
 
@@ -2560,7 +2852,7 @@ function commitCapturedKey(token: string): void {
     else current.push(token)
   }
   bindingsState.keys[action] = current
-  drawSettingsTabContent()
+  if (tab === 'Controls' && controlsTab === 'keybinds') drawControlsTabContent()
   void persistBindings('Keybind saved')
 }
 
@@ -2573,18 +2865,18 @@ function renderInterfaceSection(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row">
+              ${renderInfoTrigger('launcherLanguage', t('Launcher Language'), t('Changes the language of the Allan launcher interface.'))}
               <label class="setting-label" for="launcher-language">${esc(t('Launcher Language'))}</label>
             </div>
-            <p class="setting-desc">${esc(t('Changes the language of the Allan launcher interface.'))}</p>
           </div>
           <div class="setting-control-cell wide">${langSelectHtml}</div>
         </div>
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row">
+              ${renderInfoTrigger('uiScale', t('Interface size'), t('Auto keeps crisp 100% native text and button sizes when resizing or maximizing, reordering layouts horizontally instead of zooming.'))}
               <span class="setting-label">${esc(t('Interface size'))}</span>
             </div>
-            <p class="setting-desc">${esc(t('Auto keeps crisp 100% native text and button sizes when resizing or maximizing, reordering layouts horizontally instead of zooming.'))}</p>
           </div>
           <div class="setting-control-cell">${renderUiScaleControl()}</div>
         </div>
@@ -2640,10 +2932,10 @@ function renderKeybindsTab(): string {
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-label-row">
+                  ${renderInfoTrigger('kb_' + action.key, action.label, action.description)}
                   <span class="setting-label">${esc(action.label)}</span>
                   <span class="kb-pad-tag">${esc(action.pad)}</span>
                 </div>
-                <p class="setting-desc">${esc(action.description)}</p>
               </div>
               <div class="setting-control-cell">
                 <div class="kb-pills">${pillsHtml}${addCaptureHtml}</div>
@@ -2694,7 +2986,7 @@ function renderKeybindsTab(): string {
 
     <div class="adv-section">
       <h3 class="adv-section-title">DualSense Controller</h3>
-      <div class="flat-rows">${dualsenseFields.map(renderFieldByKey).join('')}</div>
+      <div class="flat-rows">${dualsenseFields.map(k => renderFieldByKey(k)).join('')}</div>
     </div>
 
     <div class="adv-section">
@@ -2702,8 +2994,10 @@ function renderKeybindsTab(): string {
       <div class="flat-rows">
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Native 1:1 Mouse Aim</span></div>
-            <p class="setting-desc">Hooks the game camera for raw 1:1 mouse input without stick acceleration.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_nativeAim', 'Native 1:1 Mouse Aim', 'Hooks the game camera for raw 1:1 mouse input without stick acceleration.')}
+              <span class="setting-label">Native 1:1 Mouse Aim</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2715,8 +3009,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">1:1 Aim Sensitivity</span></div>
-            <p class="setting-desc">Radians per mouse count when Native 1:1 Aim is enabled (default 0.0015).</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_aimSensitivity', '1:1 Aim Sensitivity', 'Radians per mouse count when Native 1:1 Aim is enabled (default 0.0015).')}
+              <span class="setting-label">1:1 Aim Sensitivity</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <div class="kb-sens-control">
@@ -2730,8 +3026,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Stick Look Sensitivity</span></div>
-            <p class="setting-desc">Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_sensitivity', 'Stick Look Sensitivity', 'Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).')}
+              <span class="setting-label">Stick Look Sensitivity</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <div class="kb-sens-control">
@@ -2745,8 +3043,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Invert Y-Axis</span></div>
-            <p class="setting-desc">Swaps vertical up and down look direction for 1:1 mouse aim.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_invertY', 'Invert Y-Axis', 'Swaps vertical up and down look direction for 1:1 mouse aim.')}
+              <span class="setting-label">Invert Y-Axis</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2758,8 +3058,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Menu &amp; Map Mouse Cursor</span></div>
-            <p class="setting-desc">Enables hover selection, left/right click, wheel scroll, and map dragging with the mouse.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_menuMouse', 'Menu & Map Mouse Cursor', 'Enables hover selection, left/right click, wheel scroll, and map dragging with the mouse.')}
+              <span class="setting-label">Menu &amp; Map Mouse Cursor</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2771,8 +3073,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">On-Screen Button Prompts</span></div>
-            <p class="setting-desc">Shows PC keyboard key caps matching your bindings.ini, PlayStation symbols, or Xbox icons (applies on next launch).</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_prompts', 'On-Screen Button Prompts', 'Shows PC keyboard key caps matching your bindings.ini, PlayStation symbols, or Xbox icons (applies on next launch).')}
+              <span class="setting-label">On-Screen Button Prompts</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <div class="segmented" role="radiogroup" aria-label="Button Prompts">${promptStyleOptions
@@ -2786,8 +3090,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Native PC Actions</span></div>
-            <p class="setting-desc">Hooks GTA VI's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_nativeActions', 'Native PC Actions', "Hooks GTA VI's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection.")}
+              <span class="setting-label">Native PC Actions</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2799,8 +3105,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Scroll-Wheel Weapon Switch</span></div>
-            <p class="setting-desc">Scroll wheel cycles weapons on foot and items inside the Weapon Wheel (Map zoom and Menus unaffected).</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_wheelWeaponSwitch', 'Scroll-Wheel Weapon Switch', 'Scroll wheel cycles weapons on foot and items inside the Weapon Wheel (Map zoom and Menus unaffected).')}
+              <span class="setting-label">Scroll-Wheel Weapon Switch</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2812,8 +3120,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Per-Seat Keyboard Driving &amp; Aircraft</span></div>
-            <p class="setting-desc">W/S gas &amp; brake, Space handbrake (cars) / boat jump (boats) / Auto Drive (Cinematic), Q/E aircraft yaw. F5 toggles off live.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_keyboardDriving', 'Per-Seat Keyboard Driving & Aircraft', 'W/S gas & brake, Space handbrake (cars) / boat jump (boats) / Auto Drive (Cinematic), Q/E aircraft yaw. F5 toggles off live.')}
+              <span class="setting-label">Per-Seat Keyboard Driving &amp; Aircraft</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2825,8 +3135,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Vehicle Camera Auto-Center</span></div>
-            <p class="setting-desc">Auto holds the camera free for 1.5s after mouse motion (GTA V PC feel). F8 cycles live in-game.</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_vehicleAutoCenter', 'Vehicle Camera Auto-Center', 'Auto holds the camera free for 1.5s after mouse motion (GTA V PC feel). F8 cycles live in-game.')}
+              <span class="setting-label">Vehicle Camera Auto-Center</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <div class="segmented" role="radiogroup" aria-label="Vehicle Camera Auto-Center">${autoCenterOptions
@@ -2840,8 +3152,10 @@ function renderKeybindsTab(): string {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label-row"><span class="setting-label">Sprint Mode</span></div>
-            <p class="setting-desc">Only used if you bind an extra Auto-Sprint key (Shift already sprints on Classic via A).</p>
+            <div class="setting-label-row">
+              ${renderInfoTrigger('kb_sprintMode', 'Sprint Mode', 'Only used if you bind an extra Auto-Sprint key (Shift already sprints on Classic via A).')}
+              <span class="setting-label">Sprint Mode</span>
+            </div>
           </div>
           <div class="setting-control-cell">
             <div class="segmented" role="radiogroup" aria-label="Sprint Mode">${sprintModeOptions
@@ -2887,7 +3201,7 @@ function countModifiedInKeys(keys: string[]): number {
 function countTabModifications(tabId: SettingsTab): number {
   if (tabId === 'graphics') return countModifiedInKeys([...graphicsTabFields, ...postfxFields])
   if (tabId === 'upscaling') return countModifiedInKeys(upscalingTabFields)
-  if (tabId === 'game') return countModifiedInKeys(gameTabLaunchFields)
+  if (tabId === 'external_fg') return config.launch.igpuOffload !== boot.defaultLaunch.igpuOffload ? 1 : 0
   if (tabId === 'advanced') {
     const advKeys = [...advancedEngineFields, ...advancedOverrideFields, ...[...definitions.values()].filter(d => d.advanced).map(d => d.key)]
     return countModifiedInKeys(advKeys)
@@ -2961,7 +3275,7 @@ function drawSettingsTabContent(): void {
   // Update Reset Tab button label/visibility
   const resetBtn = el<HTMLButtonElement>('reset-tab-btn')
   if (resetBtn) {
-    resetBtn.hidden = settingsTab === 'game' || search.trim().length > 0
+    resetBtn.hidden = settingsTab === 'external_fg' || search.trim().length > 0
   }
 
   const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -2971,19 +3285,20 @@ function drawSettingsTabContent(): void {
     return words.every(w => hay.includes(w))
   }
 
-  const filterKeys = (keys: string[], groupLabel: string): { html: string; count: number } => {
+  const filterKeys = (keys: string[], groupLabel: string, tagAdvanced = false): { html: string; count: number } => {
     let count = 0
     const html = keys
       .map(key => {
+        const advChip = tagAdvanced && uiMode === 'simple' && isAdvancedOnlyKey(key)
         const def = definitions.get(key)
         if (def && matches(groupLabel, key, def.label, friendlyDescriptions[key] ?? def.description, ...def.choices)) {
-          const rendered = renderTitleSettingRow(def)
+          const rendered = renderTitleSettingRow(def, advChip)
           if (rendered) count++
           return rendered
         }
         const lf = launchFields.find(f => f.key === key)
         if (lf && matches(groupLabel, key, lf.label, lf.description, ...(lf.choices?.map(c => c[1]) ?? []))) {
-          const rendered = renderLaunchFieldRow(lf)
+          const rendered = renderLaunchFieldRow(lf, advChip)
           if (rendered) count++
           return rendered
         }
@@ -2993,7 +3308,7 @@ function drawSettingsTabContent(): void {
     return { html, count }
   }
 
-  // Global live search across ALL settings tabs when query is active
+  // Global live search across ALL settings tabs when query is active (Simple + Advanced both searchable)
   if (words.length > 0) {
     let totalMatches = 0
     const cards: string[] = []
@@ -3030,7 +3345,7 @@ function drawSettingsTabContent(): void {
     ]
 
     for (const { section, tag } of allGroups) {
-      const res = filterKeys(section.keys, tag)
+      const res = filterKeys(section.keys, tag, true)
       if (res.count > 0) {
         totalMatches += res.count
         cards.push(renderSettingSectionCard({ ...section, collapsible: false }, res.html, true))
@@ -3063,7 +3378,7 @@ function drawSettingsTabContent(): void {
         if (!defs.length) return ''
         untestedCount += defs.length
         return `<div class="adv-group-title">${esc(group)} · ${defs.length}</div>
-          <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
+          <div class="flat-rows inset">${defs.map(d => renderTitleSettingRow(d, uiMode === 'simple')).join('')}</div>`
       })
       .join('')
     if (untestedCount > 0) {
@@ -3085,82 +3400,59 @@ function drawSettingsTabContent(): void {
 
     host.innerHTML =
       totalMatches > 0
-        ? `<div class="search-summary">Showing <strong>${totalMatches}</strong> matching setting${totalMatches === 1 ? '' : 's'} across all tabs</div>
+        ? `<div class="search-summary">Showing <strong>${totalMatches}</strong> matching setting${totalMatches === 1 ? '' : 's'} across all categories (including Advanced)</div>
            <div class="cards-stack">${cards.join('')}</div>`
         : `<div class="empty-state">No settings match “${esc(search.trim())}”.</div>`
     return
   }
 
+  const simpleBanner =
+    uiMode === 'simple'
+      ? `<div class="simple-mode-banner">
+          <span>Showing essential controls. Switch to <strong>Advanced</strong> in the top bar for GPU Lab, RT Boosters, VRAM Offload &amp; Engine Overrides.</span>
+          <button type="button" class="btn sm" data-ui-mode="advanced">Switch to Advanced</button>
+        </div>`
+      : ''
+
   if (settingsTab === 'graphics') {
-    host.innerHTML = `<div class="cards-stack">${graphicsSections
-      .map(sec => renderSettingSectionCard(sec, sec.keys.map(renderFieldByKey).join('')))
-      .join('')}</div>`
+    const cardsHtml = graphicsSections
+      .filter(sec => uiMode === 'advanced' || !ADVANCED_SECTION_IDS.has(sec.id))
+      .map(sec => {
+        const keys = uiMode === 'simple' ? sec.keys.filter(k => SIMPLE_GRAPHICS_KEYS.has(k)) : sec.keys
+        if (!keys.length) return ''
+        return renderSettingSectionCard({ ...sec, keys }, keys.map(k => renderFieldByKey(k)).join(''))
+      })
+      .filter(Boolean)
+      .join('')
+    host.innerHTML = `<div class="cards-stack">${cardsHtml}${simpleBanner}</div>`
     return
   }
 
   if (settingsTab === 'upscaling') {
+    const cardsHtml = upscalingSections
+      .filter(sec => uiMode === 'advanced' || !ADVANCED_SECTION_IDS.has(sec.id))
+      .map(sec => {
+        const keys = uiMode === 'simple' ? sec.keys.filter(k => SIMPLE_UPSCALING_KEYS.has(k)) : sec.keys
+        if (!keys.length) return ''
+        return renderSettingSectionCard({ ...sec, keys }, keys.map(k => renderFieldByKey(k)).join(''))
+      })
+      .filter(Boolean)
+      .join('')
     host.innerHTML = `
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
-      <div class="cards-stack">${upscalingSections
-        .map(sec => renderSettingSectionCard(sec, sec.keys.map(renderFieldByKey).join('')))
-        .join('')}</div>`
+      <div class="cards-stack">${cardsHtml}${simpleBanner}</div>`
     return
   }
 
-  if (settingsTab === 'keybinds') {
-    if (!bindingsState && !bindingsLoading && !bindingsError) {
-      void refreshBindings()
-    }
-    host.innerHTML = renderKeybindsTab()
+  if (settingsTab === 'external_fg') {
+    host.innerHTML = renderExternalFg()
     return
   }
 
-  if (settingsTab === 'game') {
-    host.innerHTML = `
-      <div class="cards-stack">
-        <section class="ui-card">
-          <div class="ui-card-head">
-            <div class="ui-card-copy">
-              <h3 class="ui-card-title">Startup &amp; Interface</h3>
-              <p class="ui-card-sub">Skip startup logos and adjust launcher text scale.</p>
-            </div>
-          </div>
-          <div class="flat-rows">
-            ${gameTabLaunchFields.map(renderFieldByKey).join('')}
-          </div>
-          ${renderInterfaceSection()}
-        </section>
-        <section class="ui-card">
-          <div class="ui-card-head">
-            <div class="ui-card-copy">
-              <h3 class="ui-card-title">Paths &amp; Driver Profile</h3>
-              <p class="ui-card-sub">Game install, shader cache, bindings, and NVIDIA shader heap profile.</p>
-            </div>
-          </div>
-          <div class="flat-rows">
-            ${gameTabPathKeys.map(renderPathSettingRow).join('')}
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-label-row">
-                  <span class="setting-label">NVIDIA Driver Shader Profile</span>
-                </div>
-                <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (sets 2 GB shader heap; may ask for admin rights).</p>
-              </div>
-              <div class="setting-control-cell">
-                <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>`
-    updateChrome()
-    return
-  }
-
-  // Advanced tab: Engine Tuning + Overrides + Untested 65 engine fields
-  const engineHtml = advancedEngineFields.map(renderFieldByKey).join('')
-  const overridesHtml = advancedOverrideFields.map(renderFieldByKey).join('') + renderPathSettingRow('shaderReplace')
+  // Advanced tab: Engine Tuning + Overrides + Untested engine fields
+  const engineHtml = advancedEngineFields.map(k => renderFieldByKey(k)).join('')
+  const overridesHtml = advancedOverrideFields.map(k => renderFieldByKey(k)).join('') + renderPathSettingRow('shaderReplace')
 
   const advancedDefs = [...definitions.values()].filter(def => def.advanced)
   let untestedCount = 0
@@ -3170,7 +3462,7 @@ function drawSettingsTabContent(): void {
       if (!defs.length) return ''
       untestedCount += defs.length
       return `<div class="adv-group-title">${esc(group)} · ${defs.length}</div>
-        <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
+        <div class="flat-rows inset">${defs.map(d => renderTitleSettingRow(d)).join('')}</div>`
     })
     .join('')
 
@@ -3215,15 +3507,19 @@ function drawSettingsTabContent(): void {
 }
 
 function renderSettings(): string {
+  const visibleTabs = settingsTabs.filter(item => uiMode === 'advanced' || !item.advancedOnly)
+  if (!visibleTabs.some(item => item.id === settingsTab)) {
+    settingsTab = 'graphics'
+  }
   return `
     <div class="settings-shell">
       <div class="tabs-row">
-        <div class="underline-tabs" role="tablist" aria-label="Settings categories">
-          ${settingsTabs
-            .map(t => {
-              const count = countTabModifications(t.id)
-              return `<button type="button" class="underline-tab" role="tab" data-settings-tab="${t.id}" aria-selected="${settingsTab === t.id}">
-                <span>${esc(t.label)}</span>
+        <div class="underline-tabs" role="tablist" aria-label="Graphics categories">
+          ${visibleTabs
+            .map(item => {
+              const count = countTabModifications(item.id)
+              return `<button type="button" class="underline-tab" role="tab" data-settings-tab="${item.id}" aria-selected="${settingsTab === item.id}">
+                <span>${esc(item.label)}</span>
                 <span class="tab-mod-count"${count > 0 ? '' : ' hidden'}>${count > 0 ? count : ''}</span>
               </button>`
             })
@@ -3243,7 +3539,7 @@ function renderSettings(): string {
             placeholder="Search all settings… (Ctrl+K)" autocomplete="off" spellcheck="false" aria-label="Search all settings">
           <button type="button" class="search-clear" id="search-clear" data-action="clear-search" aria-label="Clear search"${search ? '' : ' hidden'}>${icons.close}</button>
         </div>
-        <div class="impact-legend" title="Hardware impact indicator shown beside each setting (hover any badge for details)">
+        <div class="impact-legend" title="Hardware impact indicator shown beside each setting — click ! for full tips">
           <span class="impact-pill is-pos">+GPU/CPU/RAM</span>
           <span class="impact-legend-label">Lighter</span>
           <span class="impact-pill is-neg">−GPU/CPU/RAM</span>
@@ -3255,6 +3551,246 @@ function renderSettings(): string {
       </div>
       <div class="settings-content" id="settings-content"></div>
     </div>`
+}
+
+function renderGameAndPaths(): string {
+  return `
+    <div class="cards-stack">
+      <section class="ui-card">
+        <div class="ui-card-head">
+          <div class="ui-card-copy">
+            <h3 class="ui-card-title">Startup &amp; Interface</h3>
+            <p class="ui-card-sub">Language, intro skip, weather patch, iGPU UI offload, and launcher scale.</p>
+          </div>
+        </div>
+        <div class="flat-rows">
+          ${gameTabLaunchFields.map(k => renderFieldByKey(k)).join('')}
+        </div>
+        ${renderInterfaceSection()}
+      </section>
+      <section class="ui-card">
+        <div class="ui-card-head">
+          <div class="ui-card-copy">
+            <h3 class="ui-card-title">Paths &amp; Driver Profile</h3>
+            <p class="ui-card-sub">Game install, shader cache, bindings, and NVIDIA shader heap profile.</p>
+          </div>
+        </div>
+        <div class="flat-rows">
+          ${gameTabPathKeys.map(renderPathSettingRow).join('')}
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                ${renderInfoTrigger('nvProfile', 'NVIDIA Driver Shader Profile', 'Applies NVIDIA driver profile tweaks via allan.exe (sets 2 GB shader heap; may ask for admin rights).')}
+                <span class="setting-label">NVIDIA Driver Shader Profile</span>
+              </div>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>`
+}
+
+function renderControls(): string {
+  const activeMods = modsInfo?.mods.filter(m => m.enabled).length ?? 0
+  return `
+    <div class="settings-shell">
+      <div class="tabs-row">
+        <div class="underline-tabs" role="tablist" aria-label="Controls and Mods">
+          <button type="button" class="underline-tab" role="tab" data-controls-tab="keybinds" aria-selected="${controlsTab === 'keybinds'}">
+            <span>Keybinds &amp; DualSense</span>
+          </button>
+          <button type="button" class="underline-tab" role="tab" data-controls-tab="mods" aria-selected="${controlsTab === 'mods'}">
+            <span>Mods</span>
+            <span class="tab-mod-count" id="ctrl-badge-mods"${activeMods > 0 ? '' : ' hidden'}>${activeMods > 0 ? activeMods : ''}</span>
+          </button>
+        </div>
+        <div class="settings-header-right">
+          <span class="sync-pill" id="settings-sync-pill"><span class="dot ok"></span><span>${esc(t('Auto-saved'))}</span></span>
+          <button type="button" class="link-btn quiet" id="reset-controls-btn" data-action="reset-keybinds"${controlsTab === 'keybinds' ? '' : ' hidden'}>
+            ${icons.revert}<span>Reset keybinds</span>
+          </button>
+        </div>
+      </div>
+      <div class="settings-content" id="controls-content"></div>
+    </div>`
+}
+
+function drawControlsTabContent(): void {
+  const host = el('controls-content')
+  if (!host) return
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-controls-tab]')) {
+    btn.setAttribute('aria-selected', String(btn.dataset.controlsTab === controlsTab))
+  }
+  const resetBtn = el<HTMLButtonElement>('reset-controls-btn')
+  if (resetBtn) resetBtn.hidden = controlsTab !== 'keybinds'
+
+  if (controlsTab === 'keybinds') {
+    if (!bindingsState && !bindingsLoading && !bindingsError) {
+      void refreshBindings()
+    }
+    host.innerHTML = renderKeybindsTab()
+  } else {
+    host.innerHTML = renderMods()
+  }
+  updateChrome()
+}
+
+function renderSystem(): string {
+  const setupProblems = setupChecks.filter(c => c.status === 'bad' || c.status === 'warn').length
+  const missingRuntimes =
+    runtimesChecked && packages.length > 0 ? packages.filter(p => p.status !== 'Verified').length : 0
+  return `
+    <div class="settings-shell${systemTab === 'console' ? ' is-console-shell' : ''}">
+      <div class="tabs-row">
+        <div class="underline-tabs" role="tablist" aria-label="System tools">
+          <button type="button" class="underline-tab" role="tab" data-system-tab="setup" aria-selected="${systemTab === 'setup'}">
+            <span>PC Setup</span>
+            <span class="tab-mod-count is-warn" id="sys-badge-setup"${setupProblems > 0 ? '' : ' hidden'}>${setupProblems > 0 ? setupProblems : ''}</span>
+          </button>
+          <button type="button" class="underline-tab" role="tab" data-system-tab="runtimes" aria-selected="${systemTab === 'runtimes'}">
+            <span>Runtimes</span>
+            <span class="tab-mod-count is-warn" id="sys-badge-runtimes"${missingRuntimes > 0 ? '' : ' hidden'}>${missingRuntimes > 0 ? missingRuntimes : ''}</span>
+          </button>
+          <button type="button" class="underline-tab" role="tab" data-system-tab="game" aria-selected="${systemTab === 'game'}">
+            <span>Game &amp; Paths</span>
+          </button>
+          <button type="button" class="underline-tab" role="tab" data-system-tab="console" aria-selected="${systemTab === 'console'}">
+            <span>Console &amp; Logs</span>
+            <span class="dot live tab-live-dot" id="sys-dot-console"${process?.active ? '' : ' hidden'}></span>
+          </button>
+        </div>
+        <div class="settings-header-right">
+          <span class="sync-pill" id="settings-sync-pill"><span class="dot ok"></span><span>${esc(t('Auto-saved'))}</span></span>
+        </div>
+      </div>
+      <div class="settings-content${systemTab === 'console' ? ' is-console-content' : ''}" id="system-content"></div>
+    </div>`
+}
+
+function drawSystemTabContent(): void {
+  const host = el('system-content')
+  if (!host) return
+  const canvas = el('canvas')
+  if (canvas) canvas.classList.toggle('is-console', tab === 'System' && systemTab === 'console')
+  const shell = host.closest('.settings-shell')
+  if (shell) shell.classList.toggle('is-console-shell', systemTab === 'console')
+  host.classList.toggle('is-console-content', systemTab === 'console')
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-system-tab]')) {
+    btn.setAttribute('aria-selected', String(btn.dataset.systemTab === systemTab))
+  }
+
+  if (systemTab === 'setup') {
+    host.innerHTML = renderSetup()
+  } else if (systemTab === 'runtimes') {
+    host.innerHTML = renderRuntimes()
+    drawRuntimeProgress()
+  } else if (systemTab === 'game') {
+    host.innerHTML = renderGameAndPaths()
+  } else {
+    host.innerHTML = renderConsole()
+    appendConsoleLines(logLines, true)
+    wireConsoleScroll()
+  }
+  updateChrome()
+}
+
+function renderFaq(): string {
+  return `
+    <div class="faq-shell">
+      <div class="faq-toolbar">
+        <div class="search-wrap faq-search-wrap">
+          <span class="search-icon">${icons.search}</span>
+          <input type="text" class="input" id="faq-search" value="${esc(faqSearch)}"
+            placeholder="Search by GPU (GTX 1060, RTX 2060, 4090), error (0x887A0005), Bestia, stutter, saves…"
+            autocomplete="off" spellcheck="false" aria-label="Search FAQ">
+          <button type="button" class="search-clear" id="faq-search-clear" data-action="clear-faq-search" aria-label="Clear FAQ search"${faqSearch ? '' : ' hidden'}>${icons.close}</button>
+        </div>
+        <div class="faq-pills" id="faq-pills" role="tablist" aria-label="FAQ categories">
+          ${FAQ_CATEGORIES.map(cat => {
+            const count =
+              cat.id === 'all' ? FAQ_ENTRIES.length : FAQ_ENTRIES.filter(e => e.category === cat.id).length
+            return `<button type="button" class="filter-pill" data-faq-cat="${cat.id}" aria-pressed="${faqCategory === cat.id}">
+              <span>${esc(cat.label)}</span><span class="filter-pill-count">${count}</span>
+            </button>`
+          }).join('')}
+        </div>
+      </div>
+      <div class="faq-list" id="faq-list"></div>
+    </div>`
+}
+
+function drawFaqList(): void {
+  const host = el('faq-list')
+  if (!host) return
+
+  const clearBtn = el<HTMLButtonElement>('faq-search-clear')
+  if (clearBtn) clearBtn.hidden = !faqSearch.trim()
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-faq-cat]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.faqCat === faqCategory))
+  }
+
+  const words = faqSearch.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const filtered = FAQ_ENTRIES.filter(entry => {
+    if (faqCategory !== 'all' && entry.category !== faqCategory) return false
+    if (!words.length) return true
+    const hay = [
+      entry.question,
+      entry.summary,
+      entry.badge ?? '',
+      ...entry.tags,
+      ...entry.paragraphs,
+      ...(entry.bullets ?? []),
+      entry.tip ?? '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return words.every(w => hay.includes(w))
+  })
+
+  if (!filtered.length) {
+    host.innerHTML = `<div class="empty-state">No FAQ articles match “${esc(faqSearch.trim())}”. Try searching a GPU model (e.g. <strong>GTX 1060</strong>, <strong>RTX 2060</strong>, <strong>RTX 4090</strong>), <strong>Bestia</strong>, <strong>stutter</strong>, or <strong>crash</strong>.</div>`
+    return
+  }
+
+  const autoOpenAll = words.length > 0 && filtered.length <= 4
+  host.innerHTML = filtered
+    .map(entry => {
+      const isOpen = autoOpenAll || openFaqIds.has(entry.id)
+      const bulletsHtml = entry.bullets?.length
+        ? `<ul class="faq-bullets">${entry.bullets.map(b => `<li>${esc(b)}</li>`).join('')}</ul>`
+        : ''
+      const tipHtml = entry.tip
+        ? `<div class="faq-tip"><strong>Pro tip:</strong> ${esc(entry.tip)}</div>`
+        : ''
+      const ctaHtml = entry.cta
+        ? `<div class="faq-cta-row"><button type="button" class="btn sm primary" data-action="${esc(entry.cta.action)}">${icons.arrowRight}<span>${esc(entry.cta.label)}</span></button></div>`
+        : ''
+      return `
+        <details class="ui-card faq-card" data-faq-id="${esc(entry.id)}"${isOpen ? ' open' : ''}>
+          <summary class="faq-summary">
+            <div class="faq-summary-copy">
+              <div class="faq-summary-title-row">
+                <h3 class="faq-question">${esc(entry.question)}</h3>
+                ${entry.badge ? `<span class="faq-badge">${esc(entry.badge)}</span>` : ''}
+              </div>
+              <p class="faq-sub">${esc(entry.summary)}</p>
+            </div>
+            <span class="chevron">${icons.chevron}</span>
+          </summary>
+          <div class="faq-body">
+            ${entry.paragraphs.map(p => `<p>${esc(p)}</p>`).join('')}
+            ${bulletsHtml}
+            ${tipHtml}
+            ${ctaHtml}
+          </div>
+        </details>`
+    })
+    .join('')
 }
 
 function syncSliderInPlace(key: string): void {
@@ -3277,6 +3813,14 @@ function syncSliderInPlace(key: string): void {
 function refreshSettingsViewPreservingFocus(): void {
   if (tab === 'Play') {
     updateQuickGraphics()
+    return
+  }
+  if (tab === 'System' && systemTab === 'game') {
+    drawSystemTabContent()
+    return
+  }
+  if (tab === 'Controls') {
+    drawControlsTabContent()
     return
   }
   if (tab !== 'Settings') return
@@ -3511,7 +4055,7 @@ function updateConsoleFilterCounts(): void {
   if (cAll) cAll.textContent = String(counts.all)
   if (cGame) cGame.textContent = String(counts.game)
   if (cShaders) cShaders.textContent = String(counts.shaders)
-  if (tab === 'Console') {
+  if (tab === 'System' && systemTab === 'console') {
     const meta = el('topbar-meta')
     if (meta) meta.textContent = getTopbarSubtitle()
   }
@@ -3585,14 +4129,14 @@ function appendConsoleLines(lines: StoredLogLine[], reset = false): void {
 
 async function refreshMods(): Promise<void> {
   modsLoading = true
-  if (tab === 'Mods') renderPane()
+  if (tab === 'Controls' && controlsTab === 'mods') drawControlsTabContent()
   try {
     modsInfo = await invoke<ModsInfo>('list_mods', { config })
   } catch (err) {
     setNotice(`Could not scan mods folder: ${String(err)}`, true)
   } finally {
     modsLoading = false
-    if (tab === 'Mods') renderPane()
+    if (tab === 'Controls' && controlsTab === 'mods') drawControlsTabContent()
   }
 }
 
@@ -3816,34 +4360,29 @@ function renderPane(): void {
   const pane = el('pane')
   if (!canvas || !pane) return
 
-  canvas.classList.toggle('is-console', tab === 'Console')
+  hideInfoPopover(true)
+  canvas.classList.toggle('is-console', tab === 'System' && systemTab === 'console')
   pane.setAttribute('aria-labelledby', 'tab-' + tab)
 
   switch (tab) {
     case 'Play':
       pane.innerHTML = renderPlay()
       break
-    case 'Setup':
-      pane.innerHTML = renderSetup()
-      break
     case 'Settings':
       pane.innerHTML = renderSettings()
       drawSettingsTabContent()
       break
-    case 'ExternalFG':
-      pane.innerHTML = renderExternalFg()
+    case 'Controls':
+      pane.innerHTML = renderControls()
+      drawControlsTabContent()
       break
-    case 'Mods':
-      pane.innerHTML = renderMods()
+    case 'System':
+      pane.innerHTML = renderSystem()
+      drawSystemTabContent()
       break
-    case 'Runtimes':
-      pane.innerHTML = renderRuntimes()
-      drawRuntimeProgress()
-      break
-    case 'Console':
-      pane.innerHTML = renderConsole()
-      appendConsoleLines(logLines, true)
-      wireConsoleScroll()
+    case 'FAQ':
+      pane.innerHTML = renderFaq()
+      drawFaqList()
       break
   }
 
@@ -3908,7 +4447,9 @@ async function refreshReady(): Promise<void> {
   } else if (tab === 'Play') {
     updateFactsBar()
     updateChrome()
-  } else if (tab === 'Settings' && (settingsTab === 'game' || settingsTab === 'advanced')) {
+  } else if (tab === 'System' && systemTab === 'game') {
+    drawSystemTabContent()
+  } else if (tab === 'Settings' && settingsTab === 'advanced') {
     drawSettingsTabContent()
     updateChrome()
   } else {
@@ -3975,9 +4516,10 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       packages = []
       runtimesChecked = false
       runtimeRequest++
-      void refreshRuntimes(tab === 'Runtimes')
+      void refreshRuntimes(tab === 'System' && systemTab === 'runtimes')
     }
     if (tab === 'Settings') drawSettingsTabContent()
+    if (tab === 'System' && systemTab === 'game') drawSystemTabContent()
     if (tab === 'Play') updateQuickGraphics()
     await refreshReady()
   } catch (error) {
@@ -4039,7 +4581,7 @@ async function stopProcess(): Promise<void> {
 async function refreshRuntimes(rerender = true): Promise<void> {
   const request = ++runtimeRequest
   runtimeLoading = true
-  if (rerender && tab === 'Runtimes') renderPane()
+  if (rerender && tab === 'System' && systemTab === 'runtimes') drawSystemTabContent()
   try {
     const next = await invoke<Package[]>('runtime_status', { larpExe: config.paths.larpExe })
     if (request === runtimeRequest) {
@@ -4051,7 +4593,7 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   } finally {
     if (request === runtimeRequest) {
       runtimeLoading = false
-      if (tab === 'Runtimes') renderPane()
+      if (tab === 'System' && systemTab === 'runtimes') drawSystemTabContent()
       else if (tab === 'Play') {
         updateQuickGraphics()
         updateFactsBar()
@@ -4089,7 +4631,7 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
-    if (tab === 'Runtimes') renderPane()
+    if (tab === 'System' && systemTab === 'runtimes') drawSystemTabContent()
     else if (tab === 'Play') {
       updateQuickGraphics()
       updateFactsBar()
@@ -4142,7 +4684,7 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
-    if (tab === 'Runtimes') renderPane()
+    if (tab === 'System' && systemTab === 'runtimes') drawSystemTabContent()
     else if (tab === 'Play') {
       updateQuickGraphics()
       updateFactsBar()
@@ -4255,34 +4797,35 @@ function applyBestPreset(): void {
   refreshSettingsViewPreservingFocus()
 }
 
-async function resetActiveSettingsTab(): Promise<void> {
-  if (settingsTab === 'keybinds') {
-    capturingBind = null
-    savingCount++
-    updateSyncPill()
-    try {
-      const payload = await invoke<BindingsPayload>('reset_bindings', {
-        bindingsPath: config.paths.bindings,
-        gameDir: config.paths.gameDir,
-      })
-      bindingsState = payload.bindings
-      bindingsPath = payload.path
-      bindingsExists = payload.exists
-      bindingsError = undefined
-      if (!config.paths.bindings && payload.path) {
-        config.paths.bindings = payload.path
-        await invoke<void>('save_config', { config })
-      }
-      drawSettingsTabContent()
-      flashSaved('Keybinds reset')
-    } catch (error) {
-      setNotice(error, true)
-    } finally {
-      savingCount = Math.max(0, savingCount - 1)
-      updateSyncPill()
+async function resetKeybinds(): Promise<void> {
+  capturingBind = null
+  savingCount++
+  updateSyncPill()
+  try {
+    const payload = await invoke<BindingsPayload>('reset_bindings', {
+      bindingsPath: config.paths.bindings,
+      gameDir: config.paths.gameDir,
+    })
+    bindingsState = payload.bindings
+    bindingsPath = payload.path
+    bindingsExists = payload.exists
+    bindingsError = undefined
+    if (!config.paths.bindings && payload.path) {
+      config.paths.bindings = payload.path
+      await invoke<void>('save_config', { config })
     }
-    return
+    if (tab === 'Controls' && controlsTab === 'keybinds') drawControlsTabContent()
+    flashSaved('Keybinds reset')
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    savingCount = Math.max(0, savingCount - 1)
+    updateSyncPill()
   }
+}
+
+async function resetActiveSettingsTab(): Promise<void> {
+  if (settingsTab === 'external_fg') return
 
   const resetKeys = (keys: string[]) => {
     let launchChanged = false
@@ -4350,7 +4893,7 @@ function recommendedPreset(): { console: string; texture: string } | null {
 async function refreshSetup(): Promise<void> {
   if (setupLoading) return
   setupLoading = true
-  if (tab === 'Setup') renderPane()
+  if (tab === 'System' && systemTab === 'setup') drawSystemTabContent()
   try {
     const [checks, saves] = await Promise.all([
       invoke<SetupCheck[]>('pc_checks', {
@@ -4368,22 +4911,18 @@ async function refreshSetup(): Promise<void> {
     setNotice(error, true)
   } finally {
     setupLoading = false
-    if (tab === 'Setup') renderPane()
+    if (tab === 'System' && systemTab === 'setup') drawSystemTabContent()
     updateSetupBadge()
   }
 }
 
 function updateSetupBadge(): void {
-  const badge = el('nav-badge-setup')
-  if (!badge) return
-  const problems = setupChecks.filter(c => c.status === 'bad' || c.status === 'warn').length
-  badge.hidden = problems === 0
-  badge.textContent = String(problems)
+  updateSystemBadges()
 }
 
 async function applySetupFix(id: string): Promise<boolean> {
   setupBusy = id
-  if (tab === 'Setup') renderPane()
+  if (tab === 'System' && systemTab === 'setup') drawSystemTabContent()
   try {
     if (id === 'preset') {
       const preset = recommendedPreset()
@@ -4594,6 +5133,7 @@ function renderSetup(): string {
 }
 
 function selectTab(next: Tab, focus = false): void {
+  hideInfoPopover(true)
   if (tab !== next) {
     tab = next
     if (notice && !notice.error) setNotice()
@@ -4601,9 +5141,11 @@ function selectTab(next: Tab, focus = false): void {
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
     if (tab === 'Settings' || tab === 'Play') void refreshSettings()
-    if (tab === 'Runtimes' && !runtimeBusy) void refreshRuntimes()
-    if (tab === 'Setup') void refreshSetup()
-    if (tab === 'Mods') void refreshMods()
+    if (tab === 'Controls' && controlsTab === 'mods') void refreshMods()
+    if (tab === 'System') {
+      if (systemTab === 'runtimes' && !runtimeBusy) void refreshRuntimes()
+      if (systemTab === 'setup') void refreshSetup()
+    }
   }
   if (focus) el('tab-' + next)?.focus()
 }
@@ -4617,12 +5159,41 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'dismiss-notice':
       setNotice()
       break
+    case 'close-popover':
+      hideInfoPopover(true)
+      break
     case 'notice-open-setup':
-      selectTab('Setup')
+    case 'faq-open-setup':
+      openSystemSubTab('setup')
+      break
+    case 'faq-open-runtimes':
+      openSystemSubTab('runtimes')
+      break
+    case 'faq-open-external-fg':
+      openGraphicsSubTab('external_fg')
+      break
+    case 'faq-open-mods':
+      openControlsSubTab('mods')
       break
     case 'notice-open-graphics':
-      settingsTab = 'graphics'
-      selectTab('Settings')
+    case 'faq-open-graphics':
+      openGraphicsSubTab('graphics')
+      break
+    case 'faq-open-play':
+      selectTab('Play')
+      break
+    case 'clear-faq-search': {
+      faqSearch = ''
+      const inp = el<HTMLInputElement>('faq-search')
+      if (inp) {
+        inp.value = ''
+        inp.focus()
+      }
+      drawFaqList()
+      break
+    }
+    case 'reset-keybinds':
+      await resetKeybinds()
       break
     case 'hero-play':
     case 'topbar-launch':
@@ -4633,7 +5204,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await stopProcess()
       break
     case 'rail-status':
-      if (process?.active || process?.failed) selectTab('Console')
+      if (process?.active || process?.failed) openSystemSubTab('console')
       else selectTab('Play')
       break
     case 'win-min':
@@ -4995,16 +5566,16 @@ function drawUpdateUi(): void {
     railBtn.disabled = updateChecking || updateInstalling
     railBtn.classList.toggle('has-update', Boolean(updateInfo?.updateAvailable))
     if (updateInstalling) {
-      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Updating…</span>`
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-ver">Sync</span>`
     } else if (updateChecking) {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
+      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">…</span>`
     } else if (updateInfo?.updateAvailable) {
       const latest = formatAllanVersion(updateInfo.latestVersion)
-      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${updateInfo.isHotfix ? `Hotfix v${esc(latest)}` : `Update v${esc(latest)}`}</span>`
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-ver">v${esc(latest)}</span>`
       railBtn.title = `Allan v${latest}${updateInfo.isHotfix ? ' hotfix' : ''} is available — click to download and install`
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `Allan v${version} — check GitHub (LadrilloEnBici/Allan) for updates`
+      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span>`
+      railBtn.title = `Allan v${version} — click to check GitHub (LadrilloEnBici/Allan) for updates`
     }
   }
 
@@ -5128,11 +5699,30 @@ function wireEvents(): void {
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
 
+    const infoBtn = target.closest<HTMLButtonElement>('.info-trigger')
+    if (infoBtn) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (popoverPinned && popoverAnchor === infoBtn) {
+        hideInfoPopover(true)
+      } else {
+        showInfoPopover(infoBtn, true)
+      }
+      return
+    }
+
+    if (popoverPinned && !target.closest('#info-popover')) {
+      hideInfoPopover(true)
+    }
+
     const button = target.closest<HTMLButtonElement>('button')
     if (!button) return
 
     try {
-      if (button.dataset.uiScale) {
+      if (button.dataset.uiMode) {
+        setUiMode(button.dataset.uiMode as UiMode)
+        return
+      } else if (button.dataset.uiScale) {
         writeUiScale(button.dataset.uiScale)
         for (const b of document.querySelectorAll<HTMLButtonElement>('[data-ui-scale]')) {
           b.setAttribute('aria-pressed', String(b.dataset.uiScale === button.dataset.uiScale))
@@ -5141,7 +5731,7 @@ function wireEvents(): void {
         return
       } else if (button.dataset.kbCancel) {
         capturingBind = null
-        drawSettingsTabContent()
+        drawControlsTabContent()
         return
       } else if (button.dataset.kbBindEsc) {
         commitCapturedKey('Esc')
@@ -5150,7 +5740,7 @@ function wireEvents(): void {
         const action = button.dataset.kbCapture
         const index = button.dataset.kbIndex !== undefined ? Number.parseInt(button.dataset.kbIndex, 10) : null
         capturingBind = { action, index: Number.isNaN(index as number) ? null : index }
-        drawSettingsTabContent()
+        drawControlsTabContent()
         return
       } else if (button.dataset.kbRemove && button.dataset.kbIndex !== undefined && bindingsState) {
         const action = button.dataset.kbRemove
@@ -5159,30 +5749,31 @@ function wireEvents(): void {
         if (idx >= 0 && idx < list.length) {
           list.splice(idx, 1)
           bindingsState.keys[action] = list
-          drawSettingsTabContent()
+          drawControlsTabContent()
           void persistBindings('Keybind removed')
         }
         return
       } else if (button.dataset.kbSprint && bindingsState) {
         bindingsState.sprintMode = button.dataset.kbSprint as SprintMode
-        drawSettingsTabContent()
+        drawControlsTabContent()
         void persistBindings('Sprint mode saved')
         return
       } else if (button.dataset.kbPrompts && bindingsState) {
         bindingsState.prompts = button.dataset.kbPrompts as PromptStyle
-        drawSettingsTabContent()
+        drawControlsTabContent()
         void persistBindings('Button prompts saved')
         return
       } else if (button.dataset.kbAutocenter && bindingsState) {
         bindingsState.vehicleAutoCenter = button.dataset.kbAutocenter as AutoCenterMode
-        drawSettingsTabContent()
+        drawControlsTabContent()
         void persistBindings('Vehicle auto-center saved')
         return
       } else if (button.dataset.jumpSettings) {
-        capturingBind = null
-        search = ''
-        settingsTab = button.dataset.jumpSettings as SettingsTab
-        selectTab('Settings')
+        openGraphicsSubTab(button.dataset.jumpSettings as SettingsTab)
+      } else if (button.dataset.jumpControls) {
+        openControlsSubTab(button.dataset.jumpControls as ControlsTab)
+      } else if (button.dataset.jumpSystem) {
+        openSystemSubTab(button.dataset.jumpSystem as SystemTab)
       } else if (button.dataset.tab) {
         capturingBind = null
         selectTab(button.dataset.tab as Tab)
@@ -5192,11 +5783,21 @@ function wireEvents(): void {
           search = ''
           const inp = el<HTMLInputElement>('setting-search')
           if (inp) inp.value = ''
+          const g = el<HTMLInputElement>('global-search')
+          if (g) g.value = ''
         }
         settingsTab = button.dataset.settingsTab as SettingsTab
         drawSettingsTabContent()
+        updateChrome()
         const canvas = el('canvas')
         if (canvas) canvas.scrollTop = 0
+      } else if (button.dataset.controlsTab) {
+        openControlsSubTab(button.dataset.controlsTab as ControlsTab)
+      } else if (button.dataset.systemTab) {
+        openSystemSubTab(button.dataset.systemTab as SystemTab)
+      } else if (button.dataset.faqCat) {
+        faqCategory = button.dataset.faqCat as FaqCategoryId
+        drawFaqList()
       } else if (button.dataset.action) {
         await runAction(button.dataset.action, button)
       } else if (button.dataset.pick) {
@@ -5260,14 +5861,15 @@ function wireEvents(): void {
       refreshSettingsViewPreservingFocus()
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
-      if (tab === 'ExternalFG' || tab === 'Mods') renderPane()
+      if (tab === 'Settings' && settingsTab === 'external_fg') drawSettingsTabContent()
+      else if (tab === 'Controls' && controlsTab === 'mods') drawControlsTabContent()
     } else if (target.dataset.modToggle) {
       const fileName = target.dataset.modToggle
       const enable = (target as HTMLInputElement).checked
       void invoke<ModsInfo>('toggle_mod', { config, fileName, enable })
         .then(updated => {
           modsInfo = updated
-          renderPane()
+          drawControlsTabContent()
           setNotice(`${enable ? 'Enabled' : 'Disabled'} ${fileName}.`)
         })
         .catch(err => {
@@ -5294,7 +5896,7 @@ function wireEvents(): void {
           key === 'aimSensitivity'
             ? Math.min(0.05, Math.max(0.00005, parsed))
             : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
+        drawControlsTabContent()
         void persistBindings('Sensitivity saved')
       } else {
         target.value = String(bindingsState[key])
@@ -5305,9 +5907,14 @@ function wireEvents(): void {
   app.addEventListener('input', event => {
     const target = event.target as HTMLInputElement
 
-    if (target.id === 'setting-search') {
+    if (target.id === 'faq-search') {
+      faqSearch = target.value
+      drawFaqList()
+    } else if (target.id === 'setting-search') {
       if (!search.trim()) untestedOpen = !!el<HTMLDetailsElement>('advanced-disclosure')?.open
       search = target.value
+      const g = el<HTMLInputElement>('global-search')
+      if (g && g.value !== search) g.value = search
       const caret = target.selectionStart
       drawSettingsTabContent()
       const nextInp = el<HTMLInputElement>('setting-search')
@@ -5368,13 +5975,55 @@ function wireEvents(): void {
           key === 'aimSensitivity'
             ? Math.min(0.05, Math.max(0.00005, parsed))
             : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
+        drawControlsTabContent()
         void persistBindings('Sensitivity saved')
       } else {
         target.value = String(bindingsState[key])
       }
     }
   })
+
+  /* Hover-safe floating `!` info popover delegation */
+  app.addEventListener('mouseover', event => {
+    const target = event.target as HTMLElement | null
+    if (!target) return
+    if (target.closest('#info-popover')) {
+      window.clearTimeout(popoverHideTimer)
+      return
+    }
+    const trigger = target.closest<HTMLButtonElement>('.info-trigger')
+    if (!trigger) return
+    if (popoverPinned && popoverAnchor === trigger) return
+    window.clearTimeout(popoverHideTimer)
+    window.clearTimeout(popoverShowTimer)
+    popoverShowTimer = window.setTimeout(() => {
+      if (!popoverPinned) showInfoPopover(trigger, false)
+    }, 150)
+  })
+
+  app.addEventListener('mouseout', event => {
+    const target = event.target as HTMLElement | null
+    const related = event.relatedTarget as HTMLElement | null
+    if (!target) return
+    if (target.closest('.info-trigger') || target.closest('#info-popover')) {
+      if (related && (related.closest('.info-trigger') || related.closest('#info-popover'))) return
+      window.clearTimeout(popoverShowTimer)
+      if (!popoverPinned) {
+        window.clearTimeout(popoverHideTimer)
+        popoverHideTimer = window.setTimeout(() => hideInfoPopover(false), 180)
+      }
+    }
+  })
+
+  app.addEventListener(
+    'scroll',
+    () => {
+      if (!popoverAnchor) return
+      if (popoverPinned) positionInfoPopover(popoverAnchor)
+      else hideInfoPopover(true)
+    },
+    true,
+  )
 
   app.addEventListener(
     'toggle',
@@ -5384,6 +6033,9 @@ function wireEvents(): void {
         untestedOpen = (target as HTMLDetailsElement).open
       } else if (target.id === 'kb-look-disclosure') {
         lookKeysOpen = (target as HTMLDetailsElement).open
+      } else if (target instanceof HTMLDetailsElement && target.dataset.faqId) {
+        if (target.open) openFaqIds.add(target.dataset.faqId)
+        else openFaqIds.delete(target.dataset.faqId)
       }
     },
     true,
@@ -5392,12 +6044,15 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
+      if (event.key === 'Escape' && popoverAnchor) {
+        hideInfoPopover(true)
+      }
       if (capturingBind) {
         event.preventDefault()
         event.stopPropagation()
         if (event.key === 'Escape') {
           capturingBind = null
-          drawSettingsTabContent()
+          drawControlsTabContent()
           return
         }
         const token = domKeyToToken(event)
@@ -5619,54 +6274,33 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="Allan">
+          <div class="wordmark" data-tauri-drag-region aria-label="Allan" title="Allan — GTA VI Runtime">
             <img class="wordmark-mark" src="${allanMark}" alt="Allan" draggable="false" data-tauri-drag-region />
-            <div class="wordmark-meta" data-tauri-drag-region>
-              <span class="wordmark-name" data-tauri-drag-region>Allan</span>
-              <span class="wordmark-sub" data-tauri-drag-region>GTA VI Runtime</span>
-            </div>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
               item => `
               <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
-                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
-                ${item.icon}
-                <span class="nav-label">${item.label}</span>
-                <span class="nav-meta">
-                  ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
-                  ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-                  ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
+                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}" title="${esc(item.label)}">
+                <span class="nav-icon-pill">
+                  ${item.icon}
+                  ${item.id === 'System' ? '<span class="nav-pill" id="nav-badge-system" hidden>0</span>' : ''}
+                  ${item.id === 'System' ? '<span class="dot live nav-live-dot" id="nav-dot-system" hidden></span>' : ''}
                 </span>
+                <span class="nav-label">${item.label}</span>
               </button>`,
             ).join('')}
           </nav>
           <div class="rail-footer">
             <div class="rail-progress-card" id="rail-progress-card" hidden>
-              <div class="rail-progress-head">
-                <span class="rail-progress-label" id="rail-progress-label">Preparing shaders…</span>
-                <span class="rail-progress-pct" id="rail-progress-pct">0%</span>
-              </div>
+              <span class="rail-progress-pct" id="rail-progress-pct">0%</span>
               <div class="rail-progress-bar">
                 <div class="rail-progress-fill" id="rail-progress-fill" style="width:0%"></div>
               </div>
             </div>
-            <div class="rail-status-card">
-              <div class="rail-status-heading">System Status</div>
-              <div class="rail-status-row">
-                <span class="status-dot is-ok" id="rail-engine-dot"></span>
-                <span class="rail-status-name" id="rail-engine-label">Engine allan.exe</span>
-              </div>
-              <div class="rail-status-row">
-                <span class="status-dot is-ok"></span>
-                <span class="rail-status-name" id="rail-launcher-ver">Launcher</span>
-                <span class="rail-status-tag">FAT LTO</span>
-              </div>
-              <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
-                <span class="rail-update-ver">v49</span>
-                <span class="rail-update-label">Check updates</span>
-              </button>
-            </div>
+            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
+              <span class="rail-update-ver">v56</span>
+            </button>
           </div>
         </aside>
 
@@ -5675,10 +6309,14 @@ function mountShell(): void {
             <label class="global-search-wrap" for="global-search">
               ${icons.search}
               <input id="global-search" class="global-search-input" type="search"
-                placeholder="Search settings, resolution, FG, shadows…" autocomplete="off" spellcheck="false" />
+                placeholder="Search any setting (Simple &amp; Advanced)…" autocomplete="off" spellcheck="false" />
               <kbd class="global-search-kbd">Ctrl K</kbd>
             </label>
             <div class="top-utility-actions">
+              <div class="ui-mode-switch" id="ui-mode-toggle" role="radiogroup" aria-label="Interface complexity">
+                <button type="button" class="ui-mode-btn" data-ui-mode="simple" aria-pressed="${uiMode === 'simple'}" title="Show essential everyday controls only">Simple</button>
+                <button type="button" class="ui-mode-btn" data-ui-mode="advanced" aria-pressed="${uiMode === 'advanced'}" title="Show GPU Lab, RT Boosters, VRAM Offload &amp; Engine Overrides">Advanced</button>
+              </div>
               <button type="button" class="util-icon-btn" data-action="open-logs" title="Open Logs Folder" aria-label="Open Logs Folder">${icons.folder}</button>
               <button type="button" class="util-btn" data-process="shaders" title="Translate and cache shaders ahead of play">
                 ${icons.shaders}<span>Prepare Shaders</span>
@@ -5698,6 +6336,8 @@ function mountShell(): void {
           </main>
         </div>
       </div>
+
+      <div class="info-popover" id="info-popover" role="dialog" aria-label="Setting help" hidden></div>
 
       <footer class="actionbar">
         <button type="button" class="foot-status" data-action="rail-status" title="Show details">
@@ -5776,12 +6416,12 @@ async function main(): Promise<void> {
         logLines.splice(0, logLines.length - MAX_LOG_LINES)
       }
       updateConsoleFilterCounts()
-      if (tab === 'Console') appendConsoleLines(stamped)
+      if (tab === 'System' && systemTab === 'console') appendConsoleLines(stamped)
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {
       runtimeProgress = payload
       updateTopbarLiveChip()
-      if (tab === 'Runtimes') drawRuntimeProgress()
+      if (tab === 'System' && systemTab === 'runtimes') drawRuntimeProgress()
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       updateProgress = payload
@@ -5797,7 +6437,7 @@ async function main(): Promise<void> {
     if (tab !== 'Settings' && search.trim().length > 0) {
       selectTab('Settings')
     } else if (tab === 'Settings') {
-      renderPane()
+      drawSettingsTabContent()
     }
     const inlineSearch = el<HTMLInputElement>('setting-search')
     if (inlineSearch && inlineSearch.value !== search) {
@@ -5810,6 +6450,7 @@ async function main(): Promise<void> {
   window.addEventListener('resize', () => {
     void syncWindowMaxState()
     void applyUiScale()
+    if (popoverAnchor) positionInfoPopover(popoverAnchor)
   })
 
   if (boot.notice) {
@@ -5836,7 +6477,7 @@ async function main(): Promise<void> {
   } catch {
     // No storage: skip the first-run jump.
   }
-  if (!setupSeen) selectTab('Setup')
+  if (!setupSeen) openSystemSubTab('setup')
   else void refreshSetup()
 
   void invoke<Hardware>('hardware_info')

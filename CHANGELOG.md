@@ -1,5 +1,15 @@
 # Changelog
 
+## 56.0.0 — Launcher Material Design 3 UI/UX Overhaul (Navigation Rail, Simple/Advanced Switch, `!` Help Popovers & Searchable GPU FAQ)
+
+- **Material Design 3 Navigation Rail (`80px` compact rail, +144 px workspace width)**: consolidates the sidebar into 5 clean icon + label destinations (`Play`, `Graphics`, `Controls`, `System`, `FAQ`) with pill active indicators, a unified System alert badge, and a compact version/updater footer.
+  - **`Graphics`**: `Graphics`, `Upscaling & FG`, `External FG`, and `Advanced` (when Advanced mode is active).
+  - **`Controls`**: `Keybinds & DualSense` and `Mods`.
+  - **`System`**: `PC Setup`, `Runtimes`, `Game & Paths`, and `Console & Logs`.
+- **Global `Simple | Advanced` Top-Bar Switch (`localStorage` `allan.uiMode`)**: defaults to `Simple` to keep everyday controls crisp and uncluttered while hiding GPU Lab, RT Boosters, Alternative FG Bridges, and raw engine overrides until `Advanced` is toggled ON. Global search (`Ctrl+K`) always searches every setting across both modes and tags Advanced-only matches with an `Advanced` badge.
+- **Left-Side `!` Contextual Help Popovers & 1-Line Setting Rows**: replaces bulky multi-line setting paragraphs with single-line scannable rows (`[!] Label [impact pills] ... [control]`). Hovering or clicking the circular `!` button opens a smart viewport-clamped floating overlay showing **What it does**, **How it helps**, **Recommended for**, live hardware impact badges, and locked-setting explanations.
+- **Dedicated Searchable `FAQ & GPU Guide` View (`launcher/src/faq.ts`)**: 21 curated player guides organized into 7 filterable categories with instant keyword/GPU/error-code search (covering **GTX 1060 6 GB / 1660 / RX 580**, **RTX 2060–4060 / RX 6600–7600 8 GB**, **RTX 4070 Ti–5090 / RX 7900–9070 12–32 GB**, gaming laptops & Dual-GPU External FG, Bestia 1–3 profiles, Hybrid Zero-RT 2.0, stutter & city FPS, crash fixes, and controls/saves/mods) with 1-click navigation CTAs.
+
 ## 55.0.0 — Allan Hybrid Zero-RT 2.0 (Radiance Cascades v2 + Glossy SSR + Contact Shadows), Bestia 1/2/3 Profiles, DXIL Turbo Compiler & Ray Reconstruction Denoiser Bypass
 
 - **Unique to Allan — Allan Hybrid Zero-RT 2.0 (`LARP_RT_BYPASS=hybrid_zero_rt|hybrid_rt_shadows`, live in `F10`, `crates/larp-gpu/src/radiance_cascades.rs`, `rt_throttle.rs`)**: upgrades Allan's native D3D12 compute GI pipeline to a 5-pass engine (~1.2–1.5 ms total, reclaiming ~18–22 ms of hardware RT cost on Gen-1 Turing / 8 GB GPUs):
