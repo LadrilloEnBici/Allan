@@ -203,6 +203,9 @@ struct Interface {
 
 /// The usable file for program `hash` of `stage`.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
+    if larp_shader::emit::rr_rt_blend_excluded_hashes().contains(&hash) {
+        return None;
+    }
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     files().get(&(ReplacementHash::parse(hash)?, stage))
 }

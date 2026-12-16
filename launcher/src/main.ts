@@ -722,6 +722,9 @@ function formatProfileSnapshot(): string {
     'series-s-1660-rt': '1660 RT',
     'series-s-bandaid': 'Bandaid CPU',
     'series-x': 'Series X',
+    'bestia-1': 'Bestia 1',
+    'bestia-2': 'Bestia 2',
+    'bestia-3': 'Bestia 3',
   }
   parts.push(consoleMap[config.launch.console] ?? config.launch.console)
   parts.push(config.launch.resolution === 'default' ? 'Auto Res' : config.launch.resolution.replace('x', '×'))
@@ -1344,7 +1347,10 @@ function isSeriesS(): boolean {
     config.launch.console === 'series-s' ||
     config.launch.console === 'series-s-1660' ||
     config.launch.console === 'series-s-1660-rt' ||
-    config.launch.console === 'series-s-bandaid'
+    config.launch.console === 'series-s-bandaid' ||
+    config.launch.console === 'bestia-1' ||
+    config.launch.console === 'bestia-2' ||
+    config.launch.console === 'bestia-3'
   )
 }
 
@@ -1736,13 +1742,16 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Console profile',
-        'Lean Series S presets (1660 RT keeps hardware RT on; 1660 No-RT turns RT off) or Series X.',
+        'Console & 1660 presets plus Bestia 1 (RT Turbo + RR), Bestia 2 (Hybrid Zero-RT 2.0 + SSR), and Bestia 3 (Max FPS Overdrive).',
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
           { value: 'series-s-1660', label: '1660 No-RT' },
           { value: 'series-s-1660-rt', label: '1660 RT' },
           { value: 'series-s-bandaid', label: 'Bandaid CPU' },
           { value: 'series-x', label: 'Series X' },
+          { value: 'bestia-1', label: 'Bestia 1' },
+          { value: 'bestia-2', label: 'Bestia 2' },
+          { value: 'bestia-3', label: 'Bestia 3' },
         ]),
         renderImpactBadges('console', config.launch.console),
       )}
@@ -1814,9 +1823,15 @@ function renderPlaySummaryStrip(): string {
         ? '1660 RT On (S)'
         : config.launch.console === 'series-s-bandaid'
           ? 'Bandaid CPU (S)'
-          : config.launch.console === 'series-x'
-            ? 'Series X'
-            : 'Series S'
+          : config.launch.console === 'bestia-1'
+            ? 'Bestia 1 (RT+RR)'
+            : config.launch.console === 'bestia-2'
+              ? 'Bestia 2 (Zero-RT 2.0)'
+              : config.launch.console === 'bestia-3'
+                ? 'Bestia 3 (Max FPS)'
+                : config.launch.console === 'series-x'
+                  ? 'Series X'
+                  : 'Series S'
 
   const res = config.launch.resolution
   const up = settingValue('upscaler')

@@ -389,6 +389,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     ctx_flags & DEPTH_INVERTED != 0,
                     ctx_flags & 1 != 0,
                     title.pre_exposure,
+                    title.fov,
                 )
             } else {
                 None

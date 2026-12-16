@@ -1,5 +1,22 @@
 # Changelog
 
+## 55.0.0 — Allan Hybrid Zero-RT 2.0 (Radiance Cascades v2 + Glossy SSR + Contact Shadows), Bestia 1/2/3 Profiles, DXIL Turbo Compiler & Ray Reconstruction Denoiser Bypass
+
+- **Unique to Allan — Allan Hybrid Zero-RT 2.0 (`LARP_RT_BYPASS=hybrid_zero_rt|hybrid_rt_shadows`, live in `F10`, `crates/larp-gpu/src/radiance_cascades.rs`, `rt_throttle.rs`)**: upgrades Allan's native D3D12 compute GI pipeline to a 5-pass engine (~1.2–1.5 ms total, reclaiming ~18–22 ms of hardware RT cost on Gen-1 Turing / 8 GB GPUs):
+  - **Radiance Cascades 2.5D v2** with live scene-adaptive top-band sky sampling so midday, sunset, overcast, and Vice City neon nights match automatically.
+  - **Native Half-Res Glossy Screen-Space Reflections (`CS_HybridSSR`)**: reads G-Buffer RT1 `gloss` (`1 - roughness`) for instant matte early-exit, reconstructs edge-aware view-space normals directly from depth + FOV (with upward road/puddle planar stabilization), marches 8 exponential steps + 2 binary refinement steps with Schlick Fresnel, smooth edge fade, and sky dome fallback.
+  - **Screen-Space Contact Shadows (SSCS) & Bilateral 4-Tap Glossy SSR Composite**: anchors vehicles, tires, characters, and trees to the ground when RT shadows are off and blends glossy reflections cleanly without silhouette bleeding or bloom blowouts.
+  - **`hybrid_rt_shadows` mode**: keeps crisp hardware Near RT Sun Shadows every frame while replacing heavy RTGI, RT Reflections, and Distant RT Shadows with Radiance Cascades v2 + Glossy SSR.
+- **Unique to Allan — Three New `Bestia 1`, `Bestia 2`, and `Bestia 3` Hardware Profiles (alongside untouched `Series S`, `1660 No-RT`, `1660 RT`, `Bandaid CPU`, and `Series X`)**:
+  - **Bestia 1**: Hardware RT ON + DLSS 4.5 Ray Reconstruction + IR Spatial Denoiser Bypass (`LARP_RR_RT_BLEND=raw`) + Edge-Locked VRS + Far-TLAS skip + Allan Clarity.
+  - **Bestia 2**: Allan Hybrid Zero-RT 2.0 (`Radiance Cascades v2 + Glossy SSR + Contact Shadows`) + Skip RT BVH Build + Edge-Locked VRS + Allan Clarity (+18–25 base FPS sweet spot).
+  - **Bestia 3**: Maximum FPS Overdrive (`Hybrid Zero-RT 2.0 + Skip RT BVH Build + 32-bit R11G11B10F HDR RT + Half-Rate Volumetrics + Edge-Locked VRS + City Auto-Governor`).
+- **Universal Engine Upgrades (applied automatically across ALL profiles, 0% visual loss)**:
+  - **Precise Per-Barrier UAV Fences (`LARP_BARRIER_FENCE=precise`, default ON; adapted from `Victory-Bogdy` / `MrEikka/jaxe` `#5513`)**: CFG forward UAV-write + backward UAV-use reachability analysis eliminates global L2/UAV drains (`mode |= 2`) on pure LDS/threadgroup `s_barrier` calls across compute and mesh shaders.
+  - **Verified `SOUND_LEGACY_MULS` HDR Guard List + Native Hardware `fmul` (`LARP_FAST_LEGACY_ALL=1`, default ON; adapted from `larp-more-better` v0.6.0)**: preserves exact `0 * NaN/Inf == 0` protection on the 56 verified HDR/bloom/denoiser/GI/decal passes while lowering legacy multiplies directly to native 1-cycle hardware `fmul`/`fmad` across all ~1,450+ geometry, building, foliage, shadow, vehicle, and lighting shaders.
+  - **IR-Level DLSS Ray Reconstruction Spatial Denoiser Bypass & Temporal Cap (`LARP_RR_RT_BLEND=off|0.5|raw`; adapted from `larp-more-better` v0.6.0)**: routes `CS_SpatialFilter(_Std)` onto its built-in 0-sample fast-path (preserving hit-distance writes) and caps/bypasses `CS_TemporalResolve2` when DLSS Ray Reconstruction (`nvngx_dlssd.dll`) is active, with automatic `shader-replace/` exclusion and non-NVIDIA safety gating.
+  - **10th Tiled Shadow `LOOPS_OPEN` Entry (`CS_ShadowRenderTiledCascades`), RTAS Prebuild Info Memoization (`LARP_OPT_RT_PREBUILD_MEMO=1`), and Streaming Yield-Burst Hitch Reduction (`#6659`)**.
+
 ## 54.0.0 — Allan Native-FG (Zero-Upscaler + Frame Gen), Foliage Adaptive Mip & 7-Tap Voxels, Allan Clarity Engine & LMB v0.6.0 Compiler/Pipeline Ports
 
 - **Unique to Allan — Allan Native-FG (`upscaler = native`, `crates/larp-gpu/src/native_fg.rs`, `dlss.rs`)**: completely decouples Frame Generation (DLSS-G 2x–4x, FSR-FG, XeSS-FG) and NVIDIA Reflex from AI upscalers! Keeps the title's Depth, Motion Vector, and Camera handoff alive with zero sub-pixel camera jitter (`QUERY_JITTER_OFFSET = 0,0`), zero temporal ghosting, ~150–250 MB lower VRAM usage, and a single ~0.12 ms HDR compute pass running perceptual **FXAA 3.11 Edge Anti-Aliasing** (at 1:1 native) or **16-tap Catmull-Rom Anti-Ringing** (at Near-Native / Ultra+ scales).

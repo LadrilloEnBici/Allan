@@ -84,6 +84,7 @@ export interface LaunchOptions {
   rtBypass: string
   rtBypassGiIntensity: number
   rtBypassHdrClamp: number
+  rrRtBlend: string
   skipRtBuild: boolean
   neuralDenoiser: boolean
   vrsMode: string

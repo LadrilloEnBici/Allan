@@ -3326,6 +3326,81 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     Some(job)
 }
 
+/// Whether RTAS `GetRaytracingAccelerationStructurePrebuildInfo` calls are memoized
+/// by geometry shape (`LARP_OPT_RT_PREBUILD_MEMO`, default ON; adapted from LMB v0.6.0 GPL-3.0).
+fn opt_rt_prebuild_memo() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_OPT_RT_PREBUILD_MEMO").ok().is_none_or(|v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct PrebuildKey {
+    as_type: i32,
+    flags: i32,
+    num_descs: u32,
+    /// Per-geometry shape: (type, flags, index_fmt, vertex_fmt, index_count, vertex_count, vertex_stride, has_transform, has_index_buf)
+    geoms: Vec<(i32, i32, i32, i32, u32, u32, u64, bool, bool)>,
+}
+
+const PREBUILD_MEMO_CAP: usize = 8192;
+
+fn query_prebuild_info(
+    device: &ID3D12Device5,
+    inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+    geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC],
+) -> D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO {
+    let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    if !opt_rt_prebuild_memo() || geometries.len() > 64 {
+        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
+        return info;
+    }
+    let key = PrebuildKey {
+        as_type: inputs.Type.0,
+        flags: inputs.Flags.0,
+        num_descs: inputs.NumDescs,
+        geoms: geometries
+            .iter()
+            .map(|g| {
+                // SAFETY: all Allan RT geometries are triangle descriptors.
+                let t = unsafe { &g.Anonymous.Triangles };
+                (
+                    g.Type.0,
+                    g.Flags.0,
+                    t.IndexFormat.0,
+                    t.VertexFormat.0,
+                    t.IndexCount,
+                    t.VertexCount,
+                    t.VertexBuffer.StrideInBytes,
+                    t.Transform3x4 != 0,
+                    t.IndexBuffer != 0,
+                )
+            })
+            .collect(),
+    };
+    static CACHE: OnceLock<Mutex<HashMap<PrebuildKey, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(256)));
+    if let Ok(guard) = cache.lock()
+        && let Some(&hit) = guard.get(&key)
+    {
+        return hit;
+    }
+    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= PREBUILD_MEMO_CAP {
+            guard.clear();
+        }
+        guard.insert(key, info);
+    }
+    info
+}
+
 /// The host's sizes of `job` built in full (an update's scratch beside them), into
 /// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
 /// build sets later (transforms, decoded indices and positions, the instances) present.
@@ -3343,8 +3418,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
     }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
     let inputs = host_inputs(job.top, job.rehydrate, job.flags & !0x20, job.count, &geometries, instances);
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    job.info = query_prebuild_info(&ready.device, &inputs, &geometries);
 }
 
 thread_local! {
@@ -3886,9 +3960,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
         }
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
         let inputs = host_inputs(h.top, false, h.flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+        let info = query_prebuild_info(&ready.device, &inputs, &geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {

@@ -252,6 +252,149 @@ const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
 // that the other programs' translations stay as they are.
 const IDLE_LDS_READS: &[u64] = include!("by_hash/idle_lds_reads.rs");
 
+/// Opaque RT reflection denoiser shaders (`LARP_RR_RT_BLEND`, adapted from LMB v0.6.0 GPL-3.0).
+const RT_OPAQUE: [u64; 3] = include!("by_hash/rt_opaque.rs");
+pub const RT_OPAQUE_TEMPORAL_RESOLVE: u64 = RT_OPAQUE[0];
+pub const RT_OPAQUE_SPATIAL_FILTER_STD: u64 = RT_OPAQUE[1];
+pub const RT_OPAQUE_SPATIAL_FILTER: u64 = RT_OPAQUE[2];
+
+const RR_TEMPORAL_TAG: u64 = 12;
+const RR_SPATIAL_TAG: u64 = 13;
+
+/// Parses `LARP_RR_RT_BLEND`:
+/// - `"0"` / `"raw"` / `"bypass"` -> `Some(0.0)` (1-frame raw temporal resolve + spatial filter bypass)
+/// - numeric `0.0..0.999` (e.g. `"0.5"`, `"0.75"`) -> `Some(cap)` (caps temporal history weight)
+/// - unset / `"1"` / `"off"` -> `None` (keeps game's denoiser untouched)
+pub fn parse_rr_rt_blend(value: Option<&str>) -> Option<f32> {
+    let raw = value?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    if raw.eq_ignore_ascii_case("raw") || raw.eq_ignore_ascii_case("bypass") {
+        return Some(0.0);
+    }
+    raw.parse::<f32>()
+        .ok()
+        .filter(|c| c.is_finite() && *c < 0.999)
+        .map(|c| c.clamp(0.0, 0.99))
+}
+
+static RR_SHADER_GATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Latches whether DLSS Ray Reconstruction is active for shader translation.
+pub fn latch_rr_shader_gate(active: bool) -> bool {
+    *RR_SHADER_GATE.get_or_init(|| active)
+}
+
+pub fn rr_shader_gate() -> bool {
+    RR_SHADER_GATE.get().copied().unwrap_or(false)
+}
+
+fn rr_rt_blend_env() -> Option<f32> {
+    static CAP: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| parse_rr_rt_blend(std::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
+}
+
+pub fn rr_rt_blend_for(env_cap: Option<f32>, rr_on: bool) -> Option<f32> {
+    if rr_on { env_cap } else { None }
+}
+
+fn rr_rt_blend() -> Option<f32> {
+    rr_rt_blend_for(rr_rt_blend_env(), rr_shader_gate())
+}
+
+pub(super) fn rt_temporal_blend_cap(c: &Container) -> Option<f32> {
+    rt_temporal_blend_cap_of(hash(c))
+}
+
+fn rt_temporal_blend_cap_for(h: u64, cap: Option<f32>) -> Option<f32> {
+    (h == RT_OPAQUE_TEMPORAL_RESOLVE).then_some(cap).flatten()
+}
+
+fn rt_temporal_blend_cap_of(h: u64) -> Option<f32> {
+    rt_temporal_blend_cap_for(h, rr_rt_blend())
+}
+
+pub(super) fn rt_spatial_filter_bypass(c: &Container) -> bool {
+    rt_spatial_filter_bypass_of(hash(c))
+}
+
+fn rt_spatial_filter_bypass_for(h: u64, cap: Option<f32>) -> bool {
+    matches!(h, RT_OPAQUE_SPATIAL_FILTER_STD | RT_OPAQUE_SPATIAL_FILTER)
+        && cap.is_some_and(|c| c <= 0.0)
+}
+
+fn rt_spatial_filter_bypass_of(h: u64) -> bool {
+    rt_spatial_filter_bypass_for(h, rr_rt_blend())
+}
+
+const fn hex16(h: u64) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        let nibble = ((h >> (60 - 4 * i)) & 0xf) as u8;
+        out[i] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+        i += 1;
+    }
+    out
+}
+
+const fn ascii(bytes: &'static [u8; 16]) -> &'static str {
+    match core::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => panic!("hex digits are ascii"),
+    }
+}
+
+static RT_OPAQUE_HEX_BYTES: [[u8; 16]; 3] = [hex16(RT_OPAQUE[0]), hex16(RT_OPAQUE[1]), hex16(RT_OPAQUE[2])];
+static RT_OPAQUE_HEX: [&str; 3] = [
+    ascii(&RT_OPAQUE_HEX_BYTES[0]),
+    ascii(&RT_OPAQUE_HEX_BYTES[1]),
+    ascii(&RT_OPAQUE_HEX_BYTES[2]),
+];
+
+/// Shader hashes that `shader-replace/` MUST skip for a given `LARP_RR_RT_BLEND` cap so
+/// the IR-level denoiser bypass runs instead of any pre-baked non-bypassed replacement `.dxil`.
+pub fn rr_rt_blend_excluded_hashes_for(cap: Option<f32>) -> &'static [&'static str] {
+    match cap {
+        Some(c) if c <= 0.0 => &RT_OPAQUE_HEX,
+        Some(_) => &RT_OPAQUE_HEX[..1],
+        None => &[],
+    }
+}
+
+/// Active `shader-replace/` exclusions for the current `LARP_RR_RT_BLEND` setting.
+pub fn rr_rt_blend_excluded_hashes() -> &'static [&'static str] {
+    rr_rt_blend_excluded_hashes_for(rr_rt_blend())
+}
+
+fn feed_rr_rt_blend(h: u64, cap: Option<f32>, f: &mut Feed) -> bool {
+    let mut any = false;
+    if h == RT_OPAQUE_TEMPORAL_RESOLVE
+        && let Some(c) = cap
+    {
+        f.u64(RR_TEMPORAL_TAG);
+        f.u32(c.to_bits());
+        any = true;
+    }
+    if matches!(h, RT_OPAQUE_SPATIAL_FILTER_STD | RT_OPAQUE_SPATIAL_FILTER)
+        && cap.is_some_and(|c| c <= 0.0)
+    {
+        f.u64(RR_SPATIAL_TAG);
+        any = true;
+    }
+    any
+}
+
+/// Programs whose legacy multiplies MUST keep exact `0 * NaN/Inf == 0` guards
+/// (HDR RT reflection/lighting denoisers, bloom, corona, screen probes, final gather, decals).
+const SOUND_LEGACY_MULS: &[u64] = include!("by_hash/sound_legacy_muls.rs");
+
+/// Whether the program in `c` is in [`SOUND_LEGACY_MULS`].
+pub(super) fn sound_legacy_muls(c: &Container) -> bool {
+    SOUND_LEGACY_MULS.contains(&hash(c))
+}
+
 /// Whether the program in `c` is one of [`IDLE_LDS_READS`].
 pub(super) fn idle_lds_reads(c: &Container) -> bool {
     idle_lds_reads_of(hash(c))
@@ -463,6 +606,7 @@ pub(super) const LOOPS_OPEN: &[u64] = &[
     0xfa0bd10a35bfef3c, // CS_ShadowRenderTiledMiscAlphaPPPC
     0x922e1d0ee1e19a85, // CS_ShadowRenderTiledCascadesAlphaCB
     0xbe6ce5d849d51127, // CS_ShadowRenderTiledCascadesCB
+    0x191ecaed66eea3b1, // CS_ShadowRenderTiledCascades (LMB v0.6.0 / larp-rt-ultra 2.0)
 ];
 
 /// Whether the program in `c` is one of [`LOOPS_OPEN`].
@@ -596,6 +740,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(6);
         any = true;
     }
+    if SOUND_LEGACY_MULS.contains(&h) {
+        f.u64(14);
+        any = true;
+    }
+    any |= feed_rr_rt_blend(h, rr_rt_blend(), &mut f);
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
@@ -652,8 +801,8 @@ impl Feed {
 mod loops_open_tests {
     use super::*;
 
-    /// The nine tiled shadow programs that leave the cautious stall guard out.
-    const SHADOWS: [u64; 9] = [
+    /// The ten tiled shadow programs that leave the cautious stall guard out.
+    const SHADOWS: [u64; 10] = [
         0xd7db57731ada919b,
         0xb4b0427232707598,
         0xabd7a22106898c66,
@@ -663,18 +812,36 @@ mod loops_open_tests {
         0xfa0bd10a35bfef3c,
         0x922e1d0ee1e19a85,
         0xbe6ce5d849d51127,
+        0x191ecaed66eea3b1,
     ];
 
     /// CS_TV_Tiled, the water program the cautious guard was written for.
     const WATER: u64 = 0x5dc3b25986622949;
 
     #[test]
-    fn the_table_holds_the_nine_shadow_programs_and_nothing_else() {
+    fn the_table_holds_the_ten_shadow_programs_and_nothing_else() {
         let mut table = LOOPS_OPEN.to_vec();
         table.sort_unstable();
         let mut shadows = SHADOWS.to_vec();
         shadows.sort_unstable();
         assert_eq!(table, shadows);
+    }
+
+    #[test]
+    fn rr_rt_blend_parsing_and_exclusions_work() {
+        assert_eq!(parse_rr_rt_blend(None), None);
+        assert_eq!(parse_rr_rt_blend(Some("off")), None);
+        assert_eq!(parse_rr_rt_blend(Some("1")), None);
+        assert_eq!(parse_rr_rt_blend(Some("raw")), Some(0.0));
+        assert_eq!(parse_rr_rt_blend(Some("bypass")), Some(0.0));
+        assert_eq!(parse_rr_rt_blend(Some("0")), Some(0.0));
+        assert_eq!(parse_rr_rt_blend(Some("0.5")), Some(0.5));
+        assert_eq!(rr_rt_blend_excluded_hashes_for(None), &[] as &[&str]);
+        assert_eq!(rr_rt_blend_excluded_hashes_for(Some(0.5)), &["71883e40620a567a"]);
+        assert_eq!(
+            rr_rt_blend_excluded_hashes_for(Some(0.0)),
+            &["71883e40620a567a", "63381c3250b287fa", "ff6fdf23ce0b9048"]
+        );
     }
 
     #[test]

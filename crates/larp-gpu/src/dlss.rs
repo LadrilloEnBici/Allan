@@ -823,6 +823,12 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
         rr_available,
     });
+    // Latch DLSS Ray Reconstruction shader gate (`LARP_RR_RT_BLEND`) once NGX confirms
+    // whether `nvngx_dlssd.dll` is actually loaded and usable on this adapter.
+    let rr_gate = larp_shader::emit::latch_rr_shader_gate(rr_available && crate::rr::asked());
+    if rr_gate && larp_shader::emit::rr_rt_blend_excluded_hashes().len() >= 3 {
+        tracing::info!("DLSS Ray Reconstruction denoiser bypass active (LARP_RR_RT_BLEND=raw)");
+    }
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
@@ -1690,6 +1696,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     depth_inverted,
                     hdr,
                     pre_exposure,
+                    fov,
                 )
             {
                 list.keep(&rc);
@@ -1799,6 +1806,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     depth_inverted,
                     hdr,
                     pre_exposure,
+                    fov,
                 ) {
                     list.keep(&rc);
                     return rc.as_raw();

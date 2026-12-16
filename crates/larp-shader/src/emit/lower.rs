@@ -1070,8 +1070,10 @@ struct Lower<'a> {
     rpo: Vec<usize>,
     /// DXIL block each IR block ends in (guarded stores split blocks).
     tail: Vec<Option<usize>>,
-    /// The program writes UAVs: barriers fence them too.
-    writes_uavs: bool,
+    /// Barrier sites `(ir_block, inst_index)` that require a global UAV memory fence (`mode |= 2`).
+    /// Computed precisely via CFG forward UAV-write + backward UAV-use reachability when
+    /// `LARP_BARRIER_FENCE=precise` (default ON), avoiding needless L2/UAV drains on pure LDS barriers.
+    barrier_uav_fences: HashSet<(usize, usize)>,
     /// src0 of the current instruction as DPP fetched it.
     src0: Option<V>,
     /// Compute code that reads other lanes: thread ids follow the host
@@ -2836,6 +2838,188 @@ fn lane_constant_masks(st: &Structured) -> bool {
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether `s_barrier` uses precise per-barrier UAV fence reachability (`LARP_BARRIER_FENCE=precise`,
+/// default ON; adapted from upstream `#5513` / `MrEikka/jaxe`). Set `LARP_BARRIER_FENCE=conservative`
+/// (or `0`) to fall back to fencing UAVs on every barrier whenever the program writes any UAV.
+fn barrier_fence_precise() -> bool {
+    static PRECISE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRECISE.get_or_init(|| {
+        std::env::var("LARP_BARRIER_FENCE").ok().is_none_or(|v| {
+            let s = v.trim();
+            !matches!(
+                s.to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "conservative" | "all"
+            )
+        })
+    })
+}
+
+fn is_uav_write_inst(inst: &Inst) -> bool {
+    matches!(
+        inst.fields,
+        Fields::Image { .. } | Fields::Buffer { .. } | Fields::Flat { .. }
+    ) && (inst.name().contains("store") || inst.name().contains("atomic"))
+}
+
+fn is_uav_access_inst(inst: &Inst) -> bool {
+    matches!(
+        inst.fields,
+        Fields::Image { .. } | Fields::Buffer { .. } | Fields::Flat { .. }
+    ) && !inst.name().starts_with("image_bvh")
+}
+
+/// Computes the exact set of `(block, inst_idx)` `s_barrier` sites that need a global UAV
+/// fence (`mode |= 2`): only barriers where a UAV write can execute before the barrier AND a
+/// UAV read/write/atomic can execute after it (across straight-line flow and loop back-edges).
+/// Pure LDS/group barriers (e.g. inside tiled shadow/lighting/reflection loops that only write
+/// UAVs once in the epilogue) safely emit `mode = 1 | 8` without draining L2/UAV caches.
+fn analyze_barrier_uav_fences(p: &Program, st: &Structured, precise: bool) -> HashSet<(usize, usize)> {
+    let n = p.blocks.len().min(st.exits.len());
+    let mut fences = HashSet::new();
+    let any_uav_write = (0..n).any(|b| p.blocks[b].insts.iter().any(is_uav_write_inst));
+    if !any_uav_write {
+        return fences;
+    }
+    if !precise {
+        for (b, blk) in p.blocks.iter().enumerate() {
+            for (i, inst) in blk.insts.iter().enumerate() {
+                if matches!(inst.fields, Fields::Sopp { .. }) && inst.name() == "s_barrier" {
+                    fences.insert((b, i));
+                }
+            }
+        }
+        return fences;
+    }
+
+    let block_writes: Vec<bool> = (0..n)
+        .map(|b| p.blocks[b].insts.iter().any(is_uav_write_inst))
+        .collect();
+    let block_uses: Vec<bool> = (0..n)
+        .map(|b| {
+            p.blocks[b].insts.iter().any(is_uav_access_inst)
+                || matches!(st.exits[b], LaneExit::Indirect)
+        })
+        .collect();
+
+    let succ = |b: usize| -> [Option<usize>; 2] {
+        match st.exits[b] {
+            LaneExit::Jump(t) => [Some(t), None],
+            LaneExit::Branch { taken, not_taken, .. } => [Some(taken), Some(not_taken)],
+            LaneExit::End | LaneExit::Indirect => [None, None],
+        }
+    };
+
+    // Forward fixpoint: uav_written_in[b] = some UAV write may execute before entering block b.
+    let mut written_in = vec![false; n];
+    loop {
+        let mut changed = false;
+        for b in 0..n {
+            if !(written_in[b] || block_writes[b]) {
+                continue;
+            }
+            for t in succ(b).into_iter().flatten() {
+                if t < n && !written_in[t] {
+                    written_in[t] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Backward fixpoint: uav_used_out[b] = some UAV access may execute after leaving block b.
+    let mut used_out = vec![false; n];
+    for b in 0..n {
+        if matches!(st.exits[b], LaneExit::Indirect) {
+            used_out[b] = true;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for b in 0..n {
+            if used_out[b] {
+                continue;
+            }
+            if succ(b)
+                .into_iter()
+                .flatten()
+                .any(|t| t < n && (block_uses[t] || used_out[t]))
+            {
+                used_out[b] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Per-barrier decision combining inter-block reachability with intra-block instruction order.
+    for b in 0..n {
+        let insts = &p.blocks[b].insts;
+        let mut seen_write = written_in[b];
+        let mut post_use = vec![false; insts.len()];
+        let mut has_after = used_out[b];
+        for i in (0..insts.len()).rev() {
+            post_use[i] = has_after;
+            if is_uav_access_inst(&insts[i]) {
+                has_after = true;
+            }
+        }
+        for (i, inst) in insts.iter().enumerate() {
+            if matches!(inst.fields, Fields::Sopp { .. }) && inst.name() == "s_barrier" {
+                if seen_write && post_use[i] {
+                    fences.insert((b, i));
+                }
+            }
+            if is_uav_write_inst(inst) {
+                seen_write = true;
+            }
+        }
+    }
+    // Any block past st.exits.len() (defensive): preserve conservative fence.
+    for b in n..p.blocks.len() {
+        for (i, inst) in p.blocks[b].insts.iter().enumerate() {
+            if matches!(inst.fields, Fields::Sopp { .. }) && inst.name() == "s_barrier" {
+                fences.insert((b, i));
+            }
+        }
+    }
+    fences
+}
+
+thread_local! {
+    /// Whether the program currently being lowered is in `by_hash::SOUND_LEGACY_MULS`
+    /// (HDR/bloom/denoiser/GI/decal passes that MUST preserve exact `0 * NaN/Inf == 0` guards).
+    static SOUND_LEGACY_MULS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with `SOUND_LEGACY_MULS` set on this thread, restoring the prior value on drop.
+pub(super) fn with_sound_legacy_muls<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SOUND_LEGACY_MULS.set(self.0);
+        }
+    }
+    let _g = Guard(SOUND_LEGACY_MULS.replace(on));
+    f()
+}
+
+/// Whether non-HDR-sensitive shaders (outside `by_hash::SOUND_LEGACY_MULS`) lower legacy
+/// multiplies directly to native 1-cycle hardware `fmul` (`LARP_FAST_LEGACY_ALL`, default ON).
+fn fast_legacy_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_FAST_LEGACY_ALL").ok().is_none_or(|v| {
+            let s = v.trim();
+            !matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
+}
+
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).
 pub fn set_host_nvidia(on: bool) {
@@ -3386,10 +3570,7 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
-        let writes_uavs = insts().any(|i| {
-            matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
-                && (i.name().contains("store") || i.name().contains("atomic"))
-        });
+        let barrier_uav_fences = analyze_barrier_uav_fences(p, x.st, barrier_fence_precise());
         let mut console_lanes = false;
         // LDS accesses get a group barrier each (a console wave split in two host waves)
         let mut split_lds = false;
@@ -3741,7 +3922,7 @@ impl<'a> Lower<'a> {
             exported: vec![false; p.blocks.len()],
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
-            writes_uavs,
+            barrier_uav_fences,
             src0: None,
             console_lanes,
             split_lds,
@@ -6242,8 +6423,8 @@ impl<'a> Lower<'a> {
         }
         let fast = super::shader_opt() & super::FAST_MUL_LEGACY != 0
             && !self.has_class_check
-            && !self.s.m.may_be_non_finite(a, 3)
-            && !self.s.m.may_be_non_finite(b, 3);
+            && ((!SOUND_LEGACY_MULS.get() && fast_legacy_all())
+                || (!self.s.m.may_be_non_finite(a, 5) && !self.s.m.may_be_non_finite(b, 5)));
         legacy_product(&mut self.s.m, c, a, b, fast)
     }
 
@@ -8356,7 +8537,7 @@ impl<'a> Lower<'a> {
                 // host, and NVIDIA's waits for every thread; the console's
                 // barrier is the wave's, and a wave that ended is not
                 // waited for.
-                let mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+                let mode = if self.barrier_uav_fences.contains(&(b, i)) { 1 | 2 | 8 } else { 1 | 8 };
                 self.meets.push(b);
                 let mode = self.s.m.i32(mode);
                 let void = self.s.t.void;

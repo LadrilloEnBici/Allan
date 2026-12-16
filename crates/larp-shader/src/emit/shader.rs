@@ -889,7 +889,17 @@ impl Shader {
             .collect();
         self.m.set_strict_outputs(strict_outputs);
         self.m.set_allow_fmad_contract(fast_fp);
-        let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let mut passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let mut rr_adjusted = 0usize;
+        if RT_SPATIAL_BYPASS.get() {
+            rr_adjusted += self.m.bypass_rt_spatial_filter();
+        }
+        if let Some(cap) = RT_TEMPORAL_CAP.get() {
+            rr_adjusted += self.m.cap_rt_temporal_resolve(cap);
+        }
+        if rr_adjusted > 0 {
+            passes |= super::bitcode::opt::FOLD | super::bitcode::opt::DEAD;
+        }
         let used = if passes != 0 {
             self.m.optimise(passes);
             let used = self.m.usage();
@@ -1406,6 +1416,25 @@ fn program_signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         (field(20), field(4))
     });
     signature
+}
+
+thread_local! {
+    static RT_TEMPORAL_CAP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    static RT_SPATIAL_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with `LARP_RR_RT_BLEND` RT denoiser IR overrides active on this thread,
+/// restoring previous values on return or unwind.
+pub(super) fn with_rt_temporal_cap<R>(cap: Option<f32>, bypass_spatial: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<f32>, bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            RT_TEMPORAL_CAP.set(self.0);
+            RT_SPATIAL_BYPASS.set(self.1);
+        }
+    }
+    let _g = Guard(RT_TEMPORAL_CAP.replace(cap), RT_SPATIAL_BYPASS.replace(bypass_spatial));
+    f()
 }
 
 #[cfg(test)]

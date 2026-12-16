@@ -8762,6 +8762,300 @@ impl Module {
             }
         }
     }
+
+    fn placed(&self) -> Vec<bool> {
+        let mut placed = vec![false; self.insts.len()];
+        for blk in &self.blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                placed[i as usize] = true;
+            }
+        }
+        placed
+    }
+
+    /// For `LARP_RR_RT_BLEND` (adapted from larp-more-better v0.6.0 GPL-3.0):
+    /// caps or bypasses the temporal history accumulation lerp inside
+    /// `CS_TemporalResolve2_Opaque_FrameStatistics` (`71883e40620a567a`) when
+    /// DLSS Ray Reconstruction is active so RR receives fresh 1-frame reflections
+    /// instead of smeared 31-frame double-denoised history.
+    pub(crate) fn cap_rt_temporal_resolve(&mut self, cap: f32) -> usize {
+        let (Some(&bin_f32), Some(&ter_f32)) = (
+            self.func_ids.get("dx.op.binary.f32"),
+            self.func_ids.get("dx.op.tertiary.f32"),
+        ) else {
+            return 0;
+        };
+        let is_i32 = |consts: &[(Ty, Const)], v: V, want: i64| {
+            matches!(v, V::Const(c) if matches!(consts.get(c as usize), Some((_, Const::Int(k))) if *k == want))
+        };
+        let strip_bitcast = |insts: &[Inst], mut v: V| -> V {
+            for _ in 0..4 {
+                if let V::Inst(id) = v
+                    && let Some(Inst { op: Op::Cast(Cast::Bitcast, inner), .. }) = insts.get(id as usize)
+                {
+                    v = *inner;
+                } else {
+                    break;
+                }
+            }
+            v
+        };
+        let is_f32_bits = |insts: &[Inst], types: &[TypeDef], consts: &[(Ty, Const)], v: V, want: u32| {
+            let raw = strip_bitcast(insts, v);
+            let V::Const(c) = raw else { return false };
+            match consts.get(c as usize) {
+                Some((_, Const::Float(b))) => *b == want,
+                Some((ty, Const::Int(k))) => {
+                    types.get(ty.0 as usize) == Some(&TypeDef::Int(32)) && (*k as u32) == want
+                }
+                _ => false,
+            }
+        };
+        let is_f32_ty = |types: &[TypeDef], ty: Ty| matches!(types.get(ty.0 as usize), Some(TypeDef::Float));
+        let is_lerp_diff = |insts: &[Inst], types: &[TypeDef], diff: V, current: V| -> bool {
+            let V::Inst(did) = strip_bitcast(insts, diff) else {
+                return false;
+            };
+            let Some(inst) = insts.get(did as usize) else {
+                return false;
+            };
+            is_f32_ty(types, inst.ty)
+                && matches!(
+                    &inst.op,
+                    Op::Bin(Bin::Sub, _, rhs) if strip_bitcast(insts, *rhs) == strip_bitcast(insts, current)
+                )
+        };
+        let placed = self.placed();
+        let mut weights = HashSet::new();
+        let mut fmax_pairs: Vec<(V, V, V)> = Vec::new();
+        for (i, inst) in self.insts.iter().enumerate() {
+            if placed[i]
+                && let Op::Call(f, args) = &inst.op
+                && *f == bin_f32
+                && args.len() == 3
+                && is_i32(&self.consts, args[0], 35)
+                && (is_f32_bits(&self.insts, &self.types, &self.consts, args[1], 0x3E80_0000)
+                    || is_f32_bits(&self.insts, &self.types, &self.consts, args[2], 0x3E80_0000))
+            {
+                let v = V::Inst(i as u32);
+                weights.insert(v);
+                fmax_pairs.push((v, args[1], args[2]));
+            }
+        }
+        if weights.is_empty() {
+            return 0;
+        }
+        let is_signed_zero_fixup = |insts: &[Inst], cond: V, t: V, f: V| -> bool {
+            let V::Inst(cid) = cond else { return false };
+            let Some(Inst { op: Op::Cmp(pred::OEQ, ca, cb), .. }) = insts.get(cid as usize) else {
+                return false;
+            };
+            let matches_fmax = fmax_pairs
+                .iter()
+                .any(|&(fv, a, b)| f == fv && ((*ca == a && *cb == b) || (*ca == b && *cb == a)));
+            if !matches_fmax {
+                return false;
+            }
+            let V::Inst(tid) = strip_bitcast(insts, t) else {
+                return false;
+            };
+            matches!(
+                insts.get(tid as usize).map(|inst| &inst.op),
+                Some(Op::Bin(Bin::And, ba, bb))
+                    if (strip_bitcast(insts, *ba) == strip_bitcast(insts, *ca)
+                        && strip_bitcast(insts, *bb) == strip_bitcast(insts, *cb))
+                        || (strip_bitcast(insts, *ba) == strip_bitcast(insts, *cb)
+                            && strip_bitcast(insts, *bb) == strip_bitcast(insts, *ca))
+            )
+        };
+        loop {
+            let before = weights.len();
+            for (i, inst) in self.insts.iter().enumerate() {
+                let propagate = placed[i]
+                    && match &inst.op {
+                        Op::Cast(Cast::Bitcast, x) => weights.contains(x),
+                        Op::Select(cond, a, b) => {
+                            (weights.contains(a) && weights.contains(b))
+                                || is_signed_zero_fixup(&self.insts, *cond, *a, *b)
+                                || (weights.contains(a)
+                                    && is_f32_bits(&self.insts, &self.types, &self.consts, *b, 0))
+                                || (weights.contains(b)
+                                    && is_f32_bits(&self.insts, &self.types, &self.consts, *a, 0))
+                        }
+                        Op::Phi(arms) => {
+                            !arms.is_empty()
+                                && arms.iter().any(|(v, _)| weights.contains(v))
+                                && arms.iter().all(|(v, _)| {
+                                    weights.contains(v)
+                                        || is_f32_bits(&self.insts, &self.types, &self.consts, *v, 0)
+                                })
+                        }
+                        _ => false,
+                    };
+                if propagate {
+                    weights.insert(V::Inst(i as u32));
+                }
+            }
+            if weights.len() == before {
+                break;
+            }
+        }
+        let match_lerp_fmad =
+            |insts: &[Inst], types: &[TypeDef], consts: &[(Ty, Const)], op: &Op| -> Option<(usize, V, V)> {
+                let Op::Call(f, args) = op else { return None };
+                if *f != ter_f32 || args.len() != 4 || !is_i32(consts, args[0], 46) {
+                    return None;
+                }
+                if weights.contains(&args[1]) && is_lerp_diff(insts, types, args[2], args[3]) {
+                    Some((1, args[1], args[3]))
+                } else if weights.contains(&args[2]) && is_lerp_diff(insts, types, args[1], args[3]) {
+                    Some((2, args[2], args[3]))
+                } else {
+                    None
+                }
+            };
+        if cap <= 0.0 {
+            let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+            let mut replaced = 0usize;
+            for (i, inst) in self.insts.iter().enumerate() {
+                if placed[i]
+                    && let Some((_, _, current)) =
+                        match_lerp_fmad(&self.insts, &self.types, &self.consts, &inst.op)
+                {
+                    repl[i] = Some(current);
+                    replaced += 1;
+                }
+            }
+            if replaced == 0 {
+                return 0;
+            }
+            for blk in &mut self.blocks {
+                if let Some(Term::CondBr(c, t, f)) = blk.term {
+                    blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+                }
+            }
+            let (blocks, insts) = (&self.blocks, &mut self.insts);
+            for blk in blocks {
+                for &i in blk.phis.iter().chain(&blk.body) {
+                    map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+                }
+            }
+            return replaced;
+        }
+
+        let op_fmin = self.i32(36);
+        let c_cap = self.f32(cap.to_bits());
+        let f32t = self.float();
+        let mut clamped_count = 0usize;
+        for b in 0..self.blocks.len() {
+            let mut new_body = Vec::with_capacity(self.blocks[b].body.len() + 2);
+            let mut clamped_in_block: FxHashMap<V, V> = FxHashMap::default();
+            let old_body = std::mem::take(&mut self.blocks[b].body);
+            for inst_id in old_body {
+                let matched_slot = match_lerp_fmad(
+                    &self.insts,
+                    &self.types,
+                    &self.consts,
+                    &self.insts[inst_id as usize].op,
+                )
+                .map(|(slot, w, _)| (slot, w));
+                if let Some((slot, w)) = matched_slot {
+                    let capped = *clamped_in_block.entry(w).or_insert_with(|| {
+                        let new_id = self.insts.len() as u32;
+                        self.insts.push(super::Inst {
+                            ty: f32t,
+                            op: Op::Call(bin_f32, vec![op_fmin, w, c_cap]),
+                        });
+                        new_body.push(new_id);
+                        V::Inst(new_id)
+                    });
+                    if let Op::Call(_, args) = &mut self.insts[inst_id as usize].op {
+                        args[slot] = capped;
+                    }
+                    clamped_count += 1;
+                }
+                new_body.push(inst_id);
+            }
+            self.blocks[b].body = new_body;
+        }
+        clamped_count
+    }
+
+    /// For `LARP_RR_RT_BLEND=0` (`raw`/`bypass`, adapted from larp-more-better v0.6.0 GPL-3.0):
+    /// routes `SpatialFilter_Std` (`63381c3250b287fa`) and `SpatialFilter`
+    /// (`ff6fdf23ce0b9048`) onto their built-in `num_spatial_samples == 0` mirror fast-path
+    /// (skipping the expensive PCG neighbor blur loop while preserving sky fallback,
+    /// YCoCg->RGB decode, and hit-distance/normal writes for DLSS Ray Reconstruction).
+    pub(crate) fn bypass_rt_spatial_filter(&mut self) -> usize {
+        const PCG_MUL: u64 = 0x915F_77F5;
+        let has_pcg_mul = |m: &Self, mut blk: usize| -> bool {
+            if m.blocks[blk].body.is_empty()
+                && let Some(Term::Br(next)) = m.blocks[blk].term
+            {
+                blk = next;
+            }
+            m.blocks[blk].body.iter().any(|&id| {
+                matches!(
+                    m.insts[id as usize].op,
+                    Op::Bin(Bin::Mul, a, b)
+                        if m.int_k(a) == Some((32, PCG_MUL)) || m.int_k(b) == Some((32, PCG_MUL))
+                )
+            })
+        };
+        let mut targets = Vec::new();
+        for b in 0..self.blocks.len() {
+            let Some(Term::CondBr(V::Inst(cmp_id), t_blk, f_blk)) = self.blocks[b].term else {
+                continue;
+            };
+            if t_blk == f_blk {
+                continue;
+            }
+            let Op::Cmp(p, a, b_op) = self.insts[cmp_id as usize].op else {
+                continue;
+            };
+            let pcg_blk = match p {
+                pred::NE => t_blk,
+                pred::EQ => f_blk,
+                _ => continue,
+            };
+            let sample_inst = if self.int_k(a) == Some((32, 0)) {
+                b_op
+            } else if self.int_k(b_op) == Some((32, 0)) {
+                a
+            } else {
+                continue;
+            };
+            let V::Inst(sample_id) = sample_inst else {
+                continue;
+            };
+            if self.int_bits(self.insts[sample_id as usize].ty) == Some(32)
+                && has_pcg_mul(self, pcg_blk)
+                && !targets.contains(&sample_id)
+            {
+                targets.push(sample_id);
+            }
+        }
+        if targets.is_empty() {
+            return 0;
+        }
+        let zero = self.i32(0);
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        for &id in &targets {
+            repl[id as usize] = Some(zero);
+        }
+        for blk in &mut self.blocks {
+            if let Some(Term::CondBr(c, t, f)) = blk.term {
+                blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+            }
+        }
+        let (blocks, insts) = (&self.blocks, &mut self.insts);
+        for blk in blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+            }
+        }
+        targets.len()
+    }
 }
 
 #[cfg(test)]

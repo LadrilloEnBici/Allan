@@ -86,6 +86,7 @@ pub struct LaunchOptions {
     pub rt_bypass: String,
     pub rt_bypass_gi_intensity: f32,
     pub rt_bypass_hdr_clamp: f32,
+    pub rr_rt_blend: String,
     pub skip_rt_build: bool,
     pub neural_denoiser: bool,
     pub vrs_mode: String,
@@ -149,6 +150,7 @@ impl Default for LaunchOptions {
             rt_bypass: "off".into(),
             rt_bypass_gi_intensity: 0.06,
             rt_bypass_hdr_clamp: 0.15,
+            rr_rt_blend: "off".into(),
             skip_rt_build: false,
             neural_denoiser: false,
             vrs_mode: "off".into(),
@@ -375,9 +377,13 @@ impl Config {
         ensure!(
             matches!(
                 options.rt_bypass.as_str(),
-                "off" | "hemispheric" | "radiance_cascades"
+                "off" | "hemispheric" | "radiance_cascades" | "hybrid_zero_rt" | "hybrid_rt_shadows"
             ),
             "Choose a supported RT Bypass mode"
+        );
+        ensure!(
+            matches!(options.rr_rt_blend.as_str(), "off" | "0.5" | "raw"),
+            "Choose a supported Ray Reconstruction denoiser bypass mode"
         );
         ensure!(
             options.rt_bypass_gi_intensity.is_finite()
@@ -392,7 +398,14 @@ impl Config {
         ensure!(
             matches!(
                 options.console.as_str(),
-                "series-x" | "series-s" | "series-s-1660" | "series-s-1660-rt" | "series-s-bandaid"
+                "series-x"
+                    | "series-s"
+                    | "series-s-1660"
+                    | "series-s-1660-rt"
+                    | "series-s-bandaid"
+                    | "bestia-1"
+                    | "bestia-2"
+                    | "bestia-3"
             ),
             "Choose a console"
         );
@@ -924,6 +937,18 @@ mod tests {
         config.launch.rt_bypass_hdr_clamp = 0.25;
         config.launch.neural_denoiser = true;
         config.validate().unwrap();
+        for mode in ["hybrid_zero_rt", "hybrid_rt_shadows"] {
+            config.launch.rt_bypass = mode.into();
+            config.validate().unwrap();
+        }
+        for blend in ["off", "0.5", "raw"] {
+            config.launch.rr_rt_blend = blend.into();
+            config.validate().unwrap();
+        }
+        for bestia in ["bestia-1", "bestia-2", "bestia-3"] {
+            config.launch.console = bestia.into();
+            config.validate().unwrap();
+        }
         config.launch.rt_bypass_gi_intensity = 0.5;
         assert!(config.validate().is_err());
         config.launch.rt_bypass_gi_intensity = 0.06;

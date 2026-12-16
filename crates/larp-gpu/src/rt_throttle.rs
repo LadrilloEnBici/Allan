@@ -370,11 +370,12 @@ pub(crate) fn should_skip_dispatch(
         }
         return false;
     }
-    let rc_bypass = crate::radiance_cascades::active();
-    let hemi_bypass = crate::radiance_cascades::hemispheric_active();
-    let full_bypass = rc_bypass || hemi_bypass;
+    let bypass_mode = crate::radiance_cascades::mode();
+    let full_bypass = bypass_mode.skips_all_rt();
+    let hybrid_shadows_bypass = bypass_mode.keeps_near_rt_shadows();
+    let any_bypass = full_bypass || hybrid_shadows_bypass;
     let active = crate::governor::promote_rt_mode(mode());
-    if !full_bypass && active == Mode::Off {
+    if !any_bypass && active == Mode::Off {
         return false;
     }
     if frame < SAFE_AFTER_FRAME.load(Ordering::Relaxed) {
@@ -397,13 +398,26 @@ pub(crate) fn should_skip_dispatch(
         static LOGGED: std::sync::Once = std::sync::Once::new();
         LOGGED.call_once(|| {
             tracing::info!(
-                mode = if rc_bypass { "radiance_cascades" } else { "hemispheric" },
+                mode = bypass_mode.label(),
                 hash,
                 groups = total_groups,
                 "RT Bypass: skipping screen-space RTAS ray-tracing dispatches to free RT Cores"
             );
         });
         true
+    } else if hybrid_shadows_bypass {
+        let keep_near_shadow = matches!(classify_rt_pass(hash), RtFamily::NearShadow);
+        if !keep_near_shadow {
+            static HYBRID_LOGGED: std::sync::Once = std::sync::Once::new();
+            HYBRID_LOGGED.call_once(|| {
+                tracing::info!(
+                    hash,
+                    groups = total_groups,
+                    "Hybrid RT Shadows: keeping Near RT Sun Shadows while skipping RTGI/RT Reflections dispatches"
+                );
+            });
+        }
+        !keep_near_shadow
     } else {
         should_skip_for_mode(active, hash, frame)
     };
@@ -421,13 +435,18 @@ pub(crate) fn should_skip_indirect(hash: &str, has_rtas: bool) -> bool {
 
 /// One-line live status for the `F10`/`F11` Allan menu.
 pub fn status() -> String {
-    let rc_bypass = crate::radiance_cascades::active();
-    let hemi_bypass = crate::radiance_cascades::hemispheric_active();
+    let bypass_mode = crate::radiance_cascades::mode();
     let m = mode();
     let seen = ELIGIBLE_SEEN.load(Ordering::Relaxed);
     let skipped = SKIPPED_COUNT.load(Ordering::Relaxed);
-    if rc_bypass || hemi_bypass {
-        let label = if rc_bypass { "Radiance Cascades 2.5D" } else { "Hemispheric" };
+    if bypass_mode != crate::radiance_cascades::Mode::Off {
+        let label = match bypass_mode {
+            crate::radiance_cascades::Mode::HybridZeroRt => "Hybrid Zero-RT 2.0",
+            crate::radiance_cascades::Mode::HybridRtShadows => "Hybrid RT Shadows",
+            crate::radiance_cascades::Mode::RadianceCascades => "Radiance Cascades 2.5D",
+            crate::radiance_cascades::Mode::Hemispheric => "Hemispheric",
+            crate::radiance_cascades::Mode::Off => unreachable!(),
+        };
         if seen == 0 {
             format!("{label} RT bypass: waiting for gameplay warmup.")
         } else {

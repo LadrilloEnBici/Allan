@@ -315,6 +315,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT_BYPASS",
     "LARP_RT_BYPASS_GI_INTENSITY",
     "LARP_RT_BYPASS_HDR_CLAMP",
+    "LARP_RR",
+    "LARP_RR_RT_BLEND",
+    "LARP_VOLUMETRICS_HALF_RATE",
     "LARP_SKIP_RT_BUILD",
     "LARP_NEURAL_DENOISER",
     "LARP_VRS_MODE",
@@ -580,7 +583,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let bandaid_cpu = launch.console == "series-s-bandaid";
     let gtx1660_nort = launch.console == "series-s-1660";
     let gtx1660_rt = launch.console == "series-s-1660-rt";
-    let effective_console = if bandaid_cpu || gtx1660_nort || gtx1660_rt {
+    let bestia_1 = launch.console == "bestia-1";
+    let bestia_2 = launch.console == "bestia-2";
+    let bestia_3 = launch.console == "bestia-3";
+    let effective_console = if bandaid_cpu
+        || gtx1660_nort
+        || gtx1660_rt
+        || bestia_1
+        || bestia_2
+        || bestia_3
+    {
         "series-s"
     } else {
         launch.console.as_str()
@@ -596,12 +608,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // 1. Subrender > 5 patches GTA VI to disable internal async compute; when
     //    True D3D12 Async Compute is ON, force stock 5 subrender workers so the
     //    async compute queue actually runs work instead of being a no-op.
-    // 2. When RT Bypass (Hemispheric / Radiance Cascades) is active, it already
-    //    skips all screen-space RTAS dispatches, so suppress Temporal RT Half-Rate.
+    // 2. When RT Bypass (Hemispheric / Radiance Cascades / Hybrid Zero-RT) is active,
+    //    it already skips screen-space RTAS dispatches, so suppress Temporal RT Half-Rate.
     // 3. When Frame Generation is active, Streamline / XeSS / ANR runs its own
     //    frame pacer, so suppress Step Frame Pacing to prevent cadence fighting.
-    let effective_rt_bypass = if gtx1660_rt {
+    let effective_rt_bypass = if gtx1660_rt || bestia_1 {
         "off"
+    } else if bestia_2 || bestia_3 {
+        "hybrid_zero_rt"
     } else {
         launch.rt_bypass.as_str()
     };
@@ -610,12 +624,33 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         launch.rt_half_rate.as_str()
     };
-    let effective_skip_rt_build = if gtx1660_nort {
+    let effective_skip_rt_build = if gtx1660_nort || bestia_2 || bestia_3 {
         true
-    } else if gtx1660_rt {
+    } else if gtx1660_rt || bestia_1 {
         false
     } else {
-        effective_rt_bypass != "off" && launch.skip_rt_build
+        effective_rt_bypass != "off" && effective_rt_bypass != "hybrid_rt_shadows" && launch.skip_rt_build
+    };
+    let effective_vrs_mode = if (bestia_1 || bestia_2 || bestia_3) && launch.vrs_mode == "off" {
+        "edge-locked"
+    } else {
+        launch.vrs_mode.as_str()
+    };
+    let effective_city_governor = if bestia_3 && launch.city_governor == "off" {
+        "auto"
+    } else {
+        launch.city_governor.as_str()
+    };
+    let effective_downgrade_fp16 = launch.downgrade_fp16_rt || bestia_3;
+    let effective_gi_intensity = if bestia_2 || bestia_3 {
+        launch.rt_bypass_gi_intensity.max(0.08)
+    } else {
+        launch.rt_bypass_gi_intensity
+    };
+    let effective_hdr_clamp = if bestia_2 || bestia_3 {
+        launch.rt_bypass_hdr_clamp.max(0.18)
+    } else {
+        launch.rt_bypass_hdr_clamp
     };
     let effective_frame_pacing = if fg_any_active {
         "off"
@@ -624,6 +659,22 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
 
     child.env("LARP_RT", if gtx1660_nort { "off" } else { "hardware" });
+    if bestia_1 {
+        // Bestia 1: Full Hardware RT + DLSS Ray Reconstruction + IR Spatial Denoiser Bypass
+        // (auto-gated on nvngx_dlssd.dll presence in dlss.rs, safe fallback on AMD/Intel).
+        child
+            .env("LARP_RR", "1")
+            .env("LARP_RR_RT_BLEND", "raw")
+            .env("LARP_RT_SKIP_FAR", "1");
+        if launch.rt_foliage == "off" {
+            child.env("LARP_RT_FOLIAGE", "auto");
+        }
+    } else if launch.rr_rt_blend != "off" {
+        child.env("LARP_RR_RT_BLEND", &launch.rr_rt_blend);
+    }
+    if bestia_3 {
+        child.env("LARP_VOLUMETRICS_HALF_RATE", "1");
+    }
     if !gtx1660_nort && launch.rt_max_dist != "off" {
         child.env("LARP_RT_MAX_DIST", &launch.rt_max_dist);
     }
@@ -673,11 +724,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_RT_BYPASS", effective_rt_bypass)
         .env(
             "LARP_RT_BYPASS_GI_INTENSITY",
-            format!("{:.4}", launch.rt_bypass_gi_intensity),
+            format!("{:.4}", effective_gi_intensity),
         )
         .env(
             "LARP_RT_BYPASS_HDR_CLAMP",
-            format!("{:.4}", launch.rt_bypass_hdr_clamp),
+            format!("{:.4}", effective_hdr_clamp),
         )
         .env(
             "LARP_SKIP_RT_BUILD",
@@ -687,8 +738,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_NEURAL_DENOISER",
             if launch.neural_denoiser { "1" } else { "0" },
         )
-        .env("LARP_VRS_MODE", &launch.vrs_mode)
-        .env("LARP_CITY_GOVERNOR", &launch.city_governor)
+        .env("LARP_VRS_MODE", effective_vrs_mode)
+        .env("LARP_CITY_GOVERNOR", effective_city_governor)
         .env("LARP_MAX_ANISOTROPY", &launch.max_anisotropy)
         .env(
             "LARP_OFFLOAD_COLD_L0",
@@ -706,7 +757,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_RT_HALF_RATE", effective_rt_half_rate)
         .env(
             "LARP_DOWNGRADE_FP16_RT",
-            if launch.downgrade_fp16_rt { "1" } else { "0" },
+            if effective_downgrade_fp16 { "1" } else { "0" },
         )
         .env(
             "LARP_ASYNC_COMPUTE",

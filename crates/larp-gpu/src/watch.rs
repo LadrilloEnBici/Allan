@@ -1071,14 +1071,15 @@ fn block_stripe(block: usize) -> usize {
 }
 
 /// Bounded backoff replacing unbounded `spin_loop()` so 6-core CPUs never
-/// livelock waiting on a preempted thread (MiniXS #501).
+/// livelock waiting on a preempted thread (MiniXS #501 + larp #6659 yield-burst
+/// tuning: stay on fast `yield_now()` longer before paying Windows timer-sleep latency).
 #[inline]
 fn bounded_spin(spins: &mut u32) {
     let n = *spins;
     *spins = n.wrapping_add(1);
     if n < 64 {
         std::hint::spin_loop();
-    } else if n < 256 {
+    } else if n < 512 {
         std::thread::yield_now();
     } else {
         std::thread::sleep(std::time::Duration::from_micros(50));

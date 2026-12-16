@@ -1066,7 +1066,7 @@ select:disabled {
 .segmented {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   padding: 3px;
   gap: 2px;
   border: 0;

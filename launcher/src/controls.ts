@@ -187,14 +187,28 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'rtBypass',
-    label: 'RT Bypass',
+    label: 'RT Bypass / GI Mode',
     description:
-      'Hemispheric replaces hashes listed in rt_bypass_hashes.json with lightweight ambient lighting. Radiance Cascades (2.5D) runs 4 native D3D12 GI cascades over the G-Buffer (albedo + oct24 normals + depth + linear HDR) with real color bounce and zero noise, without manual PIX hashes.',
+      'Hybrid Zero-RT 2.0 replaces heavy RTGI/Reflections/Shadows with native Radiance Cascades v2 + Half-Res Glossy SSR + Screen-Space Contact Shadows (+18–25 base FPS). Hybrid RT Shadows keeps Near RT Sun Shadows while replacing GI & Reflections with RC v2 + SSR.',
     control: 'segmented',
     choices: [
       ['off', 'Off'],
+      ['hybrid_zero_rt', 'Hybrid Zero-RT 2.0'],
+      ['hybrid_rt_shadows', 'Hybrid RT Shadows'],
+      ['radiance_cascades', 'RC 2.5D'],
       ['hemispheric', 'Hemispheric'],
-      ['radiance_cascades', 'Radiance Cascades 2.5D'],
+    ],
+  },
+  {
+    key: 'rrRtBlend',
+    label: 'RR Denoiser Bypass',
+    description:
+      'When DLSS Ray Reconstruction is ON, skips the game\'s redundant spatial RT reflection blur loop and caps temporal history so Tensor Cores denoise + upscale in one pass (+3–5 ms saved, sharper reflections).',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['0.5', 'Balanced (0.5)'],
+      ['raw', 'Raw Bypass'],
     ],
   },
   {
@@ -335,7 +349,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'console',
     label: 'Console Profile',
     description:
-      'Series S lowers VRAM and boosts FPS. 1660 RT keeps lean Series S budgets with hardware RT on; 1660 No-RT turns RT off; Bandaid optimizes CPU topology.',
+      'Series S / 1660 / Bandaid / Series X profiles plus Bestia 1 (Hardware RT + RR Denoiser Bypass), Bestia 2 (Hybrid Zero-RT 2.0 + SSR), and Bestia 3 (Max FPS Overdrive).',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
@@ -343,6 +357,9 @@ export const launchFields: LaunchFieldMeta[] = [
       ['series-s-1660-rt', '1660 RT'],
       ['series-s-bandaid', 'Bandaid CPU'],
       ['series-x', 'Series X'],
+      ['bestia-1', 'Bestia 1'],
+      ['bestia-2', 'Bestia 2'],
+      ['bestia-3', 'Bestia 3'],
     ],
   },
   {
@@ -742,6 +759,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     subtitle: 'Optional driver/shader overrides — leave Off for maximum stability and clean water/HDR.',
     keys: [
       'rtBypass',
+      'rrRtBlend',
       'rtBypassGiIntensity',
       'rtBypassHdrClamp',
       'skipRtBuild',
@@ -1036,6 +1054,24 @@ export function getSettingImpacts(key: string, rawValue: unknown): SettingImpact
           neg('VRAM', 'Series X uses a higher VRAM budget'),
         ]
       }
+      if (s === 'bestia-1') {
+        return [
+          pos('GPU', 'Hardware RT + DLSS Ray Reconstruction + IR Spatial Denoiser Bypass + Edge-Locked VRS'),
+          pos('VRAM', 'Lean Series S footprint with Far-TLAS skip'),
+        ]
+      }
+      if (s === 'bestia-2') {
+        return [
+          pos('GPU', 'Hybrid Zero-RT 2.0 (Radiance Cascades v2 + Glossy SSR + Contact Shadows) for +18–25 base FPS'),
+          pos('VRAM', 'Skips RT BVH builds (~300–600 MB VRAM saved)'),
+        ]
+      }
+      if (s === 'bestia-3') {
+        return [
+          pos('GPU', 'Max FPS Overdrive: Hybrid Zero-RT 2.0 + 32-bit HDR + Half-Rate Volumetrics + City Governor'),
+          pos('VRAM', 'Lowest VRAM & memory bandwidth footprint for heavy Downtown traffic'),
+        ]
+      }
       if (s === 'series-s-bandaid') {
         return [
           pos('CPU', 'Optimizes CPU thread topology on mid-range CPUs'),
@@ -1275,10 +1311,39 @@ export function getSettingImpacts(key: string, rawValue: unknown): SettingImpact
 
     // ── Experimental GPU & RT ───────────────────────────────────────────────
     case 'rtBypass': {
-      const active = s === 'hemispheric' || s === 'radiance_cascades'
+      const active =
+        s === 'hemispheric' ||
+        s === 'radiance_cascades' ||
+        s === 'hybrid_zero_rt' ||
+        s === 'hybrid_rt_shadows'
       return [
-        pos('GPU', active ? 'Replaces heavy hardware RTGI dispatches with lightweight GI' : 'When enabled: major GPU FPS gain by bypassing hardware RTGI', active),
+        pos(
+          'GPU',
+          s === 'hybrid_zero_rt'
+            ? 'Hybrid Zero-RT 2.0: replaces heavy RTGI/Reflections/Shadows with RC v2 + Glossy SSR + Contact Shadows (+18–25 base FPS)'
+            : s === 'hybrid_rt_shadows'
+              ? 'Hybrid RT Shadows: keeps Near RT Sun Shadows while replacing RTGI & Reflections with RC v2 + SSR'
+              : active
+                ? 'Replaces heavy hardware RTGI dispatches with lightweight GI'
+                : 'When enabled: major GPU FPS gain by bypassing hardware RTGI',
+          active,
+        ),
         pos('VRAM', active ? 'Reduces RT denoiser VRAM footprint' : 'When enabled: lowers RT buffer VRAM usage', active),
+      ]
+    }
+
+    case 'rrRtBlend': {
+      const active = s === 'raw' || s === '0.5'
+      return [
+        pos(
+          'GPU',
+          s === 'raw'
+            ? 'Skips redundant spatial RT reflection blur loop when DLSS Ray Reconstruction is ON (-3 to -5 ms)'
+            : s === '0.5'
+              ? 'Caps temporal reflection history for cleaner DLSS Ray Reconstruction'
+              : 'When enabled with DLSS RR: bypasses redundant game spatial RT denoiser',
+          active,
+        ),
       ]
     }
 

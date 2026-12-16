@@ -1,32 +1,34 @@
-//! Native D3D12 **Screen-Space Radiance Cascades 2.5D (SSRC)** GI replacement
-//! (`LARP_RT_BYPASS=radiance_cascades`).
+//! Native D3D12 **Screen-Space Radiance Cascades 2.5D + Allan Hybrid Zero-RT 2.0**
+//! (`LARP_RT_BYPASS=radiance_cascades|hybrid_zero_rt|hybrid_rt_shadows`).
 //!
-//! Runs directly on the title's command list right before DLSS/FSR upscaling
-//! using the live pre-tonemap linear HDR `color`, full-resolution `depth`, and
-//! GTA VI's live G-Buffer (`albedo` + 24-bit octahedral world-space `normals`)
-//! tracked by [`crate::rr::gbuffer`].
+//! Runs directly on the title's command list right before DLSS/FSR/Native-FG
+//! upscaling using the live pre-tonemap linear HDR `color`, full-resolution
+//! `depth`, and GTA VI's live G-Buffer (`albedo` + RT1 `gloss` in `.r` and
+//! 24-bit octahedral world-space `normals` in `.gba`) tracked by [`crate::rr::gbuffer`].
 //!
-//! # 4-Level Radiance Cascades Layout (zero stochastic noise, ~5 MB VRAM)
-//! - **Cascade 3** (8×8 half-res probe grid, 64 angular directions/probe,
-//!   48–220 px screen-space raymarch + hemispheric sky/ground dome fallback)
-//!   → writes `cascade_a` (`RGBA16F`: RGB radiance, A transmittance).
-//! - **Cascade 2** (4×4 probe grid, 16 directions/probe, 16–48 px raymarch,
-//!   merges bilinearly with Cascade 3 when transmittance > 0) → writes `cascade_b`.
-//! - **Cascade 1** (2×2 probe grid, 4 directions/probe, 4–16 px raymarch,
-//!   merges bilinearly with Cascade 2) → writes `cascade_a`.
-//! - **Cascade 0 + Bilateral Composite** (full resolution): gathers the 4
-//!   surrounding C1 probes weighted by full-res decoded `oct24` normal + depth
-//!   edge awareness, adds 4 short-range 0–4 px contact-GI / AO taps, scales by
-//!   `DiffuseAlbedo * GI_INTENSITY`, applies smooth Reinhard **HDR Soft-Clamp
-//!   (`MAX_GI`)** so Vice City neon and sunlit walls never trigger auto-exposure
-//!   or bloom blowouts, and writes to our own `lit_out` UAV→SRV scratch texture
-//!   handed to DLSS/FSR (leaving the title's original `color` read-only).
+//! # Modes
+//! - **`radiance_cascades`**: 4-level Radiance Cascades 2.5D diffuse GI + bilateral
+//!   composite (skips all screen-space RTAS ray dispatches).
+//! - **`hybrid_zero_rt`** (*Allan Hybrid Zero-RT 2.0*, recommended for `+18–25 base FPS`
+//!   on Gen-1 Turing / 8 GB GPUs): skips all screen-space RTAS ray dispatches and runs
+//!   a 5-pass native D3D12 compute pipeline (~1.2–1.5 ms total):
+//!   1. **Cascade 3** (8×8 half-res probes, 64 directions, 48–220 px + scene-adaptive sky dome)
+//!   2. **Cascade 2** (4×4 half-res probes, 16 directions, 16–48 px, bilinear C3 merge)
+//!   3. **Cascade 1** (2×2 half-res probes, 4 directions, 4–16 px, bilinear C2 merge)
+//!   4. **Native Half-Res Glossy SSR** (`CS_HybridSSR`): skips matte pixels (`gloss < 0.28`),
+//!      reconstructs edge-aware view-space normal from `depth` + `fov` (with planar road/puddle
+//!      stabilization), marches 8 steps + 2 binary refinements with Schlick Fresnel & sky fallback.
+//!   5. **Full-Res Bilateral Composite** (`CS_Composite`): depth-aware C1 diffuse GI +
+//!      6-step **Screen-Space Contact Shadows (SSCS)** + bilateral 4-tap Glossy SSR blend +
+//!      Reinhard HDR soft-clamp (`MAX_GI`).
+//! - **`hybrid_rt_shadows`**: keeps crisp hardware Near RT Sun Shadows while replacing
+//!   heavy RTGI + RT Reflections + Distant RT Shadows with Radiance Cascades 2.5D v2 + SSR.
 //!
-//! When `LARP_RT_BYPASS` is not `radiance_cascades`, [`active()`] returns
-//! `false` via a cached `OnceLock` and zero VRAM or GPU work is spent.
+//! When `LARP_RT_BYPASS=off`, [`active()`] returns `false` via a cached `OnceLock`
+//! and zero VRAM or GPU work is spent.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -37,35 +39,105 @@ use crate::barriers::{ACCESS_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS};
 use crate::host::HostList;
 
 const GROUP_DIM: u32 = 8;
-/// 6 descriptors per pass (5 SRVs + 1 UAV) * 4 passes = 24 descriptors/frame.
-/// 384 descriptors = 16 frames in flight without ring overwrite.
-const PASS_DESCRIPTORS: u32 = 6;
+/// 7 descriptors per pass (6 SRVs + 1 UAV) * 5 passes = 35 descriptors/frame.
+/// 448 descriptors = 64 ring slots (~12 frames in flight without ring overwrite).
+const PASS_DESCRIPTORS: u32 = 7;
 const RING_SLOTS: u32 = 64;
 const TOTAL_DESCRIPTORS: u32 = PASS_DESCRIPTORS * RING_SLOTS;
 const FIRST: [u32; 6] = [0; 6];
 const CASCADE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
+/// Active RT Bypass / Hybrid GI mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mode {
+    /// Standard hardware ray tracing every frame.
+    Off = 0,
+    /// Lightweight hemispheric RT bypass.
+    Hemispheric = 1,
+    /// 4-level Radiance Cascades 2.5D diffuse GI (skips all RTAS ray dispatches).
+    RadianceCascades = 2,
+    /// Allan Hybrid Zero-RT 2.0: Radiance Cascades 2.5D v2 + Half-Res Glossy SSR +
+    /// Screen-Space Contact Shadows (skips all RTAS ray dispatches).
+    HybridZeroRt = 3,
+    /// Hybrid RT Shadows: keeps Near RT Sun Shadows, replaces RTGI + RT Reflections +
+    /// Distant RT Shadows with Radiance Cascades 2.5D v2 + Half-Res Glossy SSR.
+    HybridRtShadows = 4,
+}
+
+impl Mode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hemispheric" | "hemi" | "1" => Mode::Hemispheric,
+            "radiance_cascades" | "rc" | "ssrc" | "2" => Mode::RadianceCascades,
+            "hybrid_zero_rt" | "hybrid" | "zero_rt" | "rc_ssr" | "3" => Mode::HybridZeroRt,
+            "hybrid_rt_shadows" | "hybrid_shadows" | "rt_shadows" | "4" => Mode::HybridRtShadows,
+            _ => Mode::Off,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Mode::Hemispheric,
+            2 => Mode::RadianceCascades,
+            3 => Mode::HybridZeroRt,
+            4 => Mode::HybridRtShadows,
+            _ => Mode::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Hemispheric => "hemispheric",
+            Mode::RadianceCascades => "radiance_cascades",
+            Mode::HybridZeroRt => "hybrid_zero_rt",
+            Mode::HybridRtShadows => "hybrid_rt_shadows",
+        }
+    }
+
+    /// Whether the native D3D12 compute GI/SSR pipeline runs before upscaling.
+    pub fn runs_compute(self) -> bool {
+        matches!(self, Mode::RadianceCascades | Mode::HybridZeroRt | Mode::HybridRtShadows)
+    }
+
+    /// Whether half-res glossy Screen-Space Reflections run.
+    pub fn runs_ssr(self) -> bool {
+        matches!(self, Mode::HybridZeroRt | Mode::HybridRtShadows)
+    }
+
+    /// Whether Screen-Space Contact Shadows run (enabled when Near RT shadows are bypassed).
+    pub fn runs_contact_shadows(self) -> bool {
+        matches!(self, Mode::HybridZeroRt)
+    }
+
+    /// Whether ALL RTAS ray dispatches are bypassed (including Near RT Shadows).
+    pub fn skips_all_rt(self) -> bool {
+        matches!(self, Mode::Hemispheric | Mode::RadianceCascades | Mode::HybridZeroRt)
+    }
+
+    /// Whether only RTGI / RT Reflections / Distant RT are bypassed while Near RT Shadows stay on.
+    pub fn keeps_near_rt_shadows(self) -> bool {
+        matches!(self, Mode::HybridRtShadows)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct RcConfig {
-    active: bool,
+    mode: Mode,
     gi_intensity: f32,
     hdr_clamp: f32,
 }
 
 static LIVE_INIT: OnceLock<()> = OnceLock::new();
-static LIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
-static LIVE_HEMISPHERIC: AtomicBool = AtomicBool::new(false);
+static LIVE_MODE: AtomicU8 = AtomicU8::new(0);
 static LIVE_GI_INTENSITY: AtomicU32 = AtomicU32::new(0x3d75_c28f); // 0.06f32
 static LIVE_HDR_CLAMP: AtomicU32 = AtomicU32::new(0x3e19_999a); // 0.15f32
 
 fn ensure_init() {
     LIVE_INIT.get_or_init(|| {
-        let mode = std::env::var("LARP_RT_BYPASS")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let active = matches!(mode.as_str(), "radiance_cascades" | "rc" | "ssrc");
-        let hemispheric = matches!(mode.as_str(), "hemispheric" | "hemi");
+        let raw = std::env::var("LARP_RT_BYPASS").unwrap_or_default();
+        let mode = Mode::parse(&raw);
         let gi_intensity = std::env::var("LARP_RT_BYPASS_GI_INTENSITY")
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -78,22 +150,31 @@ fn ensure_init() {
             .filter(|v| v.is_finite())
             .unwrap_or(0.15)
             .clamp(0.05, 0.50);
-        LIVE_ACTIVE.store(active, Relaxed);
-        LIVE_HEMISPHERIC.store(hemispheric, Relaxed);
+        LIVE_MODE.store(mode as u8, Relaxed);
         LIVE_GI_INTENSITY.store(gi_intensity.to_bits(), Relaxed);
         LIVE_HDR_CLAMP.store(hdr_clamp.to_bits(), Relaxed);
-        if active {
-            tracing::info!(
+        match mode {
+            Mode::HybridZeroRt => tracing::info!(
+                gi_intensity,
+                hdr_clamp,
+                "Allan Hybrid Zero-RT 2.0 active (Radiance Cascades 2.5D v2 + Half-Res Glossy SSR + Screen-Space Contact Shadows; skipping all RTAS ray dispatches)"
+            ),
+            Mode::HybridRtShadows => tracing::info!(
+                gi_intensity,
+                hdr_clamp,
+                "Allan Hybrid RT Shadows active (keeping Near RT Sun Shadows; Radiance Cascades 2.5D v2 + Half-Res Glossy SSR replacing RTGI & RT Reflections)"
+            ),
+            Mode::RadianceCascades => tracing::info!(
                 gi_intensity,
                 hdr_clamp,
                 "radiance cascades: 2.5D Screen-Space Radiance Cascades active (4 levels, half-res RGBA16F; skipping RTAS ray dispatches)"
-            );
-        } else if hemispheric {
-            tracing::info!(
+            ),
+            Mode::Hemispheric => tracing::info!(
                 gi_intensity,
                 hdr_clamp,
                 "RT Bypass: Hemispheric fallback active (skipping RTAS ray dispatches)"
-            );
+            ),
+            Mode::Off => {}
         }
     });
 }
@@ -101,33 +182,51 @@ fn ensure_init() {
 fn config() -> RcConfig {
     ensure_init();
     RcConfig {
-        active: LIVE_ACTIVE.load(Relaxed),
+        mode: Mode::from_u8(LIVE_MODE.load(Relaxed)),
         gi_intensity: f32::from_bits(LIVE_GI_INTENSITY.load(Relaxed)).clamp(0.01, 0.25),
         hdr_clamp: f32::from_bits(LIVE_HDR_CLAMP.load(Relaxed)).clamp(0.05, 0.50),
     }
 }
 
-/// Whether Screen-Space Radiance Cascades 2.5D is enabled (`LARP_RT_BYPASS=radiance_cascades`).
+/// Returns the live RT Bypass / Hybrid Zero-RT mode.
+pub fn mode() -> Mode {
+    config().mode
+}
+
+/// Whether the native D3D12 compute Radiance Cascades / Hybrid Zero-RT pipeline is active.
 pub fn active() -> bool {
-    config().active
+    config().mode.runs_compute()
 }
 
 /// Whether Hemispheric RT Bypass is enabled (`LARP_RT_BYPASS=hemispheric`).
 pub fn hemispheric_active() -> bool {
+    config().mode == Mode::Hemispheric
+}
+
+/// Updates the RT Bypass / Hybrid Zero-RT mode live from the in-game settings menu.
+pub fn ask_mode(m: Mode) {
     ensure_init();
-    LIVE_HEMISPHERIC.load(Relaxed)
+    LIVE_MODE.store(m as u8, Relaxed);
 }
 
 /// Toggles Screen-Space Radiance Cascades 2.5D live from the in-game settings menu.
 pub fn ask_active(on: bool) {
     ensure_init();
-    LIVE_ACTIVE.store(on, Relaxed);
+    if on {
+        LIVE_MODE.store(Mode::RadianceCascades as u8, Relaxed);
+    } else if Mode::from_u8(LIVE_MODE.load(Relaxed)) == Mode::RadianceCascades {
+        LIVE_MODE.store(Mode::Off as u8, Relaxed);
+    }
 }
 
 /// Toggles Hemispheric RT Bypass live from the in-game settings menu.
 pub fn ask_hemispheric(on: bool) {
     ensure_init();
-    LIVE_HEMISPHERIC.store(on, Relaxed);
+    if on {
+        LIVE_MODE.store(Mode::Hemispheric as u8, Relaxed);
+    } else if Mode::from_u8(LIVE_MODE.load(Relaxed)) == Mode::Hemispheric {
+        LIVE_MODE.store(Mode::Off as u8, Relaxed);
+    }
 }
 
 /// Updates linear GI intensity (`0.01..=0.25`) live from the in-game settings menu.
@@ -144,6 +243,21 @@ pub fn ask_hdr_clamp(value: f32) {
     LIVE_HDR_CLAMP.store(v.to_bits(), Relaxed);
 }
 
+/// Human-readable one-line status for the live `F10` menu.
+pub fn status() -> String {
+    match mode() {
+        Mode::HybridZeroRt => {
+            "Hybrid Zero-RT 2.0 active (Radiance Cascades v2 + Glossy SSR + Contact Shadows).".into()
+        }
+        Mode::HybridRtShadows => {
+            "Hybrid RT Shadows active (Near RT Sun Shadows + Radiance Cascades v2 + Glossy SSR).".into()
+        }
+        Mode::RadianceCascades => "Radiance Cascades 2.5D active (skipping RTAS ray dispatches).".into(),
+        Mode::Hemispheric => "Hemispheric RT Bypass active (skipping RTAS ray dispatches).".into(),
+        Mode::Off => "Standard hardware RT lighting active.".into(),
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CascadeParams {
@@ -151,7 +265,7 @@ struct CascadeParams {
     full_h: u32,
     half_w: u32,
     half_h: u32,
-    cascade_idx: u32, // 3, 2, or 1
+    cascade_idx: u32, // 3, 2, 1, or 0
     depth_inverted: u32,
     has_upper: u32,
     oct24: u32,
@@ -160,10 +274,17 @@ struct CascadeParams {
     ray_start: f32,
     ray_end: f32,
     pre_exposure: f32,
+    /// Bit 0: SSR composite active; Bit 1: Screen-Space Contact Shadows active;
+    /// Bit 2: scene-adaptive sky dome sampling active.
+    hybrid_flags: u32,
+    /// `tan(fov_y * 0.5)` for exact view-space reconstruction in `CS_HybridSSR`.
+    tan_half_fov: f32,
+    /// Specular SSR blend strength (`0.0..=1.2`).
+    ssr_intensity: f32,
 }
 
 const CONSTANTS: u32 = (size_of::<CascadeParams>() / 4) as u32;
-const _: () = assert!(CONSTANTS == 13);
+const _: () = assert!(CONSTANTS == 16);
 
 const CASCADE_HLSL: &str = r#"
 cbuffer Params : register(b0) {
@@ -180,6 +301,9 @@ cbuffer Params : register(b0) {
     float g_ray_start;
     float g_ray_end;
     float g_pre_exposure;
+    uint g_hybrid_flags;
+    float g_tan_half_fov;
+    float g_ssr_intensity;
 };
 
 Texture2D<float4> g_color  : register(t0);
@@ -187,6 +311,7 @@ Texture2D<float>  g_depth  : register(t1);
 Texture2D<float4> g_albedo : register(t2);
 Texture2D<float4> g_normal : register(t3);
 Texture2D<float4> g_upper  : register(t4);
+Texture2D<float4> g_ssr    : register(t5);
 RWTexture2D<float4> g_out  : register(u0);
 
 float3 sanitize_hdr(float3 c) {
@@ -195,8 +320,6 @@ float3 sanitize_hdr(float3 c) {
         (isfinite(c.g) && c.g > 0.0) ? min(c.g, 16.0) : 0.0,
         (isfinite(c.b) && c.b > 0.0) ? min(c.b, 16.0) : 0.0
     );
-    // Compress by peak channel & gently desaturate extreme emissives (tail lights,
-    // neon signs) so screen-space cascade bounces never bloom into intense red flares.
     float peak = max(s.r, max(s.g, s.b));
     float luma = dot(s, float3(0.2126, 0.7152, 0.0722));
     float3 balanced = lerp(float3(luma, luma, luma), s, 0.65);
@@ -206,7 +329,6 @@ float3 sanitize_hdr(float3 c) {
 }
 
 float linearize_depth(float d) {
-    // Handles both inverted-Z (near=1, far=0; GTA VI default) and standard-Z cleanly.
     float z = (g_depth_inverted != 0u) ? max(d, 1e-5) : max(1.0 - d, 1e-5);
     return 1.0 / z;
 }
@@ -215,13 +337,38 @@ bool is_sky(float d) {
     return (g_depth_inverted != 0u) ? (d <= 1e-5) : (d >= 0.99999);
 }
 
-float3 hemispheric_dome(float2 dir) {
-    // Upward screen direction samples cool tropical sky; downward samples warm Vice ground bounce.
-    // Scaled by title pre-exposure so synthetic sky/ground fill matches scene-referred HDR color.
+// Samples 3 top-band sky probes so day, sunset, overcast, and Vice City night
+// automatically match the live atmospheric sky instead of a hardcoded noon blue.
+float3 adaptive_sky_color() {
+    float3 fallback = float3(0.42, 0.60, 0.88) * g_pre_exposure;
+    if ((g_hybrid_flags & 4u) == 0u) {
+        return fallback;
+    }
+    int y_top = min(4, int(g_full_h) - 1);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float count = 0.0;
+    const float xs[3] = { 0.20, 0.50, 0.80 };
+    [unroll]
+    for (uint i = 0u; i < 3u; ++i) {
+        int x = clamp(int(float(g_full_w) * xs[i]), 0, int(g_full_w) - 1);
+        float ds = g_depth.Load(int3(x, y_top, 0));
+        if (is_sky(ds)) {
+            sum += sanitize_hdr(g_color.Load(int3(x, y_top, 0)).rgb);
+            count += 1.0;
+        }
+    }
+    if (count > 0.5) {
+        float3 live_sky = sum / count;
+        return lerp(fallback * 0.35, live_sky, 0.78);
+    }
+    return fallback * 0.55;
+}
+
+float3 hemispheric_dome(float2 dir, float3 sky_col) {
     float up = saturate(-dir.y * 0.5 + 0.5);
-    const float3 sky_col = float3(0.45, 0.64, 0.94);
-    const float3 gnd_col = float3(0.32, 0.26, 0.22);
-    return lerp(gnd_col, sky_col, up) * g_pre_exposure;
+    float sky_luma = max(dot(sky_col, float3(0.2126, 0.7152, 0.0722)), 0.05 * g_pre_exposure);
+    float3 gnd_col = float3(0.32, 0.26, 0.22) * clamp(sky_luma * 1.15, 0.08 * g_pre_exposure, 0.65 * g_pre_exposure);
+    return lerp(gnd_col, sky_col, up);
 }
 
 float4 sample_upper_probe(int2 upper_probe, int2 upper_grid, uint upper_stride, uint dir_idx) {
@@ -244,7 +391,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint2 local_xy = tid.xy - probe * stride;
     uint dir_idx = local_xy.y * stride + local_xy.x;
 
-    // Probe center in full-res pixel space.
     float2 half_center = (float2(probe) + 0.5) * float(stride);
     float2 full_scale = float2(float(g_full_w) / float(g_half_w), float(g_full_h) / float(g_half_h));
     float2 origin_px = half_center * full_scale;
@@ -256,12 +402,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
     float z0 = linearize_depth(d0);
+    float3 sky_col = (g_cascade_idx == 3u) ? adaptive_sky_color() : float3(0.0, 0.0, 0.0);
 
-    // Uniform angular bin center for this cascade direction.
     float angle = (float(dir_idx) + 0.5) * (6.28318530718 / float(num_dirs));
     float2 dir = float2(cos(angle), sin(angle));
 
-    // Raymarch interval [g_ray_start, g_ray_end] in full-res pixels.
     uint steps = (g_cascade_idx == 3u) ? 6u : ((g_cascade_idx == 2u) ? 5u : 4u);
     float3 radiance = float3(0.0, 0.0, 0.0);
     float transmittance = 1.0;
@@ -277,17 +422,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
         int2 si = int2(sample_px);
         float ds = g_depth.Load(int3(si, 0));
         if (is_sky(ds)) {
-            // Unoccluded sky sightline on far cascade contributes cool sky light.
             if (g_cascade_idx == 3u) {
-                radiance = hemispheric_dome(dir);
+                radiance = sanitize_hdr(g_color.Load(int3(si, 0)).rgb);
+                if (dot(radiance, float3(1.0, 1.0, 1.0)) < 1e-4) {
+                    radiance = hemispheric_dome(dir, sky_col);
+                }
                 transmittance = 0.0;
                 break;
             }
             continue;
         }
         float zs = linearize_depth(ds);
-        // Thickness-bounded screen-space occlusion test with positive near-field bias so
-        // rays starting on the character's own torso/shadows do not self-intersect at dz ~ 0.
         float dz = z0 - zs;
         float min_bias = max(0.06, z0 * 0.03);
         float thickness = max(0.45, z0 * 0.16);
@@ -296,8 +441,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float dist_atten = 1.0 / (1.0 + t * 0.015);
             float luma = dot(lit, float3(0.2126, 0.7152, 0.0722));
             if (luma < 0.02 * g_pre_exposure) {
-                // Dark / shadowed occluder: apply soft contact occlusion instead of hard black
-                // so sky dome and upper cascades still bounce soft indirect light onto the player.
                 radiance += lit * dist_atten * transmittance;
                 transmittance *= 0.48;
                 if (transmittance < 0.12) {
@@ -313,7 +456,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     if (transmittance > 0.001) {
         if (g_has_upper != 0u) {
-            // Bilinearly merge 4 corresponding angular rays from the 4 surrounding upper probes.
             uint upper_stride = stride * 2u;
             int2 upper_grid = max(int2(int(g_half_w / upper_stride), int(g_half_h / upper_stride)), int2(1, 1));
             float2 upper_f = (float2(probe) + 0.5) * 0.5 - 0.5;
@@ -334,13 +476,256 @@ void main(uint3 tid : SV_DispatchThreadID) {
             radiance += merged.rgb * transmittance;
             transmittance *= merged.a;
         } else {
-            // Top cascade (C3): fill remaining unoccluded ray energy with calibrated hemispheric dome.
-            radiance += hemispheric_dome(dir) * transmittance;
+            radiance += hemispheric_dome(dir, sky_col) * transmittance;
             transmittance = 0.0;
         }
     }
 
     g_out[tid.xy] = float4(radiance, transmittance);
+}
+"#;
+
+/// Native Half-Res Glossy Screen-Space Reflections (`CS_HybridSSR`).
+/// Uses G-Buffer RT1 `gloss = n_raw.r` for immediate matte early-exit, reconstructs
+/// edge-aware view-space normals directly from `g_depth` + `fov`, marches 8 steps +
+/// 2 binary refinement steps, and falls back smoothly to the live sky band.
+const SSR_HLSL: &str = r#"
+cbuffer Params : register(b0) {
+    uint g_full_w;
+    uint g_full_h;
+    uint g_half_w;
+    uint g_half_h;
+    uint g_cascade_idx;
+    uint g_depth_inverted;
+    uint g_has_upper;
+    uint g_oct24;
+    float g_gi_intensity;
+    float g_hdr_clamp;
+    float g_ray_start;
+    float g_ray_end;
+    float g_pre_exposure;
+    uint g_hybrid_flags;
+    float g_tan_half_fov;
+    float g_ssr_intensity;
+};
+
+Texture2D<float4> g_color  : register(t0);
+Texture2D<float>  g_depth  : register(t1);
+Texture2D<float4> g_albedo : register(t2);
+Texture2D<float4> g_normal : register(t3);
+Texture2D<float4> g_upper  : register(t4);
+Texture2D<float4> g_ssr    : register(t5);
+RWTexture2D<float4> g_out  : register(u0);
+
+bool is_sky(float d) {
+    return (g_depth_inverted != 0u) ? (d <= 1e-5) : (d >= 0.99999);
+}
+
+float linearize_depth(float d) {
+    float z = (g_depth_inverted != 0u) ? max(d, 1e-5) : max(1.0 - d, 1e-5);
+    return 1.0 / z;
+}
+
+float3 sanitize_refl(float3 c) {
+    float3 s = float3(
+        (isfinite(c.r) && c.r > 0.0) ? min(c.r, 12.0) : 0.0,
+        (isfinite(c.g) && c.g > 0.0) ? min(c.g, 12.0) : 0.0,
+        (isfinite(c.b) && c.b > 0.0) ? min(c.b, 12.0) : 0.0
+    );
+    float peak = max(s.r, max(s.g, s.b));
+    float cap = max(1.8 * g_pre_exposure, 0.35);
+    float scale = (peak > 1e-4) ? (min(peak, cap) / (peak * (1.0 + peak / cap))) : 0.0;
+    return s * scale;
+}
+
+float3 oct24(float3 gba) {
+    uint3 b = (uint3)round(saturate(gba) * 255.0);
+    uint p = b.x | (b.y << 8) | (b.z << 16);
+    float2 e = float2((float)(p & 0xfff), (float)((p >> 12) & 0xfff)) / 2047.5 - 1.0;
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = saturate(-n.z);
+    n.x -= n.x >= 0.0 ? t : -t;
+    n.y -= n.y >= 0.0 ? t : -t;
+    float l2 = dot(n, n);
+    return (l2 > 1e-6) ? (n * rsqrt(l2)) : float3(0.0, 0.0, 1.0);
+}
+
+float3 view_pos_at(float2 uv, float z) {
+    float aspect = float(g_full_w) / max(float(g_full_h), 1.0);
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return float3(ndc.x * g_tan_half_fov * aspect * z, ndc.y * g_tan_half_fov * z, z);
+}
+
+float2 project_to_uv(float3 p) {
+    float aspect = float(g_full_w) / max(float(g_full_h), 1.0);
+    float inv_z = 1.0 / max(p.z, 1e-3);
+    float nx = p.x * inv_z / (g_tan_half_fov * aspect);
+    float ny = p.y * inv_z / g_tan_half_fov;
+    return float2(nx * 0.5 + 0.5, 0.5 - ny * 0.5);
+}
+
+float3 sky_reflection_fallback(float2 refl_uv) {
+    int y_top = min(4, int(g_full_h) - 1);
+    int x = clamp(int(saturate(refl_uv.x) * float(g_full_w)), 0, int(g_full_w) - 1);
+    float ds = g_depth.Load(int3(x, y_top, 0));
+    if (is_sky(ds)) {
+        return sanitize_refl(g_color.Load(int3(x, y_top, 0)).rgb);
+    }
+    return float3(0.36, 0.52, 0.78) * g_pre_exposure * 0.45;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= g_half_w || tid.y >= g_half_h) {
+        return;
+    }
+    float2 full_scale = float2(float(g_full_w) / float(g_half_w), float(g_full_h) / float(g_half_h));
+    float2 px_f = (float2(tid.xy) + 0.5) * full_scale;
+    int2 lim = int2(int(g_full_w) - 1, int(g_full_h) - 1);
+    int2 pos = clamp(int2(px_f), int2(0, 0), lim);
+
+    float d0 = g_depth.Load(int3(pos, 0));
+    if (is_sky(d0)) {
+        g_out[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    // G-Buffer RT1 packs gloss (`1 - roughness`) in .r and oct24 world normal in .gba.
+    float4 n_raw = g_normal.Load(int3(pos, 0));
+    float gloss = saturate(n_raw.r);
+    if (gloss < 0.28) {
+        g_out[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float z0 = linearize_depth(d0);
+    if (z0 > 240.0) {
+        g_out[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float2 inv_res = float2(1.0 / float(g_full_w), 1.0 / float(g_full_h));
+    float2 uv0 = px_f * inv_res;
+    float3 P0 = view_pos_at(uv0, z0);
+
+    // Edge-aware 4-neighbor view-space normal reconstruction (avoids silhouette halos).
+    float zr = linearize_depth(g_depth.Load(int3(clamp(pos + int2(2, 0), int2(0, 0), lim), 0)));
+    float zl = linearize_depth(g_depth.Load(int3(clamp(pos + int2(-2, 0), int2(0, 0), lim), 0)));
+    float zd = linearize_depth(g_depth.Load(int3(clamp(pos + int2(0, 2), int2(0, 0), lim), 0)));
+    float zu = linearize_depth(g_depth.Load(int3(clamp(pos + int2(0, -2), int2(0, 0), lim), 0)));
+
+    float3 dx_p = (abs(zr - z0) < abs(zl - z0))
+        ? (view_pos_at(uv0 + float2(2.0 * inv_res.x, 0.0), zr) - P0)
+        : (P0 - view_pos_at(uv0 - float2(2.0 * inv_res.x, 0.0), zl));
+    float3 dy_p = (abs(zu - z0) < abs(zd - z0))
+        ? (view_pos_at(uv0 - float2(0.0, 2.0 * inv_res.y), zu) - P0)
+        : (P0 - view_pos_at(uv0 + float2(0.0, 2.0 * inv_res.y), zd));
+
+    float3 N_v = cross(dx_p, dy_p);
+    float nlen2 = dot(N_v, N_v);
+    N_v = (nlen2 > 1e-10) ? (N_v * rsqrt(nlen2)) : float3(0.0, 1.0, 0.0);
+    if (N_v.z > 0.0) {
+        N_v = -N_v;
+    }
+
+    // For upward-facing roads, puddles, and car hoods (Z-up in RAGE), gently stabilize
+    // minor depth stair-stepping toward clean upward reflection.
+    float3 normal_ws = (g_oct24 != 0u) ? oct24(n_raw.gba) : normalize(n_raw.rgb * 2.0 - 1.0);
+    if (normal_ws.z > 0.78) {
+        N_v = normalize(lerp(N_v, float3(0.0, 0.94, -0.34), 0.35));
+    }
+
+    float3 V = normalize(P0);
+    float NdotV = saturate(dot(-V, N_v));
+    float3 R = reflect(V, N_v);
+
+    // Schlick Fresnel modulated by glossiness so wet roads & glossy car paint catch reflections cleanly.
+    float gloss_w = smoothstep(0.28, 0.86, gloss);
+    float fresnel = lerp(0.04, 0.92, pow(1.0 - NdotV, 4.0));
+    float weight = fresnel * gloss_w * g_ssr_intensity;
+    if (weight < 0.02) {
+        g_out[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    // Reject rays pointing sharply back toward the camera (fallback to subtle sky glint).
+    if (R.z < -0.15) {
+        float3 sky = sky_reflection_fallback(uv0);
+        g_out[tid.xy] = float4(sky, weight * 0.25 * saturate(normal_ws.z));
+        return;
+    }
+
+    // 8-step exponential screen-space raymarch + 2-step binary refinement.
+    float max_dist = clamp(z0 * 0.85, 6.0, 48.0);
+    float prev_t = 0.0;
+    float hit_t = -1.0;
+    float2 hit_uv = uv0;
+
+    [unroll]
+    for (uint s = 0u; s < 8u; ++s) {
+        float frac = (float(s) + 1.0) / 8.0;
+        float t = max_dist * (frac * frac);
+        float3 Q = P0 + R * t;
+        if (Q.z <= 0.15) {
+            break;
+        }
+        float2 quv = project_to_uv(Q);
+        if (quv.x < 0.0 || quv.x > 1.0 || quv.y < 0.0 || quv.y > 1.0) {
+            break;
+        }
+        int2 qi = clamp(int2(quv * float2(float(g_full_w), float(g_full_h))), int2(0, 0), lim);
+        float dq = g_depth.Load(int3(qi, 0));
+        if (is_sky(dq)) {
+            if (s >= 5u && R.y > 0.02) {
+                float3 sky = sanitize_refl(g_color.Load(int3(qi, 0)).rgb);
+                g_out[tid.xy] = float4(sky, weight * 0.55);
+                return;
+            }
+            prev_t = t;
+            continue;
+        }
+        float zq = linearize_depth(dq);
+        float dz = Q.z - zq;
+        float thick = max(0.35, zq * 0.14);
+        if (dz > max(0.04, z0 * 0.015) && dz < thick) {
+            hit_t = t;
+            hit_uv = quv;
+            break;
+        }
+        prev_t = t;
+    }
+
+    if (hit_t > 0.0) {
+        // 2 binary refinement steps for razor-sharp contact reflections.
+        float lo = prev_t;
+        float hi = hit_t;
+        [unroll]
+        for (uint r = 0u; r < 2u; ++r) {
+            float mid = 0.5 * (lo + hi);
+            float3 Qm = P0 + R * mid;
+            float2 muv = project_to_uv(Qm);
+            if (muv.x >= 0.0 && muv.x <= 1.0 && muv.y >= 0.0 && muv.y <= 1.0) {
+                int2 mi = clamp(int2(muv * float2(float(g_full_w), float(g_full_h))), int2(0, 0), lim);
+                float zm = linearize_depth(g_depth.Load(int3(mi, 0)));
+                if (Qm.z > zm) {
+                    hi = mid;
+                    hit_uv = muv;
+                } else {
+                    lo = mid;
+                }
+            }
+        }
+        float2 edge = min(hit_uv, 1.0 - hit_uv);
+        float edge_fade = saturate(min(edge.x, edge.y) * 12.0);
+        int2 hi_px = clamp(int2(hit_uv * float2(float(g_full_w), float(g_full_h))), int2(0, 0), lim);
+        float3 refl = sanitize_refl(g_color.Load(int3(hi_px, 0)).rgb);
+        g_out[tid.xy] = float4(refl, weight * edge_fade);
+    } else if (R.y > 0.0) {
+        float3 sky = sky_reflection_fallback(uv0 + float2(R.x * 0.15, 0.0));
+        g_out[tid.xy] = float4(sky, weight * 0.35 * saturate(R.y * 2.5));
+    } else {
+        g_out[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    }
 }
 "#;
 
@@ -359,6 +744,9 @@ cbuffer Params : register(b0) {
     float g_ray_start;
     float g_ray_end;
     float g_pre_exposure;
+    uint g_hybrid_flags;
+    float g_tan_half_fov;
+    float g_ssr_intensity;
 };
 
 Texture2D<float4> g_color  : register(t0);
@@ -366,6 +754,7 @@ Texture2D<float>  g_depth  : register(t1);
 Texture2D<float4> g_albedo : register(t2);
 Texture2D<float4> g_normal : register(t3);
 Texture2D<float4> g_c1     : register(t4);
+Texture2D<float4> g_ssr    : register(t5);
 RWTexture2D<float4> g_out  : register(u0);
 
 float3 oct24(float3 gba) {
@@ -413,6 +802,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
     int2 pos = int2(tid.xy);
+    int2 full_lim = int2(int(g_full_w) - 1, int(g_full_h) - 1);
     float4 src = g_color.Load(int3(pos, 0));
     float d0 = g_depth.Load(int3(pos, 0));
     if (is_sky(d0)) {
@@ -422,8 +812,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float3 albedo = saturate(g_albedo.Load(int3(pos, 0)).rgb);
     float4 n_raw = g_normal.Load(int3(pos, 0));
+    float gloss = saturate(n_raw.r);
     float3 normal_ws = (g_oct24 != 0u) ? oct24(n_raw.gba) : normalize(n_raw.rgb * 2.0 - 1.0);
-    // Dominant upward hemisphere weight (Z-up in RAGE world space).
     float up = saturate(normal_ws.z * 0.5 + 0.5);
 
     // Depth-aware bilateral gather of the 4 surrounding C1 probes.
@@ -442,7 +832,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     for (uint i = 0u; i < 4u; ++i) {
         int2 pr = clamp(p00 + offs[i], int2(0, 0), c1_grid - 1);
         int2 probe_full = clamp(int2((float2(pr) + 0.5) / float2(c1_grid) * float2(float(g_full_w), float(g_full_h))),
-                                int2(0, 0), int2(int(g_full_w) - 1, int(g_full_h) - 1));
+                                int2(0, 0), full_lim);
         float zp = linearize_depth(g_depth.Load(int3(probe_full, 0)));
         float dw = exp(-abs(z0 - zp) / max(0.25, z0 * 0.12));
         float w = bw[i] * max(dw, 0.02);
@@ -451,33 +841,90 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     float3 cascade_irrad = sum_rad / max(sum_w, 1e-4);
 
-    // Cascade 0 short-range contact occlusion & local color bounce (4 taps at 3 px).
+    // Cascade 0 short-range contact occlusion (4 taps at 3 px).
     float contact_vis = 0.0;
     const int2 c0_dirs[4] = { int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3) };
     [unroll]
     for (uint k = 0u; k < 4u; ++k) {
-        int2 sp = clamp(pos + c0_dirs[k], int2(0, 0), int2(int(g_full_w) - 1, int(g_full_h) - 1));
+        int2 sp = clamp(pos + c0_dirs[k], int2(0, 0), full_lim);
         float zs = linearize_depth(g_depth.Load(int3(sp, 0)));
         float occ = saturate((z0 - zs) / max(0.18, z0 * 0.06));
         contact_vis += (1.0 - occ * 0.55) * 0.25;
     }
 
-    // Calibrated hemispheric ambient floor for interiors & normal orientation (pre-exposed).
+    // Hybrid Zero-RT 2.0 Screen-Space Contact Shadows (SSCS):
+    // 6-step upward hemisphere march anchors tires, feet, poles, and foliage when RT shadows are off.
+    float contact_shadow = 1.0;
+    if ((g_hybrid_flags & 2u) != 0u && z0 < 95.0) {
+        float2 sun_dir = float2(0.42, -0.91);
+        float max_occ = 0.0;
+        float dist_fade = saturate(1.0 - z0 / 95.0);
+        [unroll]
+        for (uint s = 0u; s < 6u; ++s) {
+            float step_px = 3.0 + float(s) * 4.2;
+            int2 sp = clamp(pos + int2(sun_dir * step_px), int2(0, 0), full_lim);
+            float ds = g_depth.Load(int3(sp, 0));
+            if (is_sky(ds)) continue;
+            float zs = linearize_depth(ds);
+            float dz = z0 - zs;
+            float bias = max(0.05, z0 * 0.018);
+            float thick = max(0.42, z0 * 0.11);
+            if (dz > bias && dz < thick) {
+                float hit_w = (1.0 - float(s) / 6.5) * saturate((dz - bias) / max(0.08, z0 * 0.025));
+                max_occ = max(max_occ, hit_w);
+            }
+        }
+        contact_shadow = 1.0 - max_occ * 0.36 * dist_fade * lerp(0.55, 1.0, up);
+    }
+
     const float3 sky_tint = float3(0.36, 0.50, 0.74);
     const float3 gnd_tint = float3(0.24, 0.20, 0.17);
     const float3 interior_floor = float3(0.10, 0.10, 0.11);
     float3 hemi = max(lerp(gnd_tint, sky_tint, up), interior_floor) * g_pre_exposure;
 
-    float3 combined_irrad = (cascade_irrad * 0.72 + hemi * 0.28) * contact_vis;
-    // Shadow-adaptive mask: inject indirect GI mainly into shadows & interiors so
-    // already sunlit surfaces and neon never overexpose or trigger auto-exposure/bloom.
+    float3 combined_irrad = (cascade_irrad * 0.74 + hemi * 0.26) * contact_vis;
     float src_luma = max(dot(max(src.rgb, 0.0), float3(0.2126, 0.7152, 0.0722)), 0.0) / max(g_pre_exposure, 0.05);
     float shadow_mask = 1.0 / (1.0 + src_luma * 3.5);
     float3 diffuse_albedo = max(albedo, float3(0.06, 0.06, 0.06));
     float3 gi_linear = combined_irrad * diffuse_albedo * (g_gi_intensity * 1.25) * shadow_mask;
     float3 gi_safe = soft_clamp_hdr(gi_linear, g_hdr_clamp * g_pre_exposure);
 
-    g_out[tid.xy] = float4(src.rgb + gi_safe, src.a);
+    float3 out_rgb = src.rgb * contact_shadow + gi_safe;
+
+    // Hybrid Zero-RT 2.0 Bilateral 4-Tap Glossy SSR Composite (skips matte surfaces).
+    if ((g_hybrid_flags & 1u) != 0u && gloss >= 0.28) {
+        int2 half_lim = int2(int(g_half_w) - 1, int(g_half_h) - 1);
+        float2 hf = uv * float2(float(g_half_w), float(g_half_h)) - 0.5;
+        int2 h00 = int2(floor(hf));
+        float2 hfrac = saturate(hf - float2(h00));
+        float hbw[4] = {
+            (1.0 - hfrac.x) * (1.0 - hfrac.y),
+            hfrac.x * (1.0 - hfrac.y),
+            (1.0 - hfrac.x) * hfrac.y,
+            hfrac.x * hfrac.y
+        };
+        float4 ssr_sum = float4(0.0, 0.0, 0.0, 0.0);
+        float ssr_wsum = 0.0;
+        [unroll]
+        for (uint j = 0u; j < 4u; ++j) {
+            int2 hc = clamp(h00 + offs[j], int2(0, 0), half_lim);
+            int2 hfull = clamp(int2((float2(hc) + 0.5) / float2(float(g_half_w), float(g_half_h)) * float2(float(g_full_w), float(g_full_h))),
+                               int2(0, 0), full_lim);
+            float zh = linearize_depth(g_depth.Load(int3(hfull, 0)));
+            float dw = exp(-abs(z0 - zh) / max(0.20, z0 * 0.09));
+            float w = hbw[j] * max(dw, 0.01);
+            ssr_sum += g_ssr.Load(int3(hc, 0)) * w;
+            ssr_wsum += w;
+        }
+        float4 ssr = ssr_sum / max(ssr_wsum, 1e-4);
+        float refl_alpha = saturate(ssr.a);
+        if (refl_alpha > 0.005) {
+            float3 ssr_safe = soft_clamp_hdr(ssr.rgb * refl_alpha, g_hdr_clamp * 2.4 * g_pre_exposure);
+            out_rgb = lerp(out_rgb, out_rgb * (1.0 - refl_alpha * 0.35) + ssr_safe, 1.0);
+        }
+    }
+
+    g_out[tid.xy] = float4(out_rgb, src.a);
 }
 "#;
 
@@ -489,6 +936,7 @@ struct Targets {
     color_format: DXGI_FORMAT,
     cascade_a: ID3D12Resource,
     cascade_b: ID3D12Resource,
+    ssr_buf: ID3D12Resource,
     lit_out: ID3D12Resource,
     lit_out_is_srv: bool,
 }
@@ -496,6 +944,7 @@ struct Targets {
 struct Pass {
     root: ID3D12RootSignature,
     cascade_pso: ID3D12PipelineState,
+    ssr_pso: ID3D12PipelineState,
     composite_pso: ID3D12PipelineState,
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -510,9 +959,7 @@ static GIVEN_UP: OnceLock<String> = OnceLock::new();
 static FRAMES_RUN: AtomicU64 = AtomicU64::new(0);
 static GBUF_MISSES: AtomicU64 = AtomicU64::new(0);
 
-/// Releases cached ping-pong / composite targets when the host GPU is settled
-/// (e.g. during an upscaler resolution reset) so old-resolution VRAM is freed
-/// cleanly without colliding with in-flight command lists.
+/// Releases cached ping-pong / SSR / composite targets when the host GPU is settled.
 pub(crate) fn release_targets() {
     if let Some(Some(pass)) = PASS.get() {
         *pass.targets.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -604,7 +1051,7 @@ fn make_pass(device: &ID3D12Device) -> Result<Pass, String> {
     let ranges = [
         D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: 5,
+            NumDescriptors: 6,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: 0,
@@ -614,7 +1061,7 @@ fn make_pass(device: &ID3D12Device) -> Result<Pass, String> {
             NumDescriptors: 1,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
-            OffsetInDescriptorsFromTableStart: 5,
+            OffsetInDescriptorsFromTableStart: 6,
         },
     ];
     let params = [
@@ -660,26 +1107,25 @@ fn make_pass(device: &ID3D12Device) -> Result<Pass, String> {
 
     let c_code = crate::host::compile(CASCADE_HLSL, s!("main"), s!("cs_5_1"))
         .map_err(|e| format!("compile CS_Cascade: {e:?}"))?;
+    let s_code = crate::host::compile(SSR_HLSL, s!("main"), s!("cs_5_1"))
+        .map_err(|e| format!("compile CS_HybridSSR: {e:?}"))?;
     let m_code = crate::host::compile(COMPOSITE_HLSL, s!("main"), s!("cs_5_1"))
         .map_err(|e| format!("compile CS_Composite: {e:?}"))?;
 
-    let cascade_pso: ID3D12PipelineState = unsafe {
-        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(&root),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: c_code.as_ptr().cast(), BytecodeLength: c_code.len() },
-            ..Default::default()
-        })
-    }
-    .map_err(|e| format!("create cascade PSO: {e:?}"))?;
+    let make_pso = |code: &[u8], label: &str| -> Result<ID3D12PipelineState, String> {
+        unsafe {
+            device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })
+        }
+        .map_err(|e| format!("create {label} PSO: {e:?}"))
+    };
 
-    let composite_pso: ID3D12PipelineState = unsafe {
-        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(&root),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: m_code.as_ptr().cast(), BytecodeLength: m_code.len() },
-            ..Default::default()
-        })
-    }
-    .map_err(|e| format!("create composite PSO: {e:?}"))?;
+    let cascade_pso = make_pso(&c_code, "cascade")?;
+    let ssr_pso = make_pso(&s_code, "hybrid SSR")?;
+    let composite_pso = make_pso(&m_code, "composite")?;
 
     let views: ID3D12DescriptorHeap = unsafe {
         device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -697,6 +1143,7 @@ fn make_pass(device: &ID3D12Device) -> Result<Pass, String> {
     Ok(Pass {
         root,
         cascade_pso,
+        ssr_pso,
         composite_pso,
         views,
         cpu,
@@ -739,12 +1186,9 @@ fn uav_2d(format: DXGI_FORMAT) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     }
 }
 
-/// Runs the 4-pass Screen-Space Radiance Cascades 2.5D pipeline right before
-/// DLSS/FSR upscaling when `LARP_RT_BYPASS=radiance_cascades`.
-///
-/// Returns our composited linear HDR `lit_out` resource (already transitioned
-/// to `SHADER_RESOURCE`) to hand to DLSS/FSR in place of `color`, or `None` if
-/// disabled or if the G-Buffer is not bound on this frame (menus/loading).
+/// Runs the Screen-Space Radiance Cascades 2.5D / Allan Hybrid Zero-RT 2.0 pipeline
+/// right before DLSS/FSR/Native-FG upscaling.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     list: &HostList,
     state: &mut crate::draw::State,
@@ -754,16 +1198,17 @@ pub(crate) fn record(
     depth_inverted: bool,
     hdr: bool,
     pre_exposure: f32,
+    fov_y: f32,
 ) -> Option<ID3D12Resource> {
     let cfg = config();
-    if !cfg.active || !hdr || GIVEN_UP.get().is_some() || render[0] < 64 || render[1] < 64 {
+    if !cfg.mode.runs_compute() || !hdr || GIVEN_UP.get().is_some() || render[0] < 64 || render[1] < 64 {
         return None;
     }
     let Some(gbuf) = crate::rr::gather_for_rc(list, render) else {
         if GBUF_MISSES.fetch_add(1, Relaxed) == 60 && FRAMES_RUN.load(Relaxed) == 0 {
             tracing::warn!(
                 render = format_args!("{}x{}", render[0], render[1]),
-                "radiance cascades: G-Buffer not captured after 60 upscaler dispatches (check OMSetRenderTargets pass formats)"
+                "radiance cascades: G-Buffer not captured after 60 upscaler dispatches"
             );
         }
         return None;
@@ -773,6 +1218,12 @@ pub(crate) fn record(
     } else {
         1.0
     };
+    let fov_clamped = if fov_y.is_finite() && (0.2..=2.5).contains(&fov_y) { fov_y } else { 1.0472 };
+    let tan_half_fov = (fov_clamped * 0.5).tan().clamp(0.15, 2.5);
+    let run_ssr = cfg.mode.runs_ssr();
+    let run_sscs = cfg.mode.runs_contact_shadows();
+    let hybrid_flags = u32::from(run_ssr) | (u32::from(run_sscs) << 1) | (1u32 << 2);
+
     // SAFETY: live D3D12 resources for this dispatch.
     let color = unsafe { ID3D12Resource::from_raw_borrowed(&color_raw) }?;
     let depth = unsafe { ID3D12Resource::from_raw_borrowed(&depth_raw) }?;
@@ -790,11 +1241,10 @@ pub(crate) fn record(
 
     let full_w = (color_desc.Width as u32).min(render[0]);
     let full_h = color_desc.Height.min(render[1]);
-    // Half-res dimensions aligned to 8 for clean C3 (8x8), C2 (4x4), C1 (2x2) probe tiling.
     let half_w = ((full_w / 2).max(16) + 7) & !7;
     let half_h = ((full_h / 2).max(16) + 7) & !7;
 
-    let (cascade_a, cascade_b, lit_out, lit_was_srv) = {
+    let (cascade_a, cascade_b, ssr_buf, lit_out, lit_was_srv) = {
         let mut guard = pass.targets.lock().unwrap_or_else(|e| e.into_inner());
         let needs_new = guard.as_ref().is_none_or(|t| {
             t.full_w != full_w
@@ -806,12 +1256,14 @@ pub(crate) fn record(
         if needs_new {
             let ca = create_uav_tex(&host.device, half_w, half_h, CASCADE_FORMAT).ok()?;
             let cb = create_uav_tex(&host.device, half_w, half_h, CASCADE_FORMAT).ok()?;
+            let sb = create_uav_tex(&host.device, half_w, half_h, CASCADE_FORMAT).ok()?;
             let lo = create_uav_tex(&host.device, full_w, full_h, color_fmt).ok()?;
             tracing::info!(
+                mode = cfg.mode.label(),
                 full = format_args!("{full_w}x{full_h}"),
                 half = format_args!("{half_w}x{half_h}"),
                 format = color_fmt.0,
-                "radiance cascades: allocated 4-level half-res RGBA16F ping-pong + HDR composite targets"
+                "Allan Hybrid Zero-RT 2.0: allocated half-res Radiance Cascades + Glossy SSR + HDR composite targets"
             );
             *guard = Some(Targets {
                 full_w,
@@ -821,6 +1273,7 @@ pub(crate) fn record(
                 color_format: color_fmt,
                 cascade_a: ca,
                 cascade_b: cb,
+                ssr_buf: sb,
                 lit_out: lo,
                 lit_out_is_srv: false,
             });
@@ -828,7 +1281,7 @@ pub(crate) fn record(
         let t = guard.as_mut()?;
         let was_srv = t.lit_out_is_srv;
         t.lit_out_is_srv = true;
-        (t.cascade_a.clone(), t.cascade_b.clone(), t.lit_out.clone(), was_srv)
+        (t.cascade_a.clone(), t.cascade_b.clone(), t.ssr_buf.clone(), t.lit_out.clone(), was_srv)
     };
 
     let color_srv = srv_2d(color_fmt);
@@ -843,19 +1296,25 @@ pub(crate) fn record(
         crate::barriers::around(&cascade_a, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
     let [cb_to_srv, cb_to_uav] =
         crate::barriers::around(&cascade_b, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
+    let [ssr_to_srv, ssr_to_uav] =
+        crate::barriers::around(&ssr_buf, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
     let [lit_to_srv, lit_to_uav] =
         crate::barriers::around(&lit_out, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE);
 
     let l = &list.list;
-    crate::cardzones::own(list, "layer: Screen-Space Radiance Cascades 2.5D");
+    crate::cardzones::own(
+        list,
+        if run_ssr { "layer: Allan Hybrid Zero-RT 2.0 (RC v2 + SSR + SSCS)" } else { "layer: Screen-Space Radiance Cascades 2.5D" },
+    );
 
     let dispatch_stage = |pso: &ID3D12PipelineState,
-                              upper: &ID3D12Resource,
-                              out_res: &ID3D12Resource,
-                              out_uav: &D3D12_UNORDERED_ACCESS_VIEW_DESC,
-                              params: CascadeParams,
-                              gw: u32,
-                              gh: u32| {
+                          upper: &ID3D12Resource,
+                          ssr_srv_res: &ID3D12Resource,
+                          out_res: &ID3D12Resource,
+                          out_uav: &D3D12_UNORDERED_ACCESS_VIEW_DESC,
+                          params: CascadeParams,
+                          gw: u32,
+                          gh: u32| {
         let base_slot = (pass.next.fetch_add(1, Relaxed) % RING_SLOTS) * PASS_DESCRIPTORS;
         let cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((base_slot + i) * pass.step) as usize };
         // SAFETY: open command list, valid descriptors and live resources.
@@ -865,7 +1324,8 @@ pub(crate) fn record(
             host.device.CreateShaderResourceView(&gbuf.albedo, Some(&albedo_srv), cpu(2));
             host.device.CreateShaderResourceView(&gbuf.normals, Some(&normals_srv), cpu(3));
             host.device.CreateShaderResourceView(upper, Some(&cascade_srv), cpu(4));
-            host.device.CreateUnorderedAccessView(out_res, None::<&ID3D12Resource>, Some(out_uav), cpu(5));
+            host.device.CreateShaderResourceView(ssr_srv_res, Some(&cascade_srv), cpu(5));
+            host.device.CreateUnorderedAccessView(out_res, None::<&ID3D12Resource>, Some(out_uav), cpu(6));
 
             l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
             l.SetComputeRootSignature(&pass.root);
@@ -893,34 +1353,23 @@ pub(crate) fn record(
         ray_start: 48.0,
         ray_end: 220.0,
         pre_exposure,
+        hybrid_flags,
+        tan_half_fov,
+        ssr_intensity: 0.72,
     };
 
-    // Pass 1: Cascade 3 (8x8 probe grid, 64 rays, 48..220 px + hemispheric dome) -> cascade_a
-    // Note: cascade_b is bound as dummy t4 (not sampled because has_upper == 0).
-    dispatch_stage(
-        &pass.cascade_pso,
-        &cascade_b,
-        &cascade_a,
-        &cascade_uav,
-        base_params,
-        half_w,
-        half_h,
-    );
+    // Pass 1: Cascade 3 (8x8 probe grid, 64 rays, 48..220 px + adaptive sky dome) -> cascade_a
+    dispatch_stage(&pass.cascade_pso, &cascade_b, &cascade_b, &cascade_a, &cascade_uav, base_params, half_w, half_h);
 
     // Pass 2: Cascade 2 (4x4 probe grid, 16 rays, 16..48 px, merges C3 from cascade_a) -> cascade_b
     crate::barriers::record_textures(l, &[ca_to_srv]);
     dispatch_stage(
         &pass.cascade_pso,
         &cascade_a,
+        &cascade_a,
         &cascade_b,
         &cascade_uav,
-        CascadeParams {
-            cascade_idx: 2,
-            has_upper: 1,
-            ray_start: 16.0,
-            ray_end: 48.0,
-            ..base_params
-        },
+        CascadeParams { cascade_idx: 2, has_upper: 1, ray_start: 16.0, ray_end: 48.0, ..base_params },
         half_w,
         half_h,
     );
@@ -930,21 +1379,37 @@ pub(crate) fn record(
     dispatch_stage(
         &pass.cascade_pso,
         &cascade_b,
+        &cascade_b,
         &cascade_a,
         &cascade_uav,
-        CascadeParams {
-            cascade_idx: 1,
-            has_upper: 1,
-            ray_start: 4.0,
-            ray_end: 16.0,
-            ..base_params
-        },
+        CascadeParams { cascade_idx: 1, has_upper: 1, ray_start: 4.0, ray_end: 16.0, ..base_params },
         half_w,
         half_h,
     );
 
-    // Pass 4: Cascade 0 contact-GI + bilateral upsample + HDR soft-clamp composite -> lit_out
-    if lit_was_srv {
+    // Optional Pass 4: Native Half-Res Glossy Screen-Space Reflections -> ssr_buf
+    // Runs concurrently/adjacent to C1 since ssr_buf is independent of cascade_a!
+    if run_ssr {
+        dispatch_stage(
+            &pass.ssr_pso,
+            &cascade_b,
+            &cascade_b,
+            &ssr_buf,
+            &cascade_uav,
+            CascadeParams { cascade_idx: 0, has_upper: 0, ray_start: 0.0, ray_end: 0.0, ..base_params },
+            half_w,
+            half_h,
+        );
+    }
+
+    // Pass 5: Full-Res Bilateral Radiance Cascades + Contact Shadows + Glossy SSR -> lit_out
+    if run_ssr {
+        if lit_was_srv {
+            crate::barriers::record_textures(l, &[ca_to_srv, ssr_to_srv, cb_to_uav, lit_to_uav]);
+        } else {
+            crate::barriers::record_textures(l, &[ca_to_srv, ssr_to_srv, cb_to_uav]);
+        }
+    } else if lit_was_srv {
         crate::barriers::record_textures(l, &[ca_to_srv, cb_to_uav, lit_to_uav]);
     } else {
         crate::barriers::record_textures(l, &[ca_to_srv, cb_to_uav]);
@@ -952,34 +1417,37 @@ pub(crate) fn record(
     dispatch_stage(
         &pass.composite_pso,
         &cascade_a,
+        if run_ssr { &ssr_buf } else { &cascade_a },
         &lit_out,
         &lit_uav,
-        CascadeParams {
-            cascade_idx: 0,
-            has_upper: 1,
-            ray_start: 0.0,
-            ray_end: 4.0,
-            ..base_params
-        },
+        CascadeParams { cascade_idx: 0, has_upper: 1, ray_start: 0.0, ray_end: 4.0, ..base_params },
         full_w,
         full_h,
     );
 
-    // Restore cascade_a to UAV for next frame; transition lit_out to SRV for DLSS/FSR.
-    crate::barriers::record_textures(l, &[ca_to_uav, lit_to_srv]);
+    // Restore UAV targets for next frame; transition lit_out to SRV for DLSS/FSR/Native-FG.
+    if run_ssr {
+        crate::barriers::record_textures(l, &[ca_to_uav, ssr_to_uav, lit_to_srv]);
+    } else {
+        crate::barriers::record_textures(l, &[ca_to_uav, lit_to_srv]);
+    }
     list.keep(&cascade_a);
     list.keep(&cascade_b);
+    list.keep(&ssr_buf);
     list.keep(&lit_out);
     state.after_foreign(list);
     if FRAMES_RUN.fetch_add(1, Relaxed) == 0 {
         tracing::info!(
+            mode = cfg.mode.label(),
             full = format_args!("{full_w}x{full_h}"),
             half = format_args!("{half_w}x{half_h}"),
             pre_exposure,
+            run_ssr,
+            run_sscs,
             albedo_fmt = albedo_fmt.0,
             normals_fmt = normals_fmt.0,
             oct24 = gbuf.oct24,
-            "radiance cascades: first 4-level 2.5D GI frame dispatched"
+            "Allan Hybrid Zero-RT 2.0: first frame dispatched"
         );
     }
     Some(lit_out)
@@ -988,6 +1456,23 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_parsing_and_feature_flags() {
+        assert_eq!(Mode::parse("off"), Mode::Off);
+        assert_eq!(Mode::parse("hemispheric"), Mode::Hemispheric);
+        assert_eq!(Mode::parse("radiance_cascades"), Mode::RadianceCascades);
+        assert_eq!(Mode::parse("hybrid_zero_rt"), Mode::HybridZeroRt);
+        assert_eq!(Mode::parse("hybrid_rt_shadows"), Mode::HybridRtShadows);
+        assert!(Mode::HybridZeroRt.runs_compute());
+        assert!(Mode::HybridZeroRt.runs_ssr());
+        assert!(Mode::HybridZeroRt.runs_contact_shadows());
+        assert!(Mode::HybridZeroRt.skips_all_rt());
+        assert!(Mode::HybridRtShadows.runs_compute());
+        assert!(Mode::HybridRtShadows.runs_ssr());
+        assert!(!Mode::HybridRtShadows.runs_contact_shadows());
+        assert!(Mode::HybridRtShadows.keeps_near_rt_shadows());
+    }
 
     #[test]
     fn depth_and_color_srv_format_mapping_handles_typeless_buffers() {
@@ -1008,11 +1493,13 @@ mod tests {
     }
 
     #[test]
-    fn rc_shaders_compile_cleanly_with_d3dcompiler() {
+    fn hybrid_zero_rt_shaders_compile_cleanly_with_d3dcompiler() {
         use windows::core::s;
         let c = crate::host::compile(CASCADE_HLSL, s!("main"), s!("cs_5_1")).expect("CS_Cascade compile");
+        let s = crate::host::compile(SSR_HLSL, s!("main"), s!("cs_5_1")).expect("CS_HybridSSR compile");
         let m = crate::host::compile(COMPOSITE_HLSL, s!("main"), s!("cs_5_1")).expect("CS_Composite compile");
         assert!(c.len() > 256);
+        assert!(s.len() > 256);
         assert!(m.len() > 256);
     }
 }

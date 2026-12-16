@@ -257,8 +257,8 @@ fn build_summary_report(
         l.use_mfg_unlocker, l.dlss_preset, l.dlss_int8, l.xess_frame_generation, l.anr_frame_generation
     ));
     out.push_str(&format!(
-        "RT Bypass     : {} | Skip RT Build: {} | 32-bit HDR RT: {} | Async Compute: {} | Subrender Workers: {}\n",
-        l.rt_bypass, l.skip_rt_build, l.downgrade_fp16_rt, l.async_compute, l.subrender_workers
+        "RT Bypass     : {} | RR Denoiser Bypass: {} | Skip RT Build: {} | 32-bit HDR RT: {} | Async Compute: {} | Subrender Workers: {}\n",
+        l.rt_bypass, l.rr_rt_blend, l.skip_rt_build, l.downgrade_fp16_rt, l.async_compute, l.subrender_workers
     ));
     out.push_str(&format!(
         "Allow Tearing : {} | VSync: {} | iGPU Offload: {} | Mods Enabled: {}\n",

@@ -236,8 +236,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         Target::RtBypass => match text.trim().to_ascii_lowercase().as_str() {
             "off" | "0" => Some(0.0),
-            "hemispheric" | "1" => Some(1.0),
+            "hemispheric" | "hemi" | "1" => Some(1.0),
             "radiance_cascades" | "rc" | "ssrc" | "2" => Some(2.0),
+            "hybrid_zero_rt" | "hybrid" | "zero_rt" | "rc_ssr" | "3" => Some(3.0),
+            "hybrid_rt_shadows" | "hybrid_shadows" | "rt_shadows" | "4" => Some(4.0),
             _ => None,
         },
         Target::RtBypassGiIntensity => text
@@ -379,8 +381,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::RtBypass => {
-            larp_gpu::radiance_cascades::ask_hemispheric(value.is_some_and(|v| (v - 1.0).abs() < 0.1));
-            larp_gpu::radiance_cascades::ask_active(value.is_some_and(|v| (v - 2.0).abs() < 0.1));
+            let mode = match value.map(|v| v.round() as i32) {
+                Some(1) => larp_gpu::radiance_cascades::Mode::Hemispheric,
+                Some(2) => larp_gpu::radiance_cascades::Mode::RadianceCascades,
+                Some(3) => larp_gpu::radiance_cascades::Mode::HybridZeroRt,
+                Some(4) => larp_gpu::radiance_cascades::Mode::HybridRtShadows,
+                _ => larp_gpu::radiance_cascades::Mode::Off,
+            };
+            larp_gpu::radiance_cascades::ask_mode(mode);
         }
         Target::RtBypassGiIntensity => larp_gpu::radiance_cascades::ask_gi_intensity(value.unwrap_or(0.06) as f32),
         Target::RtBypassHdrClamp => larp_gpu::radiance_cascades::ask_hdr_clamp(value.unwrap_or(0.15) as f32),
@@ -449,13 +457,7 @@ fn ours_status(target: Target) -> String {
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
         Target::RtBypass | Target::RtBypassGiIntensity | Target::RtBypassHdrClamp => {
-            if larp_gpu::radiance_cascades::active() {
-                "Radiance Cascades 2.5D active (skipping RTAS ray dispatches).".into()
-            } else if larp_gpu::radiance_cascades::hemispheric_active() {
-                "Hemispheric RT Bypass active (skipping RTAS ray dispatches).".into()
-            } else {
-                "Standard hardware RT lighting active.".into()
-            }
+            larp_gpu::radiance_cascades::status()
         }
         Target::VrsMode => larp_gpu::vrs::status(),
         Target::CityGovernor => larp_gpu::governor::status(),

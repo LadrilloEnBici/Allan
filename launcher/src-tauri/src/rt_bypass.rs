@@ -258,7 +258,10 @@ pub fn sync_shaders(root: &Path, shader_dir: Option<&Path>, options: &LaunchOpti
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
 
-    if options.rt_bypass == "off" || options.rt_bypass == "radiance_cascades" {
+    if matches!(
+        options.rt_bypass.as_str(),
+        "off" | "radiance_cascades" | "hybrid_zero_rt" | "hybrid_rt_shadows"
+    ) {
         for file in &previous.files {
             restore_or_remove(file)?;
         }
@@ -451,6 +454,104 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             upsert("skip_rt_build", "off");
         } else {
             upsert("skip_rt_build", "on");
+        }
+    }
+
+    // Allan Bestia 1 / Bestia 2 / Bestia 3 dedicated turbo profiles (Series S lean targets).
+    if matches!(options.console.as_str(), "bestia-1" | "bestia-2" | "bestia-3") {
+        let mut upsert = |k: &'static str, v: &'static str| {
+            if let Some(existing) = pairs.iter_mut().find(|(name, _)| *name == k) {
+                existing.1 = v.into();
+            } else {
+                pairs.push((k, v.into()));
+            }
+        };
+        match options.console.as_str() {
+            // Bestia 1: Full Hardware RT + DLSS 4.5 Ray Reconstruction + IR Spatial Denoiser Bypass.
+            "bestia-1" => {
+                for (k, v) in [
+                    ("global_illumination_quality", "high"),
+                    ("ray_reconstruction", "on"),
+                    ("rt_bypass", "off"),
+                    ("skip_rt_build", "off"),
+                    ("rt_skip_far", "on"),
+                    ("rt_foliage", "auto"),
+                    ("vrs_mode", "edge-locked"),
+                    ("upscaler_sharpener", "clarity"),
+                    ("upscaler_sharpening", "0.5"),
+                    ("lod_scale", "0.75"),
+                    ("grass_lod", "0.6"),
+                    ("tree_tessellation_enabled", "off"),
+                    ("shadow_alpha_tinted_shadows", "off"),
+                    ("shadow_long_shadows", "off"),
+                    ("bvh_quality", "low"),
+                    ("reflex", "on+boost"),
+                ] {
+                    upsert(k, v);
+                }
+            }
+            // Bestia 2: Allan Hybrid Zero-RT 2.0 (Radiance Cascades v2 + Native Half-Res Glossy SSR + Contact Shadows).
+            "bestia-2" => {
+                for (k, v) in [
+                    ("rt_bypass", "hybrid_zero_rt"),
+                    ("rt_bypass_gi_intensity", "0.0800"),
+                    ("rt_bypass_hdr_clamp", "0.1800"),
+                    ("skip_rt_build", "on"),
+                    ("ray_reconstruction", "off"),
+                    ("vrs_mode", "edge-locked"),
+                    ("upscaler_sharpener", "clarity"),
+                    ("upscaler_sharpening", "0.55"),
+                    ("lod_scale", "0.75"),
+                    ("water_quality", "medium"),
+                    ("decal_quality", "medium"),
+                    ("grass_lod", "0.55"),
+                    ("tree_tessellation_enabled", "off"),
+                    ("shadow_alpha_tinted_shadows", "off"),
+                    ("bvh_quality", "low"),
+                    ("reflex", "on+boost"),
+                ] {
+                    upsert(k, v);
+                }
+            }
+            // Bestia 3: Maximum FPS Overdrive (Hybrid Zero-RT 2.0 + R11G11B10F HDR + Half-Rate Volumetrics + Downtown Crusher).
+            "bestia-3" => {
+                for (k, v) in [
+                    ("rt_bypass", "hybrid_zero_rt"),
+                    ("rt_bypass_gi_intensity", "0.0800"),
+                    ("rt_bypass_hdr_clamp", "0.1800"),
+                    ("skip_rt_build", "on"),
+                    ("ray_reconstruction", "off"),
+                    ("downgrade_fp16_rt", "on"),
+                    ("volumetrics_half_rate", "on"),
+                    ("vrs_mode", "edge-locked"),
+                    ("city_governor", "auto"),
+                    ("upscaler_sharpener", "clarity"),
+                    ("upscaler_sharpening", "0.6"),
+                    ("lod_scale", "0.6"),
+                    ("grass_lod", "0.35"),
+                    ("tree_quality", "low"),
+                    ("tree_tessellation_enabled", "off"),
+                    ("imposter_quality", "low"),
+                    ("bvh_quality", "low"),
+                    ("shadow_alpha_shadow_quality", "low"),
+                    ("shadow_alpha_tinted_shadows", "off"),
+                    ("shadow_grass_shadows", "low"),
+                    ("shadow_long_shadows", "off"),
+                    ("shadow_particle_shadows", "off"),
+                    ("volumetrics_quality", "low"),
+                    ("volumetrics_lighting_quality", "low"),
+                    ("reflection_quality", "low"),
+                    ("mirror_quality", "low"),
+                    ("water_quality", "low"),
+                    ("particle_quality", "low"),
+                    ("subsurface_scatter_quality", "low"),
+                    ("small_cull_threshold", "2"),
+                    ("reflex", "on+boost"),
+                ] {
+                    upsert(k, v);
+                }
+            }
+            _ => {}
         }
     }
 

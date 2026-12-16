@@ -127,6 +127,10 @@ use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
+pub use by_hash::{
+    latch_rr_shader_gate, parse_rr_rt_blend, rr_rt_blend_excluded_hashes,
+    rr_rt_blend_excluded_hashes_for, rr_shader_gate,
+};
 pub use sampler::StaticSampler;
 pub use lower::{host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia, set_host_nvidia};
 pub use rect::rect_list_gs;
@@ -1281,7 +1285,15 @@ fn emit_program(
         prims,
         mesh_stride,
     };
-    let mut l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))?;
+    let mut l = shader::with_rt_temporal_cap(
+        by_hash::rt_temporal_blend_cap(c),
+        by_hash::rt_spatial_filter_bypass(c),
+        || {
+            lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
+                lower::with_sound_legacy_muls(by_hash::sound_legacy_muls(c), || lower::lower(&parts))
+            })
+        },
+    )?;
     f16native::attempt(&l.dxil, std::mem::take(&mut l.f16_sites));
     let wave_size = l.wave_size;
     let shader = HostShader {
