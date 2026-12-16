@@ -218,6 +218,7 @@ pub fn open() -> Result<(), String> {
         .get_or_init(|| {
             folder().and_then(|dir| {
                 crate::neural_denoiser::init(&dir);
+                crate::radiance_cascades::init_nrc_shader(&dir);
                 crate::vrs::init_config(&dir);
                 crate::rt_throttle::init_config(&dir);
                 read(&dir)
@@ -366,7 +367,10 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
                 continue;
             }
             // Auxiliary Allan feature sidecars shipped inside shader-replace/ (not title shader hashes).
-            if name == "vrs_hashes.toml" || name.starts_with("neural_denoiser") {
+            if name == "vrs_hashes.toml"
+                || name.starts_with("neural_denoiser")
+                || name.starts_with("neural_radiance_cache")
+            {
                 tracing::debug!(file = %path.display(), "shader replacement helper asset ignored by hash loader");
                 continue;
             }

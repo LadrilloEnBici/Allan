@@ -240,9 +240,16 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'neuralDenoiser',
-    label: 'Neural Denoiser (SM 6.10 LinAlg INT8)',
+    label: 'Neural Denoiser (SM 6.10 LinAlg FP16/INT8)',
     description:
-      'Offloads RT denoising to Tensor Cores using Shader Model 6.10 and dx::linalg INT8 (shaders/replace/neural_denoiser.toml). Automatically falls back to stock SM 6.6 if the GPU or driver lacks SM 6.10 / Cooperative Vectors INT8.',
+      'Offloads RT denoising to hardware Tensor/Matrix Cores using retail DirectX 12 SM 6.10 dx::linalg (prefers FP16 for zero HDR banding, falls back to INT8 or stock SM 6.6 if unsupported).',
+    control: 'toggle',
+  },
+  {
+    key: 'neuralRadianceCache',
+    label: 'Neural Radiance Cache (Hybrid GI Multi-Bounce)',
+    description:
+      'Adds a persistent temporal Multi-Bounce Radiance Cache inside Hybrid Zero-RT 2.0 (Bestia 2 / Bestia 3). Automatically accelerates its 16×16 FP16 MLP on SM 6.10 dx::linalg Tensor Cores when supported, or runs an artifact-free compute fallback on current drivers (live in F10).',
     control: 'toggle',
   },
   {
@@ -765,6 +772,7 @@ export const graphicsSections: SettingSectionGroup[] = [
       'downgradeFp16Rt',
       'asyncCompute',
       'neuralDenoiser',
+      'neuralRadianceCache',
       'framePacing',
       'framePacingOffsetMs',
     ],
@@ -824,6 +832,7 @@ export const experimentalSettingKeys = new Set<string>([
   'downgradeFp16Rt',
   'rtBypass',
   'neuralDenoiser',
+  'neuralRadianceCache',
   'framePacing',
   'xessFrameGeneration',
   'anrFrameGeneration',
@@ -1366,7 +1375,13 @@ export function getSettingImpacts(key: string, rawValue: unknown): SettingImpact
       ]
 
     case 'neuralDenoiser':
-      return [pos('GPU', on ? 'Offloads RT denoising to SM 6.10 INT8 Tensor Cores' : 'When enabled: accelerates RT denoising on Tensor Cores', on)]
+      return [pos('GPU', on ? 'Offloads RT denoising to retail SM 6.10 FP16/INT8 Tensor Cores' : 'When enabled: accelerates RT denoising on SM 6.10 Tensor Cores', on)]
+
+    case 'neuralRadianceCache':
+      return [
+        pos('GPU', on ? 'Multi-bounce temporal GI cache (SM 6.10 FP16 Tensor Cores or compute fallback)' : 'When enabled: adds multi-bounce indirect lighting inside Hybrid Zero-RT 2.0', on),
+        neg('VRAM', on ? 'Adds two half-res RGBA16F cache targets (~8–12 MB)' : 'Minimal (~8–12 MB VRAM)', on),
+      ]
 
     case 'framePacing': {
       const active = s === 'stepped'

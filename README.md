@@ -17,7 +17,7 @@ Allan runs Xbox Series games on Windows x64 using Direct3D 12. This [VODKA](http
 ## Quick Start
 
 1. Download `allan_win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/LadrilloEnBici/Allan/releases/latest) and verify the ZIP against the checksum (`Get-FileHash -Algorithm SHA256 .\allan_win64.zip`).
-2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v56.exe** beside `allan.exe`.
+2. Extract the archive to a writable folder outside your game directory. Open **Allan Launcher v57.exe** beside `allan.exe`.
 3. Set **Game Folder** to your game directory. In **Runtimes**, install the required SDK and any optional components you use.
 4. Run **PC Setup** to check Windows and NVIDIA settings. Use **Auto-Config** to choose **Balanced** or **High FPS**.
 5. Select **Prepare Shaders**, then **Play**. Choose **Pause → Settings → Controls → Classic** in game so keyboard prompts match your bindings.
@@ -58,7 +58,7 @@ Use the launcher’s built-in updater to keep your settings, saves, caches and r
 
 ### Experimental graphics
 
-**Allan** keeps GPU Lab options off by default. Try Hemispheric or Radiance Cascades 2.5D under RT Bypass, adjust the ray tracing update rate or enable hardware Variable Rate Shading. The INT8 neural denoiser requires Shader Model 6.10 and Agility SDK 1.621.0.
+**Allan** keeps GPU Lab options off by default. Try Hemispheric, Radiance Cascades 2.5D, or Hybrid Zero-RT 2.0 under RT Bypass, toggle the opt-in **Neural Radiance Cache** (SM 6.10 `dx::linalg` FP16 Tensor Cores with automatic compute fallback), adjust the ray tracing update rate, or enable hardware Variable Rate Shading. Retail SM 6.10 `dx::linalg` FP16/INT8 Tensor Core acceleration requires Agility SDK 1.621.0 and an SM 6.10 GPU driver (RTX 20–50, RX 9000, Intel Arc B).
 
 ## In-Game Hotkeys & Controls
 

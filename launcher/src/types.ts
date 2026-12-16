@@ -90,6 +90,7 @@ export interface LaunchOptions {
   rrRtBlend: string
   skipRtBuild: boolean
   neuralDenoiser: boolean
+  neuralRadianceCache: boolean
   vrsMode: string
   offloadColdL0: boolean
   prioritizeRam: boolean

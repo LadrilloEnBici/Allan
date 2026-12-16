@@ -348,6 +348,10 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             "neural_denoiser",
             if options.neural_denoiser { "on" } else { "off" }.into(),
         ),
+        (
+            "neural_radiance_cache",
+            if options.neural_radiance_cache { "on" } else { "off" }.into(),
+        ),
         ("vrs_mode", options.vrs_mode.clone()),
         (
             "offload_cold_l0",
@@ -494,10 +498,11 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
             "bestia-2" => {
                 for (k, v) in [
                     ("rt_bypass", "hybrid_zero_rt"),
-                    ("rt_bypass_gi_intensity", "0.0800"),
-                    ("rt_bypass_hdr_clamp", "0.1800"),
+                    ("rt_bypass_gi_intensity", "0.1000"),
+                    ("rt_bypass_hdr_clamp", "0.2400"),
                     ("skip_rt_build", "on"),
                     ("ray_reconstruction", "off"),
+                    ("volumetrics_half_rate", "off"),
                     ("vrs_mode", "edge-locked"),
                     ("upscaler_sharpener", "clarity"),
                     ("upscaler_sharpening", "0.55"),
@@ -513,16 +518,16 @@ fn rewrite_allan_keys(text: &str, options: &LaunchOptions) -> String {
                     upsert(k, v);
                 }
             }
-            // Bestia 3: Maximum FPS Overdrive (Hybrid Zero-RT 2.0 + R11G11B10F HDR + Half-Rate Volumetrics + Downtown Crusher).
+            // Bestia 3: Maximum FPS Overdrive (Hybrid Zero-RT 2.0 + R11G11B10F HDR + Downtown Crusher; sky froxels full-rate for zero flicker).
             "bestia-3" => {
                 for (k, v) in [
                     ("rt_bypass", "hybrid_zero_rt"),
-                    ("rt_bypass_gi_intensity", "0.0800"),
-                    ("rt_bypass_hdr_clamp", "0.1800"),
+                    ("rt_bypass_gi_intensity", "0.1000"),
+                    ("rt_bypass_hdr_clamp", "0.2400"),
                     ("skip_rt_build", "on"),
                     ("ray_reconstruction", "off"),
                     ("downgrade_fp16_rt", "on"),
-                    ("volumetrics_half_rate", "on"),
+                    ("volumetrics_half_rate", "off"),
                     ("vrs_mode", "edge-locked"),
                     ("city_governor", "auto"),
                     ("upscaler_sharpener", "clarity"),

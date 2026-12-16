@@ -82,8 +82,10 @@ pub enum Target {
     FramePacingOffsetMs,
     /// Allan Skip RT BVH Build (`LARP_SKIP_RT_BUILD`): 0 off, 1 on.
     SkipRtBuild,
-    /// Allan SM 6.10 LinAlg Neural Denoiser (`LARP_NEURAL_DENOISER`): 0 off, 1 on.
+    /// Allan SM 6.10 DirectX Linear Algebra Neural Denoiser (`LARP_NEURAL_DENOISER`): 0 off, 1 on.
     NeuralDenoiser,
+    /// Allan Opt-In Neural Radiance Cache (`LARP_NEURAL_RADIANCE_CACHE`): 0 off, 1 on (live in F10).
+    NeuralRadianceCache,
     /// Allan Phase-Staggered / Temporal RT (`LARP_RT_HALF_RATE`): 0 off, 1 half, 2 third, 3 balanced, 4 staggered.
     RtHalfRate,
     /// Allan Far-Field TLAS Smart Bypass (`LARP_RT_SKIP_FAR`): 0 off, 1 on.
@@ -144,6 +146,7 @@ impl Target {
             Target::FramePacingOffsetMs => Some("1.5"),
             Target::SkipRtBuild => Some("off"),
             Target::NeuralDenoiser => Some("off"),
+            Target::NeuralRadianceCache => Some("off"),
             Target::RtHalfRate => Some("off"),
             Target::RtSkipFar => Some("off"),
             Target::DowngradeFp16Rt => Some("off"),
@@ -186,6 +189,7 @@ impl Target {
             | Target::FramePacingOffsetMs
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
+            | Target::NeuralRadianceCache
             | Target::RtHalfRate
             | Target::RtSkipFar
             | Target::DowngradeFp16Rt
@@ -1041,11 +1045,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "neural_denoiser",
         page: Page::Allan,
         label: "Neural Denoiser (SM 6.10)",
-        about: "Offloads RT denoising to Tensor Cores via DX12 SM 6.10 dx::linalg INT8 (falls back to SM 6.6 if unsupported).",
+        about: "Offloads RT denoising to Tensor Cores via retail DX12 SM 6.10 dx::linalg (FP16 + INT8; falls back to SM 6.6 if unsupported).",
         target: Target::NeuralDenoiser,
         choices: SWITCH,
         when: When::Start("SM 6.10 LinAlg pipelines are compiled at startup"),
         env: Some("LARP_NEURAL_DENOISER"),
+    },
+    Setting {
+        key: "neural_radiance_cache",
+        page: Page::Allan,
+        label: "Neural Radiance Cache",
+        about: "Adds persistent multi-bounce indirect GI cache inside Hybrid Zero-RT 2.0 (SM 6.10 dx::linalg FP16 Tensor Cores with automatic compute fallback).",
+        target: Target::NeuralRadianceCache,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_NEURAL_RADIANCE_CACHE"),
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),

@@ -1,5 +1,19 @@
 # Changelog
 
+## 57.0.0 — Retail DirectX SM 6.10 Linear Algebra (FP16 + INT8), Opt-In Neural Radiance Cache & Bestia 2/3 Visual Fixes
+
+- **Visual Fixes for Hybrid Zero-RT 2.0 (`Bestia 2` & `Bestia 3`)**:
+  - **Fixed Sky / Cloud Flickering (`Bestia 3`)**: disabled `volumetrics_half_rate` in `Bestia 3` and excluded RAGE 9's AliasPool 3D cloud froxel pass (`052a2316a03b9ba1`) from half-rate skipping in `crates/larp-gpu/src/rt_throttle.rs`.
+  - **Fixed RGB Colored Reflections (`Bestia 2` & `Bestia 3`)**: stopped `rt_throttle.rs` from dropping transient `AliasPool` `ReflectionVBuffer` & `ScreenProbesVBuffer` compute dispatches under RT Bypass. When `LARP_SKIP_RT_BUILD=1` is active, running those passes against the 0-instance empty TLAS takes ~0.05 ms (zero BVH traversal) and cleanly overwrites every pixel of the transient V-Buffer with valid zero/miss data instead of exposing stale RGB normal/velocity memory.
+  - **Fixed Crushed / Almost-Black Shadows (`Hybrid Zero-RT 2.0`)**: raised `sanitize_hdr()` headroom in `CS_Cascade`, added live top-band sky sampling in `CS_Composite`, calibrated diffuse GI gain for hardware-linearized sRGB albedo (`albedo_fmt=29`, `g_gi_intensity * 5.8`, `g_hdr_clamp * 3.0`), bumped Bestia 2/3 defaults (`gi_intensity=0.10`, `hdr_clamp=0.24`), and restricted Screen-Space Contact Shadows to sunlit direct pixels so shadowed alleys, cars, and trees retain natural outdoor depth and readability.
+- **Retail DirectX 12 SM 6.10 Linear Algebra Upgrade (`Agility SDK 1.621` + `DXC 1.10`, `crates/larp-gpu/src/linalg.rs`, `neural_denoiser.rs`)**:
+  - Upgraded capability probing to query **both FP16 and INT8** Cooperative Vectors (`ThreadVectorMatrixMultiply`) and WaveMMA 16×16×16 (`WaveMatrixMultiply`) using retail `D3D12_LINEAR_ALGEBRA_DATATYPE` constants (`FLOAT16`, `FLOAT32`, `SINT8`, `FLOAT8_E4M3FN`, `BFLOAT16`) and exposed live FP16 + INT8 status in **System → PC Setup**.
+  - Added retail **SM 6.10 FP16 Tensor Core Neural Denoiser** (`shaders/replace/neural_denoiser_fp16.cs610.hlsl`, `Matrix<ComponentType::F16, 16, 16, MatrixUse::A, MatrixScope::Thread>::Load<MatrixLayout::RowMajor, 128>` + `MultiplyAdd<float16_t>`) with automatic `precision = "auto"` selection (FP16 preferred for zero HDR quantization banding, INT8 fallback, SM 6.6 fallback on older drivers).
+- **Opt-In Neural Radiance Cache Switch (`LARP_NEURAL_RADIANCE_CACHE=1`, live in `F10` & Launcher Advanced Graphics)**:
+  - Persistent half-res temporal Multi-Bounce Radiance Cache integrated into `radiance_cascades.rs` with depth-disocclusion rejection (zero ghosting on cars/pedestrians) and energy-conserving secondary diffuse color bleed.
+  - Dual execution backend: dispatches `shaders/replace/neural_radiance_cache.cs610.hlsl` (2-layer 16×16 FP16 MLP with calibrated 1,088-byte upload weight buffer) natively on **SM 6.10 `dx::linalg` Tensor Cores** when supported, or automatically runs an equivalent **Compute Fallback** (`CS_NeuralRadianceCache_Fallback`) on SM 6.6–6.9 drivers so the switch works immediately today and auto-upgrades when you update your GPU driver.
+  - Added full NVIDIA/AMD/Intel SM 6.10 DirectX Linear Algebra requirements guide to the launcher **FAQ**.
+
 ## 56.0.0 — Launcher Material Design 3 UI/UX Overhaul (Navigation Rail, Simple/Advanced Switch, `!` Help Popovers & Searchable GPU FAQ)
 
 - **Material Design 3 Navigation Rail (`80px` compact rail, +144 px workspace width)**: consolidates the sidebar into 5 clean icon + label destinations (`Play`, `Graphics`, `Controls`, `System`, `FAQ`) with pill active indicators, a unified System alert badge, and a compact version/updater footer.

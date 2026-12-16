@@ -320,6 +320,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_VOLUMETRICS_HALF_RATE",
     "LARP_SKIP_RT_BUILD",
     "LARP_NEURAL_DENOISER",
+    "LARP_NEURAL_RADIANCE_CACHE",
     "LARP_VRS_MODE",
     "LARP_OFFLOAD_COLD_L0",
     "LARP_RAM_PRIORITY",
@@ -643,12 +644,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     let effective_downgrade_fp16 = launch.downgrade_fp16_rt || bestia_3;
     let effective_gi_intensity = if bestia_2 || bestia_3 {
-        launch.rt_bypass_gi_intensity.max(0.08)
+        launch.rt_bypass_gi_intensity.max(0.10)
     } else {
         launch.rt_bypass_gi_intensity
     };
     let effective_hdr_clamp = if bestia_2 || bestia_3 {
-        launch.rt_bypass_hdr_clamp.max(0.18)
+        launch.rt_bypass_hdr_clamp.max(0.24)
     } else {
         launch.rt_bypass_hdr_clamp
     };
@@ -673,7 +674,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_RR_RT_BLEND", &launch.rr_rt_blend);
     }
     if bestia_3 {
-        child.env("LARP_VOLUMETRICS_HALF_RATE", "1");
+        // Keep 3D sky/cloud froxels full-rate so AliasPool clouds never flicker.
+        child.env("LARP_VOLUMETRICS_HALF_RATE", "0");
     }
     if !gtx1660_nort && launch.rt_max_dist != "off" {
         child.env("LARP_RT_MAX_DIST", &launch.rt_max_dist);
@@ -737,6 +739,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env(
             "LARP_NEURAL_DENOISER",
             if launch.neural_denoiser { "1" } else { "0" },
+        )
+        .env(
+            "LARP_NEURAL_RADIANCE_CACHE",
+            if launch.neural_radiance_cache { "1" } else { "0" },
         )
         .env("LARP_VRS_MODE", effective_vrs_mode)
         .env("LARP_CITY_GOVERNOR", effective_city_governor)

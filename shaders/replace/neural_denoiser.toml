@@ -1,21 +1,17 @@
-# Allan — Neural Denoiser INT8 (DirectX 12 Shader Model 6.10 + dx::linalg)
+# Allan — Retail SM 6.10 DirectX Linear Algebra Neural Denoiser (FP16 + INT8 dx::linalg)
 #
-# Configura el hash de entrada del denoiser de RTGI/reflejos que se reemplaza
-# por el MLP compacto en Tensor Cores (`neural_denoiser_int8.cs610.dxil`) y los
-# hashes de pasadas intermedias redundantes que se saltean como no-op con
-# reconciliacion segura de barreras UAV/SRV.
-#
-# Como obtener los hashes:
-#   1. Captura un frame con PIX o activa el log de shaders de vodka.exe.
-#   2. Identifica el primer compute dispatch del denoiser RT -> `entry_hash`.
-#   3. Lista las pasadas temporales/espaciales redundantes siguientes -> `skip_hashes`.
-#   4. Opcional: ejecuta con LARP_DUMP_DENOISER=1 para volcar pares de entrenamiento
-#      (noisy + depth + normal -> salida original) en `dumps/denoiser/`.
-#
-# Mientras `entry_hash` este vacio, el juego usa el denoiser SM 6.6 original sin cambios.
+# Supports retail DirectX Agility SDK 1.621 + Shader Model 6.10 `dx::linalg::Matrix`:
+#   - `precision = "auto"` prefers FP16 Tensor Cores (RTX 20-50, AMD RDNA 4, Intel Arc XMX)
+#     for zero HDR quantization banding and falls back to INT8 if only INT8 is supported.
+#   - Configure `entry_hash` (first compute pass of RT denoiser) and `skip_hashes`
+#     (redundant intermediate passes skipped with safe UAV/SRV barrier reconciliation).
+#   - While `entry_hash` is empty, the game uses the stock SM 6.6 denoiser unchanged.
 
 entry_hash = ""
 skip_hashes = []
+precision = "auto"
+shader_fp16 = "neural_denoiser_fp16.cs610.dxil"
+weights_fp16 = "neural_denoiser_weights_fp16.bin"
 shader = "neural_denoiser_int8.cs610.dxil"
 weights = "neural_denoiser_weights_dummy.bin"
 dump_dir = "dumps/denoiser"

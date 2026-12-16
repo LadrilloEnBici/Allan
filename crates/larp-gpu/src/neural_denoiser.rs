@@ -1,19 +1,19 @@
-//! SM 6.10 INT8 Neural Denoiser runtime integration (`LARP_NEURAL_DENOISER=1`)
-//! and optional PyTorch training-pair dumper (`LARP_DUMP_DENOISER=1`).
+//! Retail SM 6.10 DirectX Linear Algebra Neural Denoiser runtime integration
+//! (`LARP_NEURAL_DENOISER=1`, FP16 + INT8 `dx::linalg::Matrix`) and optional
+//! PyTorch training-pair dumper (`LARP_DUMP_DENOISER=1`).
 //!
 //! Reads `neural_denoiser.toml` from the active `shader-replace` directory (or
 //! `LARP_NEURAL_DENOISER_CONFIG`):
+//! - `precision`: `"auto"` (prefers FP16 Tensor Cores, falls back to INT8), `"fp16"`, or `"int8"`.
 //! - `entry_hash`: first compute dispatch of the RT denoiser replaced by
-//!   `neural_denoiser_int8.cs610.dxil` (only when `linalg::neural_denoiser_active()`
-//!   confirms SM 6.10 + LinAlg INT8 hardware support).
+//!   `neural_denoiser_fp16.cs610.dxil` or `neural_denoiser_int8.cs610.dxil`
+//!   (only when `linalg::neural_denoiser_active()` confirms SM 6.10 + LinAlg hardware support).
 //! - `skip_hashes`: redundant intermediate denoiser dispatches turned into
 //!   no-ops in `draw.rs`, with Enhanced Barrier UAV/SRV reconciliation so
 //!   downstream reads remain coherent without TDRs.
-//! - `weights`: quantized INT8 weight binary (`neural_denoiser_weights_dummy.bin`
-//!   or PyTorch-trained weights, minimum 960 bytes for the 3-layer 16x16 MLP).
+//! - `weights_fp16` / `weights`: FP16 (`>= 1632` bytes) or INT8 (`>= 960` bytes) weights.
 //! - `LARP_DUMP_DENOISER=1`: dumps entry inputs and final denoiser output
-//!   metadata/buffers into `dumps/denoiser/frame_XXXX/` for offline PyTorch
-//!   training and INT8 quantization.
+//!   metadata/buffers into `dumps/denoiser/frame_XXXX/` for offline PyTorch training.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -24,11 +24,18 @@ use std::sync::{Mutex, OnceLock};
 /// 3 * (256B INT8 weights + 64B INT32 biases) = 960 bytes.
 pub const MIN_WEIGHTS_BYTES: usize = 960;
 
+/// Minimum weight payload for the retail SM 6.10 3-layer 16x16 FP16 MLP:
+/// 3 * (512B FP16 weights + 32B FP16 biases) = 1632 bytes.
+pub const MIN_WEIGHTS_FP16_BYTES: usize = 1632;
+
 /// Parsed contents of `neural_denoiser.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub entry_hash: Option<String>,
     pub skip_hashes: Vec<String>,
+    pub precision: String,
+    pub shader_fp16: String,
+    pub weights_fp16: String,
     pub shader: String,
     pub weights: String,
     pub dump_dir: PathBuf,
@@ -40,6 +47,9 @@ impl Default for Config {
         Self {
             entry_hash: None,
             skip_hashes: Vec::new(),
+            precision: "auto".to_owned(),
+            shader_fp16: "neural_denoiser_fp16.cs610.dxil".to_owned(),
+            weights_fp16: "neural_denoiser_weights_fp16.bin".to_owned(),
             shader: "neural_denoiser_int8.cs610.dxil".to_owned(),
             weights: "neural_denoiser_weights_dummy.bin".to_owned(),
             dump_dir: PathBuf::from("dumps").join("denoiser"),
@@ -51,6 +61,9 @@ impl Default for Config {
 struct Runtime {
     config: Config,
     skip_set: HashSet<String>,
+    shader_fp16_path: Option<PathBuf>,
+    shader_fp16_dxil: Option<Vec<u8>>,
+    weights_fp16_bytes: Option<Vec<u8>>,
     shader_path: Option<PathBuf>,
     shader_dxil: Option<Vec<u8>>,
     weights_bytes: Option<Vec<u8>>,
@@ -117,6 +130,28 @@ pub fn parse_toml(text: &str) -> Config {
                     in_skip_array = true;
                     skip_buf.clear();
                     skip_buf.push_str(val);
+                }
+            }
+            "precision" => {
+                if let Some(s) = unquote(val) {
+                    let norm = s.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "auto" | "fp16" | "int8") {
+                        cfg.precision = norm;
+                    }
+                }
+            }
+            "shader_fp16" => {
+                if let Some(s) = unquote(val)
+                    && !s.trim().is_empty()
+                {
+                    cfg.shader_fp16 = s.trim().to_owned();
+                }
+            }
+            "weights_fp16" => {
+                if let Some(s) = unquote(val)
+                    && !s.trim().is_empty()
+                {
+                    cfg.weights_fp16 = s.trim().to_owned();
                 }
             }
             "shader" => {
@@ -208,6 +243,15 @@ pub fn init(replace_dir: &Path) {
         };
 
         let base_dir = config_path.parent().unwrap_or(replace_dir);
+        let shader_fp16_candidate = base_dir.join(&config.shader_fp16);
+        let shader_fp16_dxil = std::fs::read(&shader_fp16_candidate).ok().filter(|b| b.len() >= 32);
+        let shader_fp16_path = shader_fp16_dxil.as_ref().map(|_| shader_fp16_candidate);
+
+        let weights_fp16_candidate = base_dir.join(&config.weights_fp16);
+        let weights_fp16_bytes = std::fs::read(&weights_fp16_candidate)
+            .ok()
+            .filter(|b| b.len() >= MIN_WEIGHTS_FP16_BYTES);
+
         let shader_candidate = base_dir.join(&config.shader);
         let shader_dxil = std::fs::read(&shader_candidate).ok().filter(|b| b.len() >= 32);
         let shader_path = shader_dxil.as_ref().map(|_| shader_candidate);
@@ -222,18 +266,24 @@ pub fn init(replace_dir: &Path) {
         if crate::linalg::neural_denoiser_requested() || dump_enabled {
             tracing::info!(
                 config = %config_path.display(),
+                precision = %config.precision,
                 entry_hash = config.entry_hash.as_deref().unwrap_or("<unset>"),
                 skip_count = skip_set.len(),
-                dxil_loaded = shader_dxil.is_some(),
-                weights_bytes = weights_bytes.as_ref().map_or(0, Vec::len),
+                fp16_dxil_loaded = shader_fp16_dxil.is_some(),
+                fp16_weights_bytes = weights_fp16_bytes.as_ref().map_or(0, Vec::len),
+                int8_dxil_loaded = shader_dxil.is_some(),
+                int8_weights_bytes = weights_bytes.as_ref().map_or(0, Vec::len),
                 dump_enabled,
-                "neural denoiser: configuration loaded"
+                "neural denoiser: retail SM 6.10 configuration loaded"
             );
         }
 
         Runtime {
             config,
             skip_set,
+            shader_fp16_path,
+            shader_fp16_dxil,
+            weights_fp16_bytes,
             shader_path,
             shader_dxil,
             weights_bytes,
@@ -242,8 +292,32 @@ pub fn init(replace_dir: &Path) {
     });
 }
 
+fn select_backend(rt: &Runtime) -> Option<(&Path, &[u8], &[u8])> {
+    let want_fp16 = rt.config.precision != "int8" && crate::linalg::neural_denoiser_fp16_ready();
+    let want_int8 = rt.config.precision != "fp16" && crate::linalg::neural_denoiser_int8_ready();
+    if want_fp16
+        && let (Some(p), Some(dxil), Some(w)) = (
+            rt.shader_fp16_path.as_deref(),
+            rt.shader_fp16_dxil.as_deref(),
+            rt.weights_fp16_bytes.as_deref(),
+        )
+    {
+        return Some((p, dxil, w));
+    }
+    if want_int8
+        && let (Some(p), Some(dxil), Some(w)) = (
+            rt.shader_path.as_deref(),
+            rt.shader_dxil.as_deref(),
+            rt.weights_bytes.as_deref(),
+        )
+    {
+        return Some((p, dxil, w));
+    }
+    None
+}
+
 /// Returns `(shader_path, dxil_bytes)` if `hash`/`stage` matches `entry_hash` AND
-/// `LARP_NEURAL_DENOISER=1` AND the host GPU passed SM 6.10 + LinAlg INT8 checks.
+/// `LARP_NEURAL_DENOISER=1` AND the host GPU passed retail SM 6.10 + LinAlg checks.
 pub fn entry_override(hash: &str, stage: &str) -> Option<(&'static Path, &'static [u8])> {
     if stage != "compute" || !crate::linalg::neural_denoiser_active() {
         return None;
@@ -252,20 +326,18 @@ pub fn entry_override(hash: &str, stage: &str) -> Option<(&'static Path, &'stati
     if rt.config.entry_hash.as_deref() != Some(hash) {
         return None;
     }
-    let path = rt.shader_path.as_deref()?;
-    let bytes = rt.shader_dxil.as_deref()?;
-    if rt.weights_bytes.is_none() {
+    let Some((path, bytes, _)) = select_backend(rt) else {
         tracing::warn!(
             hash,
-            weights = %rt.config.weights,
-            "neural denoiser: INT8 weights binary missing or smaller than {MIN_WEIGHTS_BYTES} bytes; falling back to SM 6.6"
+            precision = %rt.config.precision,
+            "neural denoiser: SM 6.10 shader or weight binary unavailable for host LinAlg precision; falling back to SM 6.6"
         );
         return None;
-    }
+    };
     Some((path, bytes))
 }
 
-/// Returns `true` when `hash` is listed in `skip_hashes` AND the SM 6.10 INT8
+/// Returns `true` when `hash` is listed in `skip_hashes` AND the SM 6.10
 /// neural denoiser is actively running on this device.
 pub fn should_skip_compute(hash: &str) -> bool {
     if !crate::linalg::neural_denoiser_active() {
@@ -274,10 +346,7 @@ pub fn should_skip_compute(hash: &str) -> bool {
     let Some(rt) = RUNTIME.get() else {
         return false;
     };
-    rt.config.entry_hash.is_some()
-        && rt.shader_dxil.is_some()
-        && rt.weights_bytes.is_some()
-        && rt.skip_set.contains(hash)
+    rt.config.entry_hash.is_some() && select_backend(rt).is_some() && rt.skip_set.contains(hash)
 }
 
 /// Records one skipped redundant denoiser pass for telemetry.
@@ -293,9 +362,10 @@ pub fn skipped_passes() -> u64 {
     SKIPPED_PASSES.load(Ordering::Relaxed)
 }
 
-/// Loaded INT8 weight payload (`>= 960` bytes), when available.
+/// Loaded weight payload for the active SM 6.10 LinAlg backend, when available.
 pub fn weights_bytes() -> Option<&'static [u8]> {
-    RUNTIME.get()?.weights_bytes.as_deref()
+    let rt = RUNTIME.get()?;
+    select_backend(rt).map(|(_, _, w)| w).or(rt.weights_bytes.as_deref())
 }
 
 /// Whether the training-pair dumper (`LARP_DUMP_DENOISER=1`) is enabled.

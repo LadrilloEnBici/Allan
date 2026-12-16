@@ -89,6 +89,7 @@ pub struct LaunchOptions {
     pub rr_rt_blend: String,
     pub skip_rt_build: bool,
     pub neural_denoiser: bool,
+    pub neural_radiance_cache: bool,
     pub vrs_mode: String,
     pub offload_cold_l0: bool,
     pub prioritize_ram: bool,
@@ -148,11 +149,12 @@ impl Default for LaunchOptions {
             max_anisotropy: "auto".into(),
             igpu_offload: false,
             rt_bypass: "off".into(),
-            rt_bypass_gi_intensity: 0.06,
-            rt_bypass_hdr_clamp: 0.15,
+            rt_bypass_gi_intensity: 0.10,
+            rt_bypass_hdr_clamp: 0.24,
             rr_rt_blend: "off".into(),
             skip_rt_build: false,
             neural_denoiser: false,
+            neural_radiance_cache: false,
             vrs_mode: "off".into(),
             offload_cold_l0: true,
             prioritize_ram: false,
@@ -927,15 +929,17 @@ mod tests {
     fn rt_bypass_and_neural_denoiser_defaults_and_bounds() {
         let mut config = Config::default();
         assert_eq!(config.launch.rt_bypass, "off");
-        assert!((config.launch.rt_bypass_gi_intensity - 0.06).abs() < 1e-6);
-        assert!((config.launch.rt_bypass_hdr_clamp - 0.15).abs() < 1e-6);
+        assert!((config.launch.rt_bypass_gi_intensity - 0.10).abs() < 1e-6);
+        assert!((config.launch.rt_bypass_hdr_clamp - 0.24).abs() < 1e-6);
         assert!(!config.launch.neural_denoiser);
+        assert!(!config.launch.neural_radiance_cache);
         assert!(!config.launch.downgrade_fp16_rt);
         assert!(!config.launch.async_compute);
         config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;
         config.launch.rt_bypass_hdr_clamp = 0.25;
         config.launch.neural_denoiser = true;
+        config.launch.neural_radiance_cache = true;
         config.validate().unwrap();
         for mode in ["hybrid_zero_rt", "hybrid_rt_shadows"] {
             config.launch.rt_bypass = mode.into();

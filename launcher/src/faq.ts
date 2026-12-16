@@ -409,6 +409,26 @@ export const FAQ_ENTRIES: FaqEntry[] = [
     cta: { label: 'Open Mods', action: 'faq-open-mods' },
   },
   {
+    id: 'rt-sm610-linalg',
+    category: 'rt',
+    badge: 'SM 6.10 Tensor Cores',
+    question: 'What do I need to run NVIDIA DirectX Linear Algebra (SM 6.10) & Neural Radiance Cache on Tensor Cores?',
+    summary: 'Exact GPU, Windows, Agility SDK 1.621, and driver requirements for SM 6.10 dx::linalg.',
+    tags: ['sm 6.10', 'sm610', '6.10', 'linalg', 'linear algebra', 'tensor', 'tensor cores', 'cooperative vectors', 'neural radiance cache', 'nrc', 'neural denoiser', 'agility', 'driver', 'nvidia', 'rtx 2060', 'requirements', 'requisitos'],
+    paragraphs: [
+      'DirectX Linear Algebra (dx::linalg::Matrix) became generally available with DirectX Agility SDK 1.621 + Shader Model 6.10, letting shaders run FP16/INT8 neural networks directly on hardware Tensor / Matrix Cores.',
+    ],
+    bullets: [
+      'Supported GPUs: NVIDIA GeForce RTX 20 / 30 / 40 / 50 series (including RTX 2060 & RTX 2060 SUPER — Turing Tensor Cores are supported!), AMD Radeon RX 9000 series (RDNA 4), and Intel Arc B-Series (XMX). GTX 10/16 cards do not have Tensor Cores.',
+      'DirectX Runtime: Microsoft Direct3D 12 Agility SDK 1.621.0 in D3D12\\ — install or update it in one click under System → Runtimes.',
+      'GPU Driver: An SM 6.10 + DirectX Linear Algebra capable driver (NVIDIA Game Ready / Studio / Vulkan-DX Developer driver exposing SM 6.10 & Cooperative Vectors; check System → PC Setup → DirectX SM 6.10 & Linear Algebra to confirm live status).',
+      'Windows: Windows 11 22H2+ (or updated Windows 10 22H2 x64) with Hardware-Accelerated GPU Scheduling (HAGS) enabled.',
+      'Automatic Fallback: If your current driver still reports SM 6.9 or lower, Allan’s Neural Radiance Cache switch STILL works immediately via its built-in compute fallback and upgrades automatically to Tensor Cores the moment you update your driver.',
+    ],
+    tip: 'Open System → PC Setup after updating your GPU driver and look for green "SM 6.10 + DirectX Linear Algebra Tier 0x10 (FP16 CoopVec)"!',
+    cta: { label: 'Check PC Setup', action: 'faq-open-setup' },
+  },
+  {
     id: 'extras-updating',
     category: 'extras',
     question: 'How do I update Allan without losing my settings, runtimes, or shader cache?',

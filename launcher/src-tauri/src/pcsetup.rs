@@ -514,6 +514,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok()
             || lower == "vrs_hashes.toml"
             || lower.starts_with("neural_denoiser")
+            || lower.starts_with("neural_radiance_cache")
         {
             audit.vodka_files += 1;
         } else {
@@ -669,13 +670,28 @@ fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
     Check::new("memory", title, status, notes.join(" "))
 }
 
-fn parse_gpu_caps(text: &str) -> Option<(String, bool, String, bool, bool, bool)> {
+struct ParsedGpuCaps {
+    sm: String,
+    sm610: bool,
+    tier: String,
+    int8_coop_vec: bool,
+    int8_wave_mma: bool,
+    fp16_coop_vec: bool,
+    fp16_wave_mma: bool,
+    neural_ready: bool,
+    nrc_ready: bool,
+}
+
+fn parse_gpu_caps(text: &str) -> Option<ParsedGpuCaps> {
     let mut sm = None;
     let mut sm610 = false;
     let mut tier = "0x0".to_owned();
-    let mut coop_vec = false;
-    let mut wave_mma = false;
-    let mut ready = false;
+    let mut int8_coop_vec = false;
+    let mut int8_wave_mma = false;
+    let mut fp16_coop_vec = false;
+    let mut fp16_wave_mma = false;
+    let mut neural_ready = false;
+    let mut nrc_ready = false;
     for line in text.lines() {
         let Some((k, v)) = line.trim().split_once('=') else {
             continue;
@@ -684,23 +700,36 @@ fn parse_gpu_caps(text: &str) -> Option<(String, bool, String, bool, bool, bool)
             "sm" => sm = Some(v.to_owned()),
             "sm610" => sm610 = v == "true",
             "linalg_tier" => tier = v.to_owned(),
-            "int8_coop_vec" => coop_vec = v == "true",
-            "int8_wave_mma" => wave_mma = v == "true",
-            "neural_ready" => ready = v == "true",
+            "int8_coop_vec" => int8_coop_vec = v == "true",
+            "int8_wave_mma" => int8_wave_mma = v == "true",
+            "fp16_coop_vec" => fp16_coop_vec = v == "true",
+            "fp16_wave_mma" => fp16_wave_mma = v == "true",
+            "neural_ready" => neural_ready = v == "true",
+            "nrc_ready" => nrc_ready = v == "true",
             _ => {}
         }
     }
-    Some((sm?, sm610, tier, coop_vec, wave_mma, ready))
+    Some(ParsedGpuCaps {
+        sm: sm?,
+        sm610,
+        tier,
+        int8_coop_vec,
+        int8_wave_mma,
+        fp16_coop_vec,
+        fp16_wave_mma,
+        neural_ready,
+        nrc_ready,
+    })
 }
 
 fn check_sm610_linalg(exe: &Path) -> Check {
-    let title = "Shader Model 6.10 & LinAlg INT8 (Tensor Cores)";
+    let title = "DirectX SM 6.10 & Linear Algebra (Tensor Cores)";
     if !exe.is_file() {
         return Check::new(
             "sm610",
             title,
             Status::Info,
-            "Set the path to vodka.exe (with Agility SDK 1.621 in D3D12\\) to probe SM 6.10 and LinAlg INT8 support.",
+            "Set the path to allan.exe (with Agility SDK 1.621 in D3D12\\) to probe SM 6.10 and DirectX Linear Algebra support.",
         );
     }
     let Some(out) = command(exe).arg("gpu-caps").output().ok() else {
@@ -708,53 +737,63 @@ fn check_sm610_linalg(exe: &Path) -> Check {
             "sm610",
             title,
             Status::Info,
-            "Could not run vodka.exe gpu-caps; Neural Denoiser will safely fall back to SM 6.6 if unsupported.",
+            "Could not run allan.exe gpu-caps; Neural Denoiser and Neural Radiance Cache will safely use fallback paths if unsupported.",
         );
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let detail = if err.contains("D3D12CreateDevice") || err.contains("0x887A") {
-            "Agility SDK 1.621 (D3D12\\D3D12Core.dll) is missing or outdated. Install/update Direct3D 12 Agility SDK in Runtimes."
+            "Agility SDK 1.621 (D3D12\\D3D12Core.dll) is missing or outdated. Install/update Direct3D 12 Agility SDK in System → Runtimes."
                 .to_owned()
         } else {
             format!(
-                "SM 6.10 capability probe unavailable ({}). Neural Denoiser falls back to SM 6.6.",
+                "SM 6.10 capability probe unavailable ({}). Neural features safely use fallback paths.",
                 err.trim()
             )
         };
         return Check::new("sm610", title, Status::Warn, detail);
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let Some((sm, sm610, tier, coop_vec, wave_mma, ready)) = parse_gpu_caps(&stdout) else {
+    let Some(caps) = parse_gpu_caps(&stdout) else {
         return Check::new(
             "sm610",
             title,
             Status::Info,
-            "Could not parse SM 6.10 capabilities from vodka.exe.",
+            "Could not parse SM 6.10 capabilities from allan.exe.",
         );
     };
-    if ready {
-        let ops = match (coop_vec, wave_mma) {
-            (true, true) => "Cooperative Vectors INT8 + Wave MMA INT8",
-            (true, false) => "Cooperative Vectors INT8",
-            (false, true) => "Wave MMA INT8",
-            (false, false) => "LinAlg",
-        };
+    if caps.neural_ready || caps.nrc_ready {
+        let mut ops = Vec::new();
+        if caps.fp16_coop_vec {
+            ops.push("FP16 CoopVec");
+        }
+        if caps.fp16_wave_mma {
+            ops.push("FP16 WaveMMA");
+        }
+        if caps.int8_coop_vec {
+            ops.push("INT8 CoopVec");
+        }
+        if caps.int8_wave_mma {
+            ops.push("INT8 WaveMMA");
+        }
+        let ops_str = if ops.is_empty() { "LinAlg".to_owned() } else { ops.join(" + ") };
         Check::new(
             "sm610",
             title,
             Status::Ok,
             format!(
-                "SM {sm} + LinAlg Tier {tier} ({ops}) ready. Neural Denoiser INT8 can accelerate on Tensor Cores."
+                "SM {} + DirectX Linear Algebra Tier {} ({ops_str}) ready! Neural Denoiser (FP16/INT8) and Neural Radiance Cache can run natively on Tensor / Matrix Cores.",
+                caps.sm, caps.tier
             ),
         )
-    } else if sm610 {
+    } else if caps.sm610 {
         Check::new(
             "sm610",
             title,
             Status::Info,
             format!(
-                "SM {sm} detected, but LinAlg INT8 (tier {tier}) is not exposed by the current GPU driver. Neural Denoiser auto-falls back to SM 6.6; RT Bypass Hemispheric works normally."
+                "SM {} detected, but DirectX Linear Algebra (tier {}) is not exposed by the current GPU driver. Neural Radiance Cache uses its compute fallback; update to an SM 6.10 LinAlg driver for Tensor Cores.",
+                caps.sm, caps.tier
             ),
         )
     } else {
@@ -763,7 +802,8 @@ fn check_sm610_linalg(exe: &Path) -> Check {
             title,
             Status::Info,
             format!(
-                "Highest Shader Model is SM {sm} (LinAlg tier {tier}). Neural Denoiser auto-disables and falls back cleanly to SM 6.6; RT Bypass Hemispheric works normally."
+                "Highest Shader Model is SM {} (LinAlg tier {}). Install a retail SM 6.10 GPU driver (NVIDIA RTX 20–50, AMD RX 9000, Intel Arc B) + Agility SDK 1.621 to unlock Tensor Core acceleration; Hybrid Zero-RT 2.0 & Neural Radiance Cache compute fallback work normally right now.",
+                caps.sm, caps.tier
             ),
         )
     }

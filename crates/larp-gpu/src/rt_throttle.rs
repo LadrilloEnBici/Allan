@@ -345,12 +345,13 @@ pub(crate) fn should_skip_dispatch(
         return false;
     }
     // Safe 3D volumetric/cloud froxel half-rate: strictly opt-in via explicit
-    // LARP_VOLUMETRICS_HALF_RATE (never auto-promoted by the governor because
-    // RAGE 9's cloud froxel textures live in AliasPool and skipping odd frames
-    // causes colorful rainbow cloud fringes).
+    // LARP_VOLUMETRICS_HALF_RATE (never auto-promoted by the governor). Always
+    // exclude RAGE 9's AliasPool sky/cloud froxel pass (`052a2316a03b9ba1`) which
+    // flickers and produces rainbow fringes when skipped on alternate frames.
     if volumetrics_half_rate()
         && !has_rtas
         && stores_images
+        && hash != "052a2316a03b9ba1"
         && grid[2] >= 8
         && grid[0] >= 4
         && grid[1] >= 4
@@ -395,29 +396,47 @@ pub(crate) fn should_skip_dispatch(
     }
     ELIGIBLE_SEEN.fetch_add(1, Ordering::Relaxed);
     let skip = if full_bypass {
-        static LOGGED: std::sync::Once = std::sync::Once::new();
-        LOGGED.call_once(|| {
-            tracing::info!(
-                mode = bypass_mode.label(),
-                hash,
-                groups = total_groups,
-                "RT Bypass: skipping screen-space RTAS ray-tracing dispatches to free RT Cores"
-            );
-        });
-        true
+        // CRITICAL AliasPool RGB-reflection & block guard:
+        // RAGE 9's `ReflectionVBuffer` (`6d7fe7745ab9c6d8`, `8e5d070d8d4793ea`, ...) and
+        // `ScreenProbesVBuffer` (`306e8053bb5c7b83`, ...) write transient AliasPool
+        // textures aliased over G-Buffer normals/motion vectors. Dropping their dispatches
+        // leaves raw RGB normal/velocity garbage visible as neon RGB reflections & 8×8 blocks.
+        // When `empty_tlas_active()` (`LARP_SKIP_RT_BUILD=1` / `LARP_RT=off`), running those
+        // shaders against the 0-instance empty TLAS takes ~0.05 ms (zero BVH traversal) and
+        // cleanly writes valid zero/miss values into every AliasPool pixel!
+        let family = classify_rt_pass(hash);
+        let safe_to_skip = if crate::rt::empty_tlas_active() {
+            matches!(family, RtFamily::PersistentProbe | RtFamily::DistantShadow)
+        } else {
+            !matches!(family, RtFamily::ReflectionVBuffer | RtFamily::ScreenProbesVBuffer)
+        };
+        if safe_to_skip {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| {
+                tracing::info!(
+                    mode = bypass_mode.label(),
+                    hash,
+                    groups = total_groups,
+                    empty_tlas = crate::rt::empty_tlas_active(),
+                    "RT Bypass: skipping non-AliasPool RTAS dispatches (AliasPool V-Buffers cleanly zero-traced against empty TLAS)"
+                );
+            });
+        }
+        safe_to_skip
     } else if hybrid_shadows_bypass {
-        let keep_near_shadow = matches!(classify_rt_pass(hash), RtFamily::NearShadow);
-        if !keep_near_shadow {
+        let family = classify_rt_pass(hash);
+        let safe_to_skip = matches!(family, RtFamily::PersistentProbe | RtFamily::DistantShadow);
+        if safe_to_skip {
             static HYBRID_LOGGED: std::sync::Once = std::sync::Once::new();
             HYBRID_LOGGED.call_once(|| {
                 tracing::info!(
                     hash,
                     groups = total_groups,
-                    "Hybrid RT Shadows: keeping Near RT Sun Shadows while skipping RTGI/RT Reflections dispatches"
+                    "Hybrid RT Shadows: keeping Near RT Sun Shadows & AliasPool V-Buffers clean while skipping distant/probe RT dispatches"
                 );
             });
         }
-        !keep_near_shadow
+        safe_to_skip
     } else {
         should_skip_for_mode(active, hash, frame)
     };

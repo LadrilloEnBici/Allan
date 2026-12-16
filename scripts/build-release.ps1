@@ -268,7 +268,7 @@ $rootFiles = @('allan.exe', $launcherName, 'vodka.exe', 'vodka-launcher.exe', 'L
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
-    'shader-replace' = '^([0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)|(neural_denoiser|vrs_hashes)[a-z0-9_.-]*\.(dxil|toml|bin))$'
+    'shader-replace' = '^([0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)|(neural_denoiser|neural_radiance_cache|vrs_hashes)[a-z0-9_.-]*\.(dxil|toml|bin))$'
 }
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'

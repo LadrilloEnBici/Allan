@@ -517,6 +517,10 @@ fn env_flag(name: &str) -> bool {
 
 /// `LARP_RT=off` or `LARP_SKIP_RT_BUILD=1` skips per-frame BVH builds/rehydrates/copies
 /// and keeps DXR bindings valid with an empty TLAS + 1 MiB minimal pool.
+pub(crate) fn empty_tlas_active() -> bool {
+    off()
+}
+
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {

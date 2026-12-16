@@ -303,6 +303,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::OffloadColdL0
         | Target::SkipRtBuild
         | Target::NeuralDenoiser
+        | Target::NeuralRadianceCache
         | Target::DowngradeFp16Rt
         | Target::AsyncCompute
         | Target::RtSkipFar
@@ -390,8 +391,11 @@ fn ours(target: Target, value: Option<f64>) {
             };
             larp_gpu::radiance_cascades::ask_mode(mode);
         }
-        Target::RtBypassGiIntensity => larp_gpu::radiance_cascades::ask_gi_intensity(value.unwrap_or(0.06) as f32),
-        Target::RtBypassHdrClamp => larp_gpu::radiance_cascades::ask_hdr_clamp(value.unwrap_or(0.15) as f32),
+        Target::RtBypassGiIntensity => larp_gpu::radiance_cascades::ask_gi_intensity(value.unwrap_or(0.10) as f32),
+        Target::RtBypassHdrClamp => larp_gpu::radiance_cascades::ask_hdr_clamp(value.unwrap_or(0.24) as f32),
+        Target::NeuralRadianceCache => {
+            larp_gpu::radiance_cascades::ask_neural_radiance_cache(value.is_some_and(|v| v >= 0.5))
+        }
         Target::VrsMode => {
             let mode = match value.map(|v| v.round() as i32) {
                 Some(1) => larp_gpu::vrs::Mode::Rate1x2,
@@ -459,6 +463,7 @@ fn ours_status(target: Target) -> String {
         Target::RtBypass | Target::RtBypassGiIntensity | Target::RtBypassHdrClamp => {
             larp_gpu::radiance_cascades::status()
         }
+        Target::NeuralRadianceCache => larp_gpu::radiance_cascades::neural_radiance_cache_status(),
         Target::VrsMode => larp_gpu::vrs::status(),
         Target::CityGovernor => larp_gpu::governor::status(),
         Target::RtMaxDist | Target::RtFoliage => String::new(),
@@ -849,6 +854,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FramePacingOffsetMs
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
+        | Target::NeuralRadianceCache
             | Target::RtHalfRate
             | Target::RtSkipFar
             | Target::DowngradeFp16Rt
@@ -904,6 +910,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FramePacingOffsetMs
             | Target::SkipRtBuild
             | Target::NeuralDenoiser
+        | Target::NeuralRadianceCache
             | Target::RtHalfRate
             | Target::RtSkipFar
             | Target::DowngradeFp16Rt

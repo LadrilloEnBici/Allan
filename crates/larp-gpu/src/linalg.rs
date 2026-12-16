@@ -1,9 +1,10 @@
-//! DirectX 12 Shader Model 6.10 and Linear Algebra (`dx::linalg` / Cooperative Vectors INT8)
-//! capability probing and feature-flag gating.
+//! DirectX 12 Shader Model 6.10 and Retail DirectX Linear Algebra (`dx::linalg::Matrix` /
+//! Cooperative Vectors & WaveMMA FP16 + INT8) capability probing and feature-flag gating.
 //!
 //! ABI constants and structures match Microsoft Direct3D 12 Agility SDK 1.621.0 (`d3d12.h`).
-//! When hardware, driver, or runtime lacks SM 6.10 or INT8 LinAlg acceleration, `LARP_NEURAL_DENOISER`
-//! is automatically disabled with a clean fallback to stock SM 6.6 shaders.
+//! Supports both **FP16** (NVIDIA RTXNS / RTX 20–50 Tensor Cores, AMD RDNA 4, Intel Arc XMX)
+//! and **INT8** matrix operations. When hardware, driver, or runtime lacks SM 6.10 LinAlg,
+//! neural features fall back cleanly with zero crashes.
 
 use std::sync::OnceLock;
 
@@ -35,11 +36,20 @@ const D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT: D3D12_FEATURE = D3D
 /// `D3D12_LINEAR_ALGEBRA_TIER_1_0`.
 pub const LINEAR_ALGEBRA_TIER_1_0: u32 = 0x10;
 
-/// `D3D12_LINEAR_ALGEBRA_DATATYPE` values from Agility SDK 1.621.0.
+/// `D3D12_LINEAR_ALGEBRA_DATATYPE` values from Agility SDK 1.621.0 (`d3d12.h`).
 const DT_NONE: u32 = 0;
 const DT_SINT32: u32 = 4;
 const DT_FLOAT16: u32 = 7;
+const DT_FLOAT32: u32 = 8;
 const DT_SINT8: u32 = 18;
+#[allow(dead_code)]
+const DT_UINT8: u32 = 19;
+#[allow(dead_code)]
+const DT_FLOAT8_E4M3FN: u32 = 20;
+#[allow(dead_code)]
+const DT_FLOAT8_E5M2: u32 = 21;
+#[allow(dead_code)]
+const DT_BFLOAT16: u32 = 22;
 
 /// `D3D12_LINEAR_ALGEBRA_OPERATION_TYPE` values from Agility SDK 1.621.0.
 const OP_WAVE_MATRIX_MULTIPLY: u32 = 1;
@@ -100,7 +110,7 @@ impl FeatureDataLinearAlgebraMatrixOperationSupport {
     }
 }
 
-/// Hardware + driver SM 6.10 / LinAlg INT8 capability snapshot.
+/// Hardware + driver SM 6.10 / Retail DirectX Linear Algebra (FP16 + INT8) capability snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub adapter_name: String,
@@ -109,7 +119,10 @@ pub struct Caps {
     pub linear_algebra_tier: u32,
     pub coop_vec_int8: bool,
     pub wave_mma_int8: bool,
+    pub coop_vec_fp16: bool,
+    pub wave_mma_fp16: bool,
     pub neural_denoiser_ready: bool,
+    pub neural_radiance_cache_ready: bool,
 }
 
 impl Caps {
@@ -118,17 +131,20 @@ impl Caps {
         format_shader_model(self.highest_shader_model)
     }
 
-    /// Stable `key=value` representation parsed by `vodka-launcher` PC Setup.
+    /// Stable `key=value` representation parsed by `allan-launcher` PC Setup.
     pub fn to_kv(&self) -> String {
         format!(
-            "adapter={}\nsm={}\nsm610={}\nlinalg_tier=0x{:x}\nint8_coop_vec={}\nint8_wave_mma={}\nneural_ready={}\n",
+            "adapter={}\nsm={}\nsm610={}\nlinalg_tier=0x{:x}\nint8_coop_vec={}\nint8_wave_mma={}\nfp16_coop_vec={}\nfp16_wave_mma={}\nneural_ready={}\nnrc_ready={}\n",
             self.adapter_name,
             self.sm_string(),
             self.shader_model_6_10,
             self.linear_algebra_tier,
             self.coop_vec_int8,
             self.wave_mma_int8,
+            self.coop_vec_fp16,
+            self.wave_mma_fp16,
             self.neural_denoiser_ready,
+            self.neural_radiance_cache_ready,
         )
     }
 }
@@ -162,17 +178,10 @@ pub fn probe_device(device: &ID3D12Device, adapter_name: Option<String>) -> Caps
 
     let mut coop_vec_int8 = false;
     let mut wave_mma_int8 = false;
+    let mut coop_vec_fp16 = false;
+    let mut wave_mma_fp16 = false;
     if linear_algebra_tier >= LINEAR_ALGEBRA_TIER_1_0 {
-        // Check Cooperative Vector / Thread Vector-Matrix Multiply with INT8 weights:
-        //   - SINT8 vector × SINT8 matrix -> SINT32 (or FLOAT16)
-        //   - FLOAT16 vector × SINT8 matrix -> FLOAT16
-        let vec_queries = [
-            (DT_SINT8, DT_SINT8, DT_SINT32, DT_SINT32),
-            (DT_SINT8, DT_SINT8, DT_NONE, DT_SINT32),
-            (DT_SINT8, DT_SINT8, DT_FLOAT16, DT_FLOAT16),
-            (DT_FLOAT16, DT_SINT8, DT_FLOAT16, DT_FLOAT16),
-        ];
-        for (v_in, m_in, b_in, v_out) in vec_queries {
+        let query_vec = |v_in: u32, m_in: u32, b_in: u32, v_out: u32| -> bool {
             let mut op = FeatureDataLinearAlgebraMatrixOperationSupport::thread_vec_mat_mul(
                 v_in, m_in, b_in, v_out,
             );
@@ -186,16 +195,12 @@ pub fn probe_device(device: &ID3D12Device, adapter_name: Option<String>) -> Caps
                     )
                     .is_ok()
             };
-            if ok && (op.thread_vec_mat_flags() & MUL_FLAG_SUPPORTED) != 0 {
-                coop_vec_int8 = true;
-                break;
-            }
-        }
+            ok && (op.thread_vec_mat_flags() & MUL_FLAG_SUPPORTED) != 0
+        };
 
-        // Check Wave Matrix Multiply with INT8 (16×16×16, wave32 or wave64).
-        for wave in [32u32, 64u32] {
+        let query_wave = |wave: u32, a: u32, b: u32, acc: u32| -> bool {
             let mut op = FeatureDataLinearAlgebraMatrixOperationSupport::wave_mat_mul(
-                wave, DT_SINT8, DT_SINT8, DT_SINT32, 16, 16, 16,
+                wave, a, b, acc, 16, 16, 16,
             );
             // SAFETY: `op` matches `D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT` (40 bytes).
             let ok = unsafe {
@@ -207,9 +212,44 @@ pub fn probe_device(device: &ID3D12Device, adapter_name: Option<String>) -> Caps
                     )
                     .is_ok()
             };
-            if ok && (op.wave_mat_flags() & MUL_FLAG_SUPPORTED) != 0 {
-                wave_mma_int8 = true;
+            ok && (op.wave_mat_flags() & MUL_FLAG_SUPPORTED) != 0
+        };
+
+        // 1. Cooperative Vector / ThreadVectorMatrixMultiply INT8
+        for (v_in, m_in, b_in, v_out) in [
+            (DT_SINT8, DT_SINT8, DT_SINT32, DT_SINT32),
+            (DT_SINT8, DT_SINT8, DT_NONE, DT_SINT32),
+            (DT_SINT8, DT_SINT8, DT_FLOAT16, DT_FLOAT16),
+            (DT_FLOAT16, DT_SINT8, DT_FLOAT16, DT_FLOAT16),
+        ] {
+            if query_vec(v_in, m_in, b_in, v_out) {
+                coop_vec_int8 = true;
                 break;
+            }
+        }
+
+        // 2. Cooperative Vector / ThreadVectorMatrixMultiply FP16 (NVIDIA RTXNS / NRC standard)
+        for (v_in, m_in, b_in, v_out) in [
+            (DT_FLOAT16, DT_FLOAT16, DT_FLOAT16, DT_FLOAT16),
+            (DT_FLOAT16, DT_FLOAT16, DT_NONE, DT_FLOAT16),
+            (DT_FLOAT16, DT_FLOAT16, DT_FLOAT32, DT_FLOAT32),
+        ] {
+            if query_vec(v_in, m_in, b_in, v_out) {
+                coop_vec_fp16 = true;
+                break;
+            }
+        }
+
+        // 3. Wave Matrix Multiply 16×16×16 (INT8 & FP16, wave32 or wave64)
+        for wave in [32u32, 64u32] {
+            if !wave_mma_int8 && query_wave(wave, DT_SINT8, DT_SINT8, DT_SINT32) {
+                wave_mma_int8 = true;
+            }
+            if !wave_mma_fp16
+                && (query_wave(wave, DT_FLOAT16, DT_FLOAT16, DT_FLOAT16)
+                    || query_wave(wave, DT_FLOAT16, DT_FLOAT16, DT_FLOAT32))
+            {
+                wave_mma_fp16 = true;
             }
         }
     }
@@ -219,7 +259,11 @@ pub fn probe_device(device: &ID3D12Device, adapter_name: Option<String>) -> Caps
         linear_algebra_tier,
         coop_vec_int8,
         wave_mma_int8,
+        coop_vec_fp16,
+        wave_mma_fp16,
     );
+    let neural_radiance_cache_ready =
+        evaluate_nrc_ready(shader_model_6_10, linear_algebra_tier, coop_vec_fp16, wave_mma_fp16);
 
     Caps {
         adapter_name: adapter_name.unwrap_or_else(|| "Unknown GPU".to_owned()),
@@ -228,7 +272,10 @@ pub fn probe_device(device: &ID3D12Device, adapter_name: Option<String>) -> Caps
         linear_algebra_tier,
         coop_vec_int8,
         wave_mma_int8,
+        coop_vec_fp16,
+        wave_mma_fp16,
         neural_denoiser_ready,
+        neural_radiance_cache_ready,
     }
 }
 
@@ -265,8 +312,21 @@ pub fn evaluate_neural_ready(
     linalg_tier: u32,
     coop_vec_int8: bool,
     wave_mma_int8: bool,
+    coop_vec_fp16: bool,
+    wave_mma_fp16: bool,
 ) -> bool {
-    sm_6_10 && linalg_tier >= LINEAR_ALGEBRA_TIER_1_0 && (coop_vec_int8 || wave_mma_int8)
+    sm_6_10
+        && linalg_tier >= LINEAR_ALGEBRA_TIER_1_0
+        && (coop_vec_fp16 || wave_mma_fp16 || coop_vec_int8 || wave_mma_int8)
+}
+
+pub fn evaluate_nrc_ready(
+    sm_6_10: bool,
+    linalg_tier: u32,
+    coop_vec_fp16: bool,
+    wave_mma_fp16: bool,
+) -> bool {
+    sm_6_10 && linalg_tier >= LINEAR_ALGEBRA_TIER_1_0 && (coop_vec_fp16 || wave_mma_fp16)
 }
 
 /// Creates a lightweight standalone D3D12 device (using the binary's Agility SDK export)
@@ -310,16 +370,19 @@ pub fn init_host(device: &ID3D12Device, adapter_name: Option<String>) -> &'stati
             shader_model = %caps.sm_string(),
             sm_6_10 = caps.shader_model_6_10,
             linalg_tier = format_args!("0x{:x}", caps.linear_algebra_tier),
+            coop_vec_fp16 = caps.coop_vec_fp16,
+            wave_mma_fp16 = caps.wave_mma_fp16,
             coop_vec_int8 = caps.coop_vec_int8,
             wave_mma_int8 = caps.wave_mma_int8,
             neural_denoiser_ready = caps.neural_denoiser_ready,
-            "host device: SM 6.10 / LinAlg INT8 capabilities"
+            neural_radiance_cache_ready = caps.neural_radiance_cache_ready,
+            "host device: SM 6.10 / DirectX Linear Algebra (FP16 + INT8) capabilities"
         );
         if neural_denoiser_requested() && !caps.neural_denoiser_ready {
             tracing::warn!(
                 shader_model = %caps.sm_string(),
                 linalg_tier = format_args!("0x{:x}", caps.linear_algebra_tier),
-                "LARP_NEURAL_DENOISER=1 requested, but GPU/driver does not support SM 6.10 + LinAlg INT8; automatically disabling neural denoiser and falling back to stock SM 6.6"
+                "LARP_NEURAL_DENOISER=1 requested, but GPU/driver does not support SM 6.10 + DirectX Linear Algebra; automatically disabling neural denoiser and falling back to stock SM 6.6"
             );
         }
         caps
@@ -331,9 +394,29 @@ pub fn caps() -> Option<&'static Caps> {
     HOST_CAPS.get()
 }
 
-/// `true` only when `LARP_NEURAL_DENOISER=1` AND the host GPU/driver passed SM 6.10 + LinAlg INT8 checks.
+/// `true` only when `LARP_NEURAL_DENOISER=1` AND the host GPU/driver passed SM 6.10 + LinAlg checks.
 pub fn neural_denoiser_active() -> bool {
     neural_denoiser_requested() && HOST_CAPS.get().is_some_and(|c| c.neural_denoiser_ready)
+}
+
+/// `true` when the host GPU/driver supports SM 6.10 FP16 Cooperative Vectors (`Matrix<F16>`).
+pub fn neural_denoiser_fp16_ready() -> bool {
+    HOST_CAPS.get().is_some_and(|c| {
+        c.shader_model_6_10 && c.linear_algebra_tier >= LINEAR_ALGEBRA_TIER_1_0 && c.coop_vec_fp16
+    })
+}
+
+/// `true` when the host GPU/driver supports SM 6.10 INT8 Cooperative Vectors (`Matrix<I8>`).
+pub fn neural_denoiser_int8_ready() -> bool {
+    HOST_CAPS.get().is_some_and(|c| {
+        c.shader_model_6_10 && c.linear_algebra_tier >= LINEAR_ALGEBRA_TIER_1_0 && c.coop_vec_int8
+    })
+}
+
+/// `true` when the host GPU/driver supports SM 6.10 FP16 `dx::linalg` Tensor Core acceleration
+/// for Allan's Neural Radiance Cache (`LARP_NEURAL_RADIANCE_CACHE=1`).
+pub fn neural_radiance_cache_hw_ready() -> bool {
+    HOST_CAPS.get().is_some_and(|c| c.neural_radiance_cache_ready && c.coop_vec_fp16)
 }
 
 #[cfg(test)]
@@ -355,11 +438,18 @@ mod tests {
     }
 
     #[test]
-    fn neural_ready_requires_sm610_linalg_tier_and_int8_op() {
-        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, true, false));
-        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, true));
-        assert!(!evaluate_neural_ready(false, LINEAR_ALGEBRA_TIER_1_0, true, true));
-        assert!(!evaluate_neural_ready(true, 0, true, true));
-        assert!(!evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, false));
+    fn neural_ready_requires_sm610_linalg_tier_and_fp16_or_int8_op() {
+        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, true, false, false, false));
+        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, true, false, false));
+        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, false, true, false));
+        assert!(evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, false, false, true));
+        assert!(!evaluate_neural_ready(false, LINEAR_ALGEBRA_TIER_1_0, true, true, true, true));
+        assert!(!evaluate_neural_ready(true, 0, true, true, true, true));
+        assert!(!evaluate_neural_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, false, false, false));
+
+        assert!(evaluate_nrc_ready(true, LINEAR_ALGEBRA_TIER_1_0, true, false));
+        assert!(evaluate_nrc_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, true));
+        assert!(!evaluate_nrc_ready(false, LINEAR_ALGEBRA_TIER_1_0, true, true));
+        assert!(!evaluate_nrc_ready(true, LINEAR_ALGEBRA_TIER_1_0, false, false));
     }
 }

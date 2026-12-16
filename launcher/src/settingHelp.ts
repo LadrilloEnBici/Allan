@@ -305,9 +305,15 @@ const CURATED_HELP: Record<string, SettingHelpMeta> = {
     advanced: true,
   },
   neuralDenoiser: {
-    what: 'Experimental Shader Model 6.10 Cooperative Vector INT8 denoiser offload.',
-    helps: 'Accelerates RT denoising on SM 6.10-capable GPUs and drivers (auto-falls back if unsupported).',
-    recommended: 'Off unless testing SM 6.10 drivers on RTX 40/50.',
+    what: 'Retail DirectX 12 Shader Model 6.10 DirectX Linear Algebra (dx::linalg::Matrix) Tensor Core denoiser (FP16 preferred, INT8 fallback).',
+    helps: 'Offloads RT denoising to idle Tensor / Matrix Cores on SM 6.10 drivers without HDR quantization banding (auto-falls back to stock SM 6.6 if unsupported).',
+    recommended: 'Enable once your GPU driver exposes SM 6.10 + DirectX Linear Algebra (check System → PC Setup).',
+    advanced: true,
+  },
+  neuralRadianceCache: {
+    what: 'Opt-in persistent temporal Multi-Bounce Neural Radiance Cache integrated into Hybrid Zero-RT 2.0 (Bestia 2 / Bestia 3).',
+    helps: 'Synthesizes richer multi-bounce indirect lighting & color bleeding in shadows and alleyways using SM 6.10 dx::linalg FP16 Tensor Cores (with automatic compute fallback on SM 6.6–6.9 drivers).',
+    recommended: 'Optional visual boost for Bestia 2 / Bestia 3 (~0.15 ms GPU, ~8–12 MB VRAM); toggle live in F10.',
     advanced: true,
   },
   framePacing: {
