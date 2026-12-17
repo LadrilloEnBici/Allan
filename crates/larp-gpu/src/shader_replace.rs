@@ -250,6 +250,10 @@ pub(crate) fn identity() -> [u8; 32] {
     static IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
     *IDENTITY.get_or_init(|| {
         let mut hash = blake3::Hasher::new();
+        // Changing the preference changes the pipelines even when the files
+        // are identical. Never reuse a warm manifest for the other policy.
+        hash.update(b"native-rt-gi-v1");
+        hash.update(&[u8::from(native_rt_gi_enabled())]);
         let Some(Ok(files)) = FOLDER.get() else {
             hash.update(b"no shader replacements");
             return *hash.finalize().as_bytes();
@@ -315,7 +319,7 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
-/// Replacements that shipped broken and are no longer shipped. A launcher
+/// Replacements that shipped broken or have been superseded by native translation. A launcher
 /// update only adds and overwrites files, so their `.dxil` can still be in
 /// an installed folder; skipping them by name keeps the translation in use.
 /// Take a name out of this list when a fixed replacement comes back.
@@ -342,6 +346,10 @@ const RETIRED: &[&str] = &[
     "72c739b61097456d.vertex",
     "f841ad74ec6e7367.mesh",
     "5bd95fdec765c0d6.mesh",
+    // LMB v0.6.3: the corrected native radix scans, loop exits and LDS bounds
+    // must not be masked by the old shader pack, including on overlay updates.
+    "a1bf269d5b19f025.compute",
+    "b1317a69b11072be.compute",
 ];
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
@@ -387,6 +395,9 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     }
     for path in declarations {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if retired(name) {
+            continue;
+        }
         let declared = key(name, ".views").ok_or_else(|| {
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.views".to_owned()
         });
@@ -420,6 +431,9 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     }
     for path in interfaces {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if retired(name) {
+            continue;
+        }
         let declared = key(name, ".interface")
             .ok_or_else(|| "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.interface".to_owned())
             .and_then(|(hash, stage, _)| {
@@ -740,6 +754,50 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+/// Native ray-query paths present in Allan's checked site table. Prefer the
+/// corrected native lowering (LMB 0.6.3), but leave the other hand-written RT
+/// shaders, including the Clancy tiled shadows and reflection binning, alone.
+const NATIVE_RT_GI: &[&str] = &[
+    "f22a76fcb967ee59", // ScreenProbes TraceRays, mixed/with far
+    "b58eb3ca6ee46427", // IrradianceCache GatherVBuffer, with far
+    "f607780aa8e502d0", // IrradianceCache ShadowTrace, with far
+    "0873f80dd84a3c5c", // native table, two structure views
+    "32ed072b9f845048", // LaserLightShadowRaytracing
+    "36f04a4ed0ad1d9b", // GatherAlphaVBuffer, with far
+    "3592426e3e9142d8", // Primary GatherVBuffer, with far
+];
+
+fn native_rt_gi_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| native_rt_gi_setting(std::env::var("LARP_NATIVE_RT_GI").ok().as_deref()))
+}
+
+fn native_rt_gi_setting(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// Require proof that lowering substituted the actual native ray queries and
+/// that their view bindings match the existing replacement's entire contract.
+/// A translation that leaves console BVH walks in place, a synthetic interface
+/// without DXIL, or an unknown/heap-driven contract keeps the old replacement.
+fn prefer_native_rt_gi(hash: &str, stage: &str, host: &HostShader, views: &[View], heap: bool) -> bool {
+    stage == "compute"
+        && NATIVE_RT_GI.contains(&hash)
+        && ReplacementHash::parse(hash).is_some_and(|h| larp_shader::emit::sites::listed(h.0))
+        && !host.dxil.is_empty()
+        && !heap
+        && !views.is_empty()
+        && host.root_srvs.iter().filter(|&&slot| is_rtas_slot(slot)).count() == views.len()
+        && views.iter().all(|v| {
+            !v.positions
+                && host.root_srvs.contains(&(SLOT_RTAS + v.k))
+                && host.user_data.iter().any(|u| {
+                    u.root == RootType::Other(USER_RTAS + u32::from(v.k))
+                        && (u.slot, u.dword) == (v.slot, v.dword)
+                })
+        })
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -768,6 +826,10 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return Some(path);
     }
     let file = file(hash, stage)?;
+    if native_rt_gi_enabled() && prefer_native_rt_gi(hash, stage, host, &file.views, file.heap) {
+        tracing::info!(hash, stage, "native RT/GI: verified host ray queries retained; legacy replacement bypassed");
+        return None;
+    }
     let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
@@ -1021,7 +1083,7 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, key, retired};
+    use super::{HostShader, HwStage, NATIVE_RT_GI, ReplacementHash, RootType, SLOT_RTAS, USER_RTAS, UserData, View, key, native_rt_gi_setting, prefer_native_rt_gi, retired};
 
     #[test]
     fn fullres_shadow_broadcast_uses_the_active_lds_address() {
@@ -1051,6 +1113,59 @@ mod tests {
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
+        for hash in ["a1bf269d5b19f025", "b1317a69b11072be"] {
+            for ext in ["dxil", "views", "interface"] {
+                assert!(retired(&format!("{hash}.compute.{ext}")));
+            }
+        }
+        assert!(!retired("f22a76fcb967ee59.compute.dxil")); // compatibility fallback
+        assert!(!retired("6d7fe7745ab9c6d8.compute.dxil")); // Clancy WaveMatch
+    }
+
+    #[test]
+    fn native_rt_gi_is_default_but_reversible() {
+        assert!(native_rt_gi_setting(None));
+        assert!(native_rt_gi_setting(Some("1")));
+        for value in ["0", "OFF", " false "] {
+            assert!(!native_rt_gi_setting(Some(value)));
+        }
+        for hash in NATIVE_RT_GI {
+            assert!(larp_shader::emit::sites::listed(ReplacementHash::parse(hash).unwrap().0));
+        }
+    }
+
+    #[test]
+    fn native_rt_gi_requires_all_verified_ray_query_views() {
+        let views = [
+            View { k: 0, slot: 1, dword: 8, positions: false },
+            View { k: 1, slot: 1, dword: 24, positions: false },
+            View { k: 2, slot: 1, dword: 48, positions: false },
+        ];
+        let mut host = HostShader {
+            stage: HwStage::Cs,
+            dxil: vec![1],
+            user_data: views.iter().map(|v| UserData {
+                index: u32::from(v.k), slot: v.slot,
+                root: RootType::Other(USER_RTAS + u32::from(v.k)), dword: v.dword,
+            }).collect(),
+            samplers: vec![], static_samplers: vec![], root_cbvs: vec![],
+            root_srvs: views.iter().map(|v| SLOT_RTAS + v.k).collect(),
+            root_uavs: vec![], root_indexed_views: vec![], half_views: vec![],
+            half_accesses: 0, lds_meetings: [0; 2], constant_reads: vec![], slot_views: vec![],
+        };
+        let hash = "f22a76fcb967ee59";
+        assert!(prefer_native_rt_gi(hash, "compute", &host, &views, false));
+        assert!(!prefer_native_rt_gi(hash, "compute", &host, &views, true));
+        assert!(!prefer_native_rt_gi(hash, "pixel", &host, &views, false));
+        assert!(!prefer_native_rt_gi("6d7fe7745ab9c6d8", "compute", &host, &views, false));
+        host.user_data[2].dword = 49;
+        assert!(!prefer_native_rt_gi(hash, "compute", &host, &views, false));
+        host.user_data[2].dword = 48;
+        host.root_srvs.pop();
+        assert!(!prefer_native_rt_gi(hash, "compute", &host, &views, false));
+        host.root_srvs.push(SLOT_RTAS + 2);
+        host.dxil.clear();
+        assert!(!prefer_native_rt_gi(hash, "compute", &host, &views, false));
     }
 
     #[test]
