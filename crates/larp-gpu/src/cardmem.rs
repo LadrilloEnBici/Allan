@@ -117,6 +117,11 @@ pub(crate) struct Figures {
 }
 
 impl Figures {
+    /// A valid local-memory budget has actually been exceeded.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
+
     /// What the layer aims to stay under: the budget less a sixteenth of
     /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {

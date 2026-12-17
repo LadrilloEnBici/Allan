@@ -284,6 +284,25 @@ unsafe impl Sync for Host {}
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
 static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
+// Final COM Release can run while the driver's resource locks are held.
+// Return slab ranges outside that callback, once GPU users have finished.
+static RETIRED_SLAB_SLOTS: Mutex<Vec<(u64, Box<dyn Send>)>> = Mutex::new(Vec::new());
+
+pub(crate) fn retire_slab_slot<T: Send + 'static>(slot: T) {
+    RETIRED_SLAB_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).push((started(), Box::new(slot)));
+}
+
+pub(crate) fn drain_slab_slots() {
+    let done = {
+        let mut slots = RETIRED_SLAB_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        if slots.is_empty() { return; }
+        let finished = finished();
+        let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(n, _)| *n <= finished);
+        *slots = keep;
+        done
+    };
+    drop(done);
+}
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -701,6 +720,7 @@ fn sweep() {
     crate::drivercache::start();
     crate::shadow::let_go_idle();
     crate::heaps::trim_idle_card_spare();
+    crate::ownedslab::sweep();
     crate::mips::purge_kept_under_pressure();
     crate::shadow::demote_cold_carded();
     crate::texevents::hint_cold_residency();
@@ -7276,6 +7296,7 @@ impl Host {
         if owned.is_empty() {
             return;
         }
+        self.flush_slab_zeros(number);
         let (owned, up): (Vec<_>, Vec<_>) = owned.into_iter().partition(|send| send.copy.readback().is_some());
         if !up.is_empty() {
             let copies: Vec<_> = up
@@ -7751,6 +7772,45 @@ impl Host {
         }
         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
         COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+    }
+
+    fn flush_slab_zeros(&self, number: u64) {
+        if !crate::ownedslab::zeros_waiting() { return; }
+        let zeros = crate::ownedslab::take_pending_zeros();
+        if zeros.is_empty() { return; }
+        let source = crate::ownedslab::zero_source().expect("reused slots require a zero source");
+        let copies: Vec<_> = zeros.iter().map(|(dst, len)| CopyUp {
+            class: CopyClass::Object, from: source, to: dst, offset: 0, at: 0, len: *len,
+        }).collect();
+        // Separate ExecuteCommandLists: subsequent uploads may overlap the clear.
+        self.copy_send(number, &copies);
+        drop(copies);
+        for (dst, _) in zeros { retire(dst); }
+        self.behind_copies(crate::queues::GRAPHICS);
+        self.behind_copies(crate::queues::COMPUTE);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slab_test_copy(&self, from: &ID3D12Resource, to: &ID3D12Resource, len: u64) {
+        let _guard = self.submitted.lock().unwrap();
+        assert_eq!(started(), finished(), "run this test alone");
+        let number = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        retire((from.clone(), to.clone()));
+        self.flush_slab_zeros(number);
+        self.copy_send(number, &[CopyUp { class: CopyClass::Object, from, to, offset: 0, at: 0, len }]);
+        self.signal_copies();
+        let value = self.copy_sent.load(Ordering::Acquire);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            // SAFETY: this queue signalled its fence after this copy.
+            let done = unsafe { self.copy_fence.GetCompletedValue() };
+            assert_ne!(done, u64::MAX, "device removed");
+            if done >= value { break; }
+            assert!(std::time::Instant::now() < deadline, "copy timed out");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        FINISHED.store(number, Ordering::Release);
+        bury(number);
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
@@ -10896,6 +10956,7 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission.
         crate::submitzones::to(crate::submitzones::Place::PiecesSend);
+        self.flush_slab_zeros(this_submission);
         self.pieces_send(this_submission);
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
@@ -10944,6 +11005,7 @@ impl Host {
         // Taken buffers' and buffer objects' bytes
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
+        self.flush_slab_zeros(this_submission);
         if crate::shadow::owned_sends_waiting() {
             self.small_send(this_submission, prelude_sends.as_mut());
         }

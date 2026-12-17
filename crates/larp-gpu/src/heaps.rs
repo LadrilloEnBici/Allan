@@ -491,19 +491,30 @@ fn spare_idle(empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
     empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
+fn spare_timeout(f: crate::cardmem::Figures, tight: bool, relief: bool) -> Option<u64> {
+    if f.over_budget() { Some(SPARE_IDLE_PRESSURE_MS) }
+    else if f.budget != 0 && tight && f.used >= f.target() {
+        Some(if relief { SPARE_IDLE_PRESSURE_MS } else { SPARE_IDLE_MS })
+    } else { None }
+}
+
 /// Releases a cold, fully empty DEFAULT heap under local memory pressure.
 /// The pool lock covers the age check and removal, so a racing allocation
 /// either gets the heap and clears its age or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
-    if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
-        return;
-    }
-    let idle_ms = if crate::cardmem::pressure_relief() { SPARE_IDLE_PRESSURE_MS } else { SPARE_IDLE_MS };
+    let Some(figures) = crate::cardmem::figures() else { return };
+    let Some(idle_ms) = spare_timeout(figures, crate::cardmem::tight_budget(), crate::cardmem::pressure_relief()) else { return };
     let now = crate::host::now_ms();
     let released = {
         let mut pools = pools();
-        pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now, idle_ms)))
+        let pool = &mut pools[Kind::Card as usize];
+        // Do not discard the last available spare while allocation is cooling
+        // down after an error (or has permanently been refused).
+        if !matches!(pool.creation, HeapCreation::Ready(_)) && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= 1 {
+            return;
+        }
+        pool.heaps.iter_mut()
+            .find(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now, idle_ms)))
             .and_then(Option::take)
     };
     release(Kind::Card, released);
@@ -512,6 +523,17 @@ pub(crate) fn trim_idle_card_spare() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_budget_pressure_trims_even_large_cards() {
+        let budget = 16 << 30;
+        let f = |used| crate::cardmem::Figures { budget, system: budget, used };
+        assert_eq!(spare_timeout(f(budget + 1), false, false), Some(SPARE_IDLE_PRESSURE_MS));
+        assert_eq!(spare_timeout(f(budget), false, false), None);
+        assert_eq!(spare_timeout(f(budget), true, false), Some(SPARE_IDLE_MS));
+        assert_eq!(spare_timeout(f(budget), true, true), Some(SPARE_IDLE_PRESSURE_MS));
+        assert_eq!(spare_timeout(crate::cardmem::Figures { budget: 0, system: 0, used: 1 }, true, true), None);
+    }
 
     #[test]
     fn trim_requires_a_continuously_empty_spare() {
