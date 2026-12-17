@@ -259,9 +259,9 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
-$package = if ($experimental) { 'allan_experimental_win64' } else { 'allan_win64' }
+$package = if ($experimental) { "allan_v${version}_win64" } else { 'allan_win64' }
 $zipName = "$package.zip"
-$dist = if ($experimental) { Join-Path $repo 'dist\experimental' } else { Join-Path $repo 'dist' }
+$dist = if ($experimental) { Join-Path $repo "dist\experimental\v${version}" } else { Join-Path $repo 'dist' }
 $sumsName = if ($experimental) { 'SHA256SUMS.experimental.txt' } else { 'SHA256SUMS.txt' }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $release = Join-Path $dist $package
