@@ -721,7 +721,8 @@ impl Memo {
         }
         let end = address.checked_add(len.max(1))?;
         // Before the find: a change it does not see moves the count after.
-        let seq = crate::descriptor::stage::seq();
+        // Uses `buffer_seq()` so texture/mip streaming does not flush buffer shadow memos.
+        let seq = crate::descriptor::stage::buffer_seq();
         let frame = crate::frame::current();
         if seq != self.seq || frame != self.frame {
             self.clear();
@@ -3759,7 +3760,8 @@ impl State {
     fn input_buffers(&mut self, list: &HostList, slots: u32, indexed: bool) -> bool {
         let l = &list.list;
         // Before the finds: a change they do not see moves the count after.
-        let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
+        // Uses `buffer_seq()` so texture/mip streaming never forces VB/IB rebinds.
+        let at = (list.refresh_key(), crate::descriptor::stage::buffer_seq(), crate::frame::current());
         let vertex_key = (at.0, at.1, at.2, slots);
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);

@@ -1110,22 +1110,47 @@ void main(uint3 tid : SV_DispatchThreadID) {
         contact_shadow = 1.0 - max_occ * 0.24 * dist_fade * lerp(0.55, 1.0, up);
     }
 
+    // Enclosure-Aware Interior Rescue (3 cached overhead depth taps):
+    // Detects indoor rooms, covered garages, and car cabins where solid ceiling geometry sits
+    // directly overhead, smoothly lifting the neutral interior bounce floor (independent of dark
+    // ceiling pixels) and attenuating outdoor sun-ray contact shadows indoors.
+    float enclosure = 0.0;
+    {
+        static const int2 ceil_offs[3] = { int2(0, -10), int2(-14, -26), int2(14, -52) };
+        float blocked = 0.0;
+        [unroll]
+        for (uint c = 0u; c < 3u; ++c) {
+            int2 cp = clamp(pos + ceil_offs[c], int2(0, 0), full_lim);
+            float cd = g_depth.Load(int3(cp, 0));
+            if (!is_sky(cd)) {
+                float cz = linearize_depth(cd);
+                // Overhead surface within indoor ceiling distance (< z0 + 14m) counts as enclosed.
+                blocked += step(cz, min(z0 + 14.0, 45.0));
+            }
+        }
+        enclosure = saturate(blocked * (1.0 / 3.0)) * saturate(1.0 - z0 / 55.0);
+    }
+
     // Scene-adaptive sky + ground hemisphere ambient fill calibrated for linear sRGB albedo
-    // (`albedo_fmt=29`, typically 0.06..0.25 linear) so shadowed regions keep natural outdoor luminance.
+    // (`albedo_fmt=29`, typically 0.06..0.25 linear) so shadowed regions & interiors stay readable.
     float3 sky_col = adaptive_sky_color();
     float sky_luma = max(dot(sky_col, float3(0.2126, 0.7152, 0.0722)), 0.06 * g_pre_exposure);
     float3 gnd_col = float3(0.30, 0.25, 0.21) * clamp(sky_luma * 0.95, 0.06 * g_pre_exposure, 0.85 * g_pre_exposure);
-    float3 interior_floor = float3(0.11, 0.11, 0.12) * clamp(sky_luma * 0.70, 0.05 * g_pre_exposure, 0.35 * g_pre_exposure);
+    float3 outdoor_floor = float3(0.11, 0.11, 0.12) * clamp(sky_luma * 0.70, 0.05 * g_pre_exposure, 0.35 * g_pre_exposure);
+    // Warm neutral interior bounce calibrated to pre-exposure so garages/rooms never crush black
+    // even when overhead pixels are a dark ceiling instead of open sky.
+    float3 indoor_floor = float3(0.16, 0.155, 0.145) * max(g_pre_exposure * 0.28, sky_luma * 0.45);
+    float3 interior_floor = lerp(outdoor_floor, indoor_floor, enclosure);
     float3 hemi = max(lerp(gnd_col, sky_col, up), interior_floor);
 
-    float3 combined_irrad = (cascade_irrad * 0.72 + hemi * 0.42) * lerp(0.55, 1.0, contact_vis);
+    float3 combined_irrad = (cascade_irrad * lerp(0.72, 0.92, enclosure) + hemi * 0.44) * lerp(0.55, 1.0, contact_vis);
     float src_luma = max(dot(max(src.rgb, 0.0), float3(0.2126, 0.7152, 0.0722)), 0.0) / max(g_pre_exposure, 0.05);
     float shadow_mask = 1.0 / (1.0 + src_luma * 2.2);
     float3 diffuse_albedo = max(albedo, float3(0.08, 0.08, 0.08));
     float3 gi_linear = combined_irrad * diffuse_albedo * (g_gi_intensity * 5.8) * shadow_mask;
     float3 gi_safe = soft_clamp_hdr(gi_linear, g_hdr_clamp * 3.0 * g_pre_exposure);
 
-    float direct_weight = smoothstep(0.02, 0.18, src_luma);
+    float direct_weight = smoothstep(0.02, 0.18, src_luma) * (1.0 - enclosure * 0.75);
     float effective_cs = lerp(1.0, contact_shadow, direct_weight);
     float3 out_rgb = src.rgb * effective_cs + gi_safe;
 

@@ -1626,6 +1626,7 @@ fn streamline_off() {
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
+    crate::reflex::on_dlss_fg_changed();
     if let Some(side) = held(&SL_SIDE).as_mut() {
         side.reap();
     }
@@ -1692,6 +1693,7 @@ fn streamline_frame(
         SL_EACH.store(count, Relaxed);
         GENERATED_EACH.store(count, Relaxed);
         RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
+        crate::reflex::on_dlss_fg_changed();
         tracing::info!(
             generated_each = count,
             "DLSS frame generation: on, {count} generated to each frame of the title ({}x); Streamline presents \

@@ -913,6 +913,7 @@ static FAILED: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static NO_EXPOSURE: AtomicU64 = AtomicU64::new(0);
+static LAST_SR_EVAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The last dispatch's render and output size.
 static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
@@ -1852,13 +1853,60 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 state.after_foreign(list);
                 list.hold(Box::new(feature));
                 if succeeded(result) {
-                    static KEEP_SR: OnceLock<bool> = OnceLock::new();
-                    let keep_sr = *KEEP_SR.get_or_init(|| {
-                        !std::env::var("LARP_DLSS_KEEP_SR")
-                            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+                    // `LARP_DLSS_KEEP_SR`: `1` always keeps fallback SR; `0` releases immediately;
+                    // unset/`auto` releases idle fallback SR after 3 s of steady Ray Reconstruction
+                    // on `<= 10 GiB` DXGI-budget GPUs (or `< 1 GiB` free headroom) with 15 s thrash
+                    // backoff after any RR->SR fallback, reclaiming ~150-200 MB of 8 GB VRAM.
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum KeepSrMode {
+                        Keep,
+                        ReleaseImmediate,
+                        AutoSmallVram,
+                    }
+                    static KEEP_SR_MODE: OnceLock<KeepSrMode> = OnceLock::new();
+                    let mode = *KEEP_SR_MODE.get_or_init(|| {
+                        match std::env::var("LARP_DLSS_KEEP_SR")
+                            .ok()
+                            .map(|v| v.trim().to_ascii_lowercase())
+                            .as_deref()
+                        {
+                            Some("1" | "on" | "true" | "yes") => KeepSrMode::Keep,
+                            Some("0" | "off" | "false" | "no") => KeepSrMode::ReleaseImmediate,
+                            _ => KeepSrMode::AutoSmallVram,
+                        }
                     });
-                    if !keep_sr {
-                        release_idle(&ctx.feature);
+                    static RR_STEADY_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+                    match mode {
+                        KeepSrMode::Keep => {}
+                        KeepSrMode::ReleaseImmediate => {
+                            if release_idle(&ctx.feature) {
+                                tracing::info!("DLSS: released idle fallback SR feature under Ray Reconstruction");
+                            }
+                        }
+                        KeepSrMode::AutoSmallVram => {
+                            let low_vram = crate::cardmem::figures().is_some_and(|f| {
+                                f.budget > 0
+                                    && (f.budget <= (10u64 << 30)
+                                        || f.budget.saturating_sub(f.used) < (1u64 << 30))
+                            });
+                            if low_vram {
+                                let now = std::time::Instant::now();
+                                let backoff_ok = LAST_SR_EVAL
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(15));
+                                let mut steady = RR_STEADY_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+                                let start = *steady.get_or_insert(now);
+                                if backoff_ok
+                                    && now.duration_since(start) >= std::time::Duration::from_secs(3)
+                                    && release_idle(&ctx.feature)
+                                {
+                                    tracing::info!(
+                                        "DLSS: released idle fallback SR feature after 3 s of steady Ray Reconstruction on <=10 GiB VRAM GPU"
+                                    );
+                                }
+                            }
+                        }
                     }
                     crate::rr::took(true);
                     crate::rr::eval_succeeded();
@@ -1899,6 +1947,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 state.after_foreign(list);
                 list.hold(Box::new(feature));
                 if succeeded(result) {
+                    *LAST_SR_EVAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                     crate::rr::took(false);
                     EVALUATED.fetch_add(1, Relaxed);
                     RESETS.fetch_add(u64::from(sr_reset), Relaxed);

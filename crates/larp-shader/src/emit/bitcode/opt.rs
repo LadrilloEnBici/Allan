@@ -807,6 +807,9 @@ impl Module {
         if passes & (LOADS | DEAD) == (LOADS | DEAD) {
             self.narrow_raw_loads();
         }
+        if passes & REUSE != 0 && !self.blocks.is_empty() {
+            self.dedup_quad_and_wave_reads();
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
         }
@@ -833,6 +836,75 @@ impl Module {
             return Some(bits as u32);
         }
         None
+    }
+
+    /// Intra-block deduplication of identical cross-lane quad/wave reads
+    /// (`quadReadLaneAt`, `quadOp`, `waveReadLaneAt`, `waveReadLaneFirst`).
+    /// Within a basic block, the active lane mask (`EXEC`) is invariant except
+    /// across `dx.op.discard` or `dx.op.barrier`, so repeated identical lane
+    /// reads in the same segment always evaluate to the same value on every lane.
+    fn dedup_quad_and_wave_reads(&mut self) -> bool {
+        let lane_read_func: Vec<bool> = self
+            .funcs
+            .iter()
+            .map(|f| {
+                let short = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
+                short.starts_with("quadReadLaneAt.")
+                    || short.starts_with("quadOp.")
+                    || short.starts_with("waveReadLaneAt.")
+                    || short.starts_with("waveReadLaneFirst.")
+            })
+            .collect();
+        if !lane_read_func.iter().any(|&b| b) {
+            return false;
+        }
+        let segment_cut_func: Vec<bool> = self
+            .funcs
+            .iter()
+            .map(|f| matches!(f.name.as_str(), "dx.op.discard" | "dx.op.barrier"))
+            .collect();
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        let mut changed = false;
+        let mut seen: FxHashMap<(u32, Vec<V>), V> = FxHashMap::default();
+        for b in 0..self.blocks.len() {
+            seen.clear();
+            let body = std::mem::take(&mut self.blocks[b].body);
+            let mut keep = Vec::with_capacity(body.len());
+            for id in body {
+                map_operands(&mut self.insts[id as usize].op, |v| resolve(&repl, v));
+                if let Op::Call(f, args) = &self.insts[id as usize].op {
+                    let fi = *f as usize;
+                    if segment_cut_func.get(fi).copied().unwrap_or(false) {
+                        seen.clear();
+                        keep.push(id);
+                        continue;
+                    }
+                    if lane_read_func.get(fi).copied().unwrap_or(false) {
+                        let key = (*f, args.clone());
+                        if let Some(&prev) = seen.get(&key) {
+                            repl[id as usize] = Some(prev);
+                            changed = true;
+                            continue;
+                        }
+                        seen.insert(key, V::Inst(id));
+                    }
+                }
+                keep.push(id);
+            }
+            self.blocks[b].body = keep;
+        }
+        if changed {
+            let (blocks, insts) = (&mut self.blocks, &mut self.insts);
+            for blk in blocks {
+                for &i in blk.phis.iter().chain(&blk.body) {
+                    map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+                }
+                if let Some(Term::CondBr(c, t, f)) = blk.term {
+                    blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+                }
+            }
+        }
+        changed
     }
 
     /// Drops redundant back-to-back `dx.op.barrier` calls within a block when no
@@ -14368,6 +14440,40 @@ mod pr3145_tests {
             "base+32 feeding non-trivial loop-invariant mul must hoist together"
         );
         assert_eq!(run(&k.m, &[9]), before);
+        k.m.write();
+    }
+
+    #[test]
+    fn dedup_quad_and_wave_reads_merges_within_segment_and_resets_at_discard() {
+        let mut k = kit();
+        let b = k.b;
+        let i32t = k.m.int(32);
+        let void = k.m.void();
+        let k0 = k.m.i32(0);
+        let k1 = k.m.i32(1);
+        let x = k.m.call(b, k.pure, vec![k0, k1]);
+
+        let q1 = k.m.emit_dx_op(b, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k0]);
+        let q2 = k.m.emit_dx_op(b, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k0]);
+        let s1 = k.m.bin(b, Bin::Add, q1, q2);
+        let cond = k.m.cmp(b, pred::EQ, x, k0);
+        k.m.emit_dx_op(b, "discard", Attr::NoUnwind, void, 82, &[cond]);
+        // After discard, EXEC may differ -> must NOT merge with q1.
+        let q3 = k.m.emit_dx_op(b, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k0]);
+        let q4 = k.m.emit_dx_op(b, "quadReadLaneAt.i32", Attr::NoUnwind, i32t, 122, &[x, k0]);
+        let s2 = k.m.bin(b, Bin::Add, q3, q4);
+        let total = k.m.bin(b, Bin::Add, s1, s2);
+        k.m.call(b, k.writes, vec![k0, total]);
+        k.m.terminate(b, Term::Ret);
+
+        assert!(k.m.dedup_quad_and_wave_reads());
+        let remaining_q: Vec<u32> = k.m.blocks[b]
+            .body
+            .iter()
+            .copied()
+            .filter(|&id| matches!(k.m.insts[id as usize].op, Op::Call(f, _) if k.m.funcs[f as usize].name == "dx.op.quadReadLaneAt.i32"))
+            .collect();
+        assert_eq!(remaining_q.len(), 2, "expected 1 quad read before discard and 1 after discard");
         k.m.write();
     }
 }

@@ -1,5 +1,26 @@
 # Changelog
 
+## 59.0.0 — Console FP16 Export Clamping, Quad/Wave Read Deduplication, RT BLAS Compaction Inheritance, Buffer Sequence Isolation, Reflex FG Fix, 8 GB DLSS-SR Auto-Release, DXCache Warm-Map & Hybrid Zero-RT Interior Rescue
+
+- **Console-Accurate FP16 Color Export Clamping (`LARP_FP16_EXPORTS=1`, default ON, `crates/larp-shader/src/emit/lower.rs`, `lib.rs`)**:
+  - Saturates finite Pixel Shader float color MRT exports past `±65504.0` to `±65504.0` (matching Xbox Series RDNA2 FP16 render-target export hardware instead of overflowing to `±Inf` on PC) and sanitizes stray `NaN` channels to `0.0`, skipping constant outputs already within `[-65504, 65504]` with zero overhead.
+  - Eliminates HDR `+Inf`/`NaN` leaks at the Pixel Shader export boundary before bloom, TAA, reflections, or DLSS ever see them.
+- **Intra-Block Quad & Wave Cross-Lane Read Deduplication (`crates/larp-shader/src/emit/bitcode/opt.rs`)**:
+  - Deduplicates identical `dx.op.quadReadLaneAt.*`, `dx.op.quadOp.*`, `dx.op.waveReadLaneAt.*`, and `dx.op.waveReadLaneFirst.*` calls within the same basic-block execution segment (resetting cleanly at `dx.op.discard` and `dx.op.barrier` where active lane masks may change), reducing redundant cross-lane shuffles across shadow, lighting, and reflection shaders.
+- **RT BLAS Compaction Inheritance Fix (`crates/larp-gpu/src/rt.rs`)**:
+  - Fixed `compactable` tracking on in-place dynamic BLAS `PERFORM_UPDATE` builds by propagating `prev_compactable` through `compactable_after_build(flags, updating, prev_compactable)`, keeping compacted BLAS structures eligible for compact sizing across updates on 8 GB GPUs.
+- **Buffer Sequence Isolation (`LARP_BUFFER_SEQ_ISOLATE=1`, default ON, `crates/larp-gpu/src/descriptor/stage.rs`, `resource.rs`, `texevents.rs`, `draw.rs`)**:
+  - Separated `BUFFER_SEQ` from texture/mip invalidations (`stage::texture_changed`), wiring `stage::buffer_seq()` into `draw::Memo::find_ref()` and `draw::State::input_buffers()` so fast-driving texture streaming never flushes vertex/index buffer bindings or buffer-shadow caches.
+- **Streamline Reflex + DLSS Frame Generation Pacing Fix (`crates/larp-gpu/src/streamline.rs`, `reflex.rs`, `dlssfg.rs`)**:
+  - Automatically sets `use_markers_to_optimize = false` in `sl::ReflexOptions` while DLSS Frame Generation is active (and `true` when FG is off), refreshing Reflex options live whenever DLSS FG starts or stops to prevent cadence fighting.
+- **8 GB VRAM Auto-Release of Idle DLSS SR Fallback Under Ray Reconstruction (`crates/larp-gpu/src/dlss.rs`)**:
+  - Upgraded `LARP_DLSS_KEEP_SR` to default `auto`: on GPUs with `<= 10 GiB` DXGI budget (or `< 1 GiB` free VRAM headroom), releases the idle fallback DLSS Super Resolution feature after 3 seconds of steady Ray Reconstruction (with 15-second thrash backoff after any RR->SR fallback), reclaiming ~150–200 MB of VRAM on 8 GB cards.
+- **NVIDIA `DXCache` Startup Warm-Map & RAM-Pressure-Gated Trimming (`crates/larp-gpu/src/drivercache.rs`)**:
+  - Pre-touches up to 64 MiB of recent `%LOCALAPPDATA%\NVIDIA\DXCache` files sequentially on a low-priority startup thread (`LARP_DXCACHE_WARM=1`, default ON) to prevent multi-second cold disk stalls on the first uncached in-world pipeline compile.
+  - Skips working-set trimming while `>= 8 GiB` of physical RAM is free (`LARP_DRIVER_CACHE_TRIM_PRESSURE=1`, default ON) to avoid needless page faults on 16–32 GB PCs, and runs its first maintenance look early at 15 s.
+- **Hybrid Zero-RT 2.0 Enclosure-Aware Interior Rescue (`crates/larp-gpu/src/radiance_cascades.rs`)**:
+  - Uses 3 cached overhead depth probes in `CS_Composite` to detect enclosed indoor rooms, garages, and car cabins, lifting a pre-exposure-calibrated warm neutral bounce floor (independent of dark ceiling pixels) and attenuating outdoor sun-ray contact shadows indoors under `Bestia 2` / `Bestia 3` / `Hybrid Zero-RT 2.0`.
+
 ## 58.0.0 — Fix Sky/Volumetric Flickering & RGB Light/Reflection NaNs (Sound Legacy Mul Default, Smem Barrier Fence Fix & Full-Rate AliasPool Froxels)
 
 - **Fixed Sky / Cloud / Volumetric Light Flickering Across ALL Profiles (`crates/larp-gpu/src/rt_throttle.rs`, `launcher/src-tauri/src/process.rs`, `rt_bypass.rs`)**:

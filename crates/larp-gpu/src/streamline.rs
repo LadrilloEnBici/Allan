@@ -817,15 +817,22 @@ fn said(call: &'static str, result: i32) {
     }
 }
 
+/// NVIDIA Streamline SDK guidance: `useMarkersToOptimize` must be disabled while
+/// DLSS Frame Generation is active so Reflex does not fight Streamline's FG pacer.
+#[inline]
+pub(crate) fn reflex_use_markers_to_optimize(dlss_fg_active: bool) -> bool {
+    !dlss_fg_active
+}
+
 /// Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost.
 /// False if Streamline refused it.
-pub(crate) fn reflex_mode(mode: u32) -> bool {
+pub(crate) fn reflex_mode(mode: u32, dlss_fg_active: bool) -> bool {
     let Some(api) = api() else { return false };
     let options = ReflexOptions {
         base: Base::new(Guid(0xf03af81a, 0x6d0b, 0x4902, [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34]), 1),
         mode,
         frame_limit_us: 0,
-        use_markers_to_optimize: true,
+        use_markers_to_optimize: reflex_use_markers_to_optimize(dlss_fg_active),
         virtual_key: 0,
         id_thread: 0,
     };
@@ -1157,5 +1164,12 @@ mod tests {
         assert!(dlssg_result_ok(RESULT_WARN_OUT_OF_VRAM));
         assert!(!dlssg_result_ok(24)); // eErrorExceptionHandler
         assert!(!dlssg_result_ok(1));
+    }
+
+    #[test]
+    fn reflex_disables_use_markers_to_optimize_while_dlss_fg_is_active() {
+        use super::reflex_use_markers_to_optimize;
+        assert!(!reflex_use_markers_to_optimize(true));
+        assert!(reflex_use_markers_to_optimize(false));
     }
 }

@@ -3034,6 +3034,20 @@ fn fast_legacy_all() -> bool {
     })
 }
 
+/// Whether Pixel Shader float color MRT exports (`Target::Color(_)`, `el.comp == 9`)
+/// saturate finite peaks past `±65504.0` to `±65504.0` (matching Xbox Series RDNA2 FP16
+/// render-target export hardware instead of overflowing to `±Inf` on PC) and sanitize stray
+/// `NaN`s to `0.0` (`LARP_FP16_EXPORTS`, default ON; set `0` to disable).
+fn fp16_exports_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_FP16_EXPORTS").ok().is_none_or(|v| {
+            let s = v.trim();
+            !matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
+}
+
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).
 pub fn set_host_nvidia(on: bool) {
@@ -15877,13 +15891,32 @@ impl<'a> Lower<'a> {
             }
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
-            let (suffix, x) = match el.comp {
-                9 if half.is_some() => (".f32", self.as_float(x)),
+            let comp = el.comp;
+            let (suffix, x) = match comp {
                 9 => {
-                    let f = match self.floats.get(&value) {
-                        Some(&f) => f,
-                        None => self.as_float(x),
+                    let mut f = if half.is_some() {
+                        self.as_float(x)
+                    } else {
+                        match self.floats.get(&value) {
+                            Some(&f) => f,
+                            None => self.as_float(x),
+                        }
                     };
+                    if self.x.native.stage == HwStage::Ps
+                        && matches!(e.target, Target::Color(_))
+                        && fp16_exports_clamp()
+                        && !self.s.m.float_k(f).is_some_and(|k| k.is_finite() && k.abs() <= 65504.0)
+                    {
+                        let c = self.cur;
+                        let f32t = self.s.t.f32;
+                        let neg_max = self.s.m.f32((-65504.0f32).to_bits());
+                        let pos_max = self.s.m.f32((65504.0f32).to_bits());
+                        let zero = self.s.m.f32(0);
+                        let lo = self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[f, neg_max]);
+                        let hi = self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[lo, pos_max]);
+                        let ord = self.s.m.cmp(c, pred::OEQ, f, f);
+                        f = self.s.m.select(c, ord, hi, zero);
+                    }
                     (".f32", f)
                 }
                 _ => (".i32", x),

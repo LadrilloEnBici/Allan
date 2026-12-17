@@ -212,10 +212,22 @@ fn wanted_now() -> u8 {
 }
 
 /// The calls while the mode is on. A change of what is asked for is given
+/// Last DLSS-G active flag passed to Streamline Reflex (`u8::MAX` = unset).
+static GIVEN_FG: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// Refreshes Streamline Reflex options immediately when DLSS Frame Generation toggles
+/// so `use_markers_to_optimize` is disabled while DLSS-G is active.
+pub(crate) fn on_dlss_fg_changed() {
+    if crate::streamline::active() {
+        give(wanted_now());
+    }
+}
+
 /// to the driver first.
 fn api() -> Option<Backend> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
+    let fg_now = u8::from(crate::dlssfg::running() == Some(crate::dlssfg::Generator::Dlss));
+    if GIVEN.load(Relaxed) != wanted || (crate::streamline::active() && GIVEN_FG.load(Relaxed) != fg_now) {
         give(wanted);
     }
     if !ACTIVE.load(Relaxed) {
@@ -240,17 +252,21 @@ pub(crate) fn presenting_frame() -> u64 {
 fn give(wanted: u8) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    let fg_active = crate::dlssfg::running() == Some(crate::dlssfg::Generator::Dlss);
+    let fg_byte = u8::from(fg_active);
+    if GIVEN.load(Relaxed) == wanted && (!crate::streamline::active() || GIVEN_FG.load(Relaxed) == fg_byte) {
         return;
     }
     let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
         // Through Streamline, whose markers DLSS-G needs whatever the mode:
         // they are given with the mode off too.
-        let given = crate::streamline::reflex_mode(u32::from(wanted));
+        let given = crate::streamline::reflex_mode(u32::from(wanted), fg_active);
         if given {
             tracing::info!(
                 mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
+                dlss_fg = fg_active,
+                use_markers_to_optimize = !fg_active,
                 "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
             );
         } else {
@@ -258,6 +274,7 @@ fn give(wanted: u8) {
         }
         ACTIVE.store(given, Relaxed);
         GIVEN.store(wanted, Relaxed);
+        GIVEN_FG.store(fg_byte, Relaxed);
         return;
     }
     // Off with NVAPI never loaded: nothing to tell the driver.

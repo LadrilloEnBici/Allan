@@ -24,10 +24,121 @@ fn is_driver_cache(path: &str) -> bool {
     path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
 }
 
+/// Whether startup warm-maps recent NVIDIA DXCache files (`LARP_DXCACHE_WARM`, default ON)
+/// so the first uncached in-world pipeline compile never stalls gameplay on cold disk I/O.
+fn warm_enabled() -> bool {
+    std::env::var("LARP_DXCACHE_WARM").ok().is_none_or(|v| {
+        !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+/// Whether working-set trims are skipped while `>= 8 GiB` of physical RAM is free
+/// (`LARP_DRIVER_CACHE_TRIM_PRESSURE`, default ON) so 16–32 GB systems avoid needless page faults.
+fn trim_pressure_gated() -> bool {
+    std::env::var("LARP_DRIVER_CACHE_TRIM_PRESSURE").ok().is_none_or(|v| {
+        !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+fn avail_phys_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain POD struct zero-initialized with `dwLength` set to its exact byte size.
+    let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    st.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: valid out pointer with `dwLength` initialized.
+    (unsafe { GlobalMemoryStatusEx(&mut st) } != 0).then_some(st.ullAvailPhys)
+}
+
+/// Sequentially pre-touches up to 64 MiB of the most recently modified NVIDIA
+/// `DXCache` files into the OS page cache on a low-priority background thread.
+fn warm_dxcache_files() {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(local).join("NVIDIA").join("DXCache");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let path = e.path();
+            let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+            if !matches!(ext.as_str(), "nvph" | "bin" | "toc") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, meta.len(), path))
+        })
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    const MAX_WARM_BYTES: u64 = 64 << 20;
+    let mut buf = vec![0u8; 256 << 10];
+    let mut warmed_bytes = 0u64;
+    let mut warmed_files = 0usize;
+    let t0 = Instant::now();
+    for (_, _, path) in files {
+        if warmed_bytes >= MAX_WARM_BYTES {
+            break;
+        }
+        let Ok(mut f) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut read_this = 0u64;
+        loop {
+            let remaining = (MAX_WARM_BYTES - warmed_bytes) as usize;
+            if remaining == 0 {
+                break;
+            }
+            let chunk = remaining.min(buf.len());
+            match std::io::Read::read(&mut f, &mut buf[..chunk]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    warmed_bytes += n as u64;
+                    read_this += n as u64;
+                }
+                Err(_) => break,
+            }
+        }
+        if read_this > 0 {
+            warmed_files += 1;
+        }
+    }
+    if warmed_files > 0 {
+        tracing::info!(
+            files = warmed_files,
+            mb = warmed_bytes >> 20,
+            ms = t0.elapsed().as_millis(),
+            "driver shader cache: warm-mapped NVIDIA DXCache at startup (LARP_DXCACHE_WARM)"
+        );
+    }
+}
+
 /// Called from periodic host maintenance. Scans and trims on its own worker.
 pub(crate) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
+        if warm_enabled() {
+            let _ = std::thread::Builder::new()
+                .name("larp-dxcache-warm".into())
+                .spawn(|| {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    // SAFETY: lowers priority of this one-shot pre-touch thread.
+                    unsafe {
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                    warm_dxcache_files();
+                });
+        }
         let Some((every, trim)) = switch() else {
             return;
         };
@@ -59,7 +170,12 @@ fn run(every: u64, trim: bool) {
     }
     let mut done: Vec<CacheView> = Vec::new();
     for look in 1..=LOOKS {
-        std::thread::sleep(Duration::from_secs(every));
+        // First look runs early (15 s) right after startup pipeline compilation settles.
+        let wait_secs = if look == 1 { every.min(15) } else { every };
+        std::thread::sleep(Duration::from_secs(wait_secs));
+        if trim && trim_pressure_gated() && avail_phys_bytes().is_some_and(|b| b >= (8u64 << 30)) {
+            continue;
+        }
         let t0 = Instant::now();
         let views = find();
         done.retain(|view| views.contains(view));

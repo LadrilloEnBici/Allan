@@ -668,7 +668,27 @@ impl Drop for Live {
 /// Changes of the host copies buffer views find by address: a count, and
 /// the last [`LOG`] of them as (count after it, start, end).
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// Buffer-only change sequence (`LARP_BUFFER_SEQ_ISOLATE`, default ON): bumped
+/// only on buffer/shadow/piece changes, never on placed-texture or mip streaming
+/// events, so texture streaming never flushes VB/IB or buffer-shadow memos.
+static BUFFER_SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
+
+fn buffer_seq_isolated() -> bool {
+    static ISOLATE: OnceLock<bool> = OnceLock::new();
+    *ISOLATE.get_or_init(|| {
+        std::env::var("LARP_BUFFER_SEQ_ISOLATE").ok().is_none_or(|v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
+}
+
+/// Texture-only invalidation (placed texture / mip streaming events): clears
+/// affected staged texture views and advances [`seq`], without invalidating
+/// [`buffer_seq`] when `LARP_BUFFER_SEQ_ISOLATE` is active (default ON).
+pub(crate) fn texture_changed(start: u64, end: u64) {
+    changed_inner(start, end, !buffer_seq_isolated());
+}
 
 /// The host copy that answers for addresses in `[start, end)` may be
 /// another from now on (`crate::shadow`): the staged buffer views there
@@ -677,8 +697,15 @@ static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 /// the copies' table locked: it takes no lock a making holds while it
 /// finds a copy.
 pub(crate) fn changed(start: u64, end: u64) {
+    changed_inner(start, end, true);
+}
+
+fn changed_inner(start: u64, end: u64, affects_buffers: bool) {
     if end <= start {
         return;
+    }
+    if affects_buffers {
+        BUFFER_SEQ.fetch_add(1, SeqCst);
     }
     {
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
@@ -808,6 +835,12 @@ pub(crate) fn moved() -> u64 {
 /// is.
 pub(crate) fn seq() -> u64 {
     SEQ.load(SeqCst)
+}
+
+/// Monotonic count of buffer/shadow/piece changes (unaffected by placed-texture
+/// or mip streaming events while `LARP_BUFFER_SEQ_ISOLATE` is ON).
+pub(crate) fn buffer_seq() -> u64 {
+    BUFFER_SEQ.load(SeqCst)
 }
 
 /// The changes told with counts in `(after, upto]` as (start, end); `None`
