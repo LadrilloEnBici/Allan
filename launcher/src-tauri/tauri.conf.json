@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Allan",
-  "version": "60.0.0",
+  "version": "62.0.0-experimental.1",
   "identifier": "local.manu.vodka",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -13,7 +13,7 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "Allan Launcher v59",
+      "title": "Allan Launcher v62 EXPERIMENTAL",
       "decorations": false,
       "width": 1040,
       "height": 700,
