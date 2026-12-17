@@ -1365,9 +1365,7 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
-        packed.truncate(n);
+        let packed = inflate_owned(&source, request.intermediate_size as usize).map_err(|hr| fail(request, hr, "zlib"))?;
         return Ok(Cow::Owned(packed));
     }
     Ok(source)
@@ -1415,11 +1413,42 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     inflate_zlib(source, out)
 }
 
+thread_local! {
+    static DECOMP: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
+        std::cell::RefCell::new(larp_deflate::Decompressor::new());
+}
+
+// Intermediate data belongs exclusively to this request. Libdeflate writes
+// it directly into spare capacity; only successfully decoded bytes become live.
+fn inflate_owned(source: &[u8], size: usize) -> Result<Vec<u8>, HRESULT> {
+    let _zone = larp_tracy::zone!("dstorage: inflate owned");
+    stats::timed(Phase::Inflate, || {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
+        if size != 0 && use_libdeflate() {
+            let result = DECOMP.with_borrow_mut(|slot| slot.as_mut().map(|d| d.zlib_uninit(source, &mut bytes.spare_capacity_mut()[..size])));
+            if let Some(result) = result {
+                match result {
+                    Ok(written) if written <= size => {
+                        // SAFETY: successful decode initialized exactly the returned prefix.
+                        unsafe { bytes.set_len(written) };
+                        return Ok(bytes);
+                    }
+                    other => {
+                        tracing::debug!(?other, "dstorage: libdeflate intermediate stream");
+                        return Err(INVALID_DATA);
+                    }
+                }
+            }
+        }
+        bytes.resize(size, 0);
+        let written = inflate_into(source, &mut bytes)?;
+        bytes.truncate(written);
+        Ok(bytes)
+    })
+}
+
 fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    thread_local! {
-        static DECOMP: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
-            std::cell::RefCell::new(larp_deflate::Decompressor::new());
-    }
     DECOMP.with_borrow_mut(|slot| {
         let Some(d) = slot.as_mut() else {
             return inflate_zlib(source, out);
@@ -1637,6 +1666,20 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn owned_inflate_exposes_only_decoded_bytes() {
+        // zlib streams containing "hello" or no bytes (one stored deflate block).
+        let hello = [0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff, b'h', b'e', b'l', b'l', b'o', 0x06, 0x2c, 0x02, 0x15];
+        let empty = [0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01];
+        assert_eq!(inflate_owned(&hello, 128).unwrap(), b"hello");
+        assert_eq!(inflate_owned(&hello, 5).unwrap(), b"hello");
+        assert_eq!(inflate_owned(&hello, 4), Err(INVALID_DATA));
+        assert_eq!(inflate_owned(&hello, 0), Err(INVALID_DATA));
+        assert_eq!(inflate_owned(&hello[..8], 128), Err(INVALID_DATA));
+        assert!(inflate_owned(&empty, 0).unwrap().is_empty());
+        assert!(inflate_owned(&empty, 128).unwrap().is_empty());
+    }
 
     /// A mip buffer's destination is written whole: what the request does
     /// not bring is zeros, whatever the buffer held before.
