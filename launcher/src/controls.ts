@@ -253,6 +253,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'nativeRtGi',
+    label: 'Native RT / GI (Selective)',
+    description: 'Prefer corrected native ray-query shaders when their bindings are verified. Turn Off to use the legacy RT/GI replacements for comparison. Requires restart.',
+    control: 'toggle',
+  },
+  {
     key: 'rtHalfRate',
     label: 'RT Phase Scheduler',
     description:
@@ -739,7 +745,7 @@ export const graphicsSections: SettingSectionGroup[] = [
     id: 'gfx-rt-boosters',
     title: 'Allan GPU & Big-City Boosters',
     subtitle: 'Zero shader rebuild — dynamic Downtown auto-governor, ultrawide Tier-2 VRS, sampler bandwidth & RT optimizers.',
-    keys: ['cityGovernor', 'vrsMode', 'rtHalfRate', 'rtSkipFar', 'maxAnisotropy', 'rtMaxDist', 'rtFoliage'],
+    keys: ['cityGovernor', 'vrsMode', 'nativeRtGi', 'rtHalfRate', 'rtSkipFar', 'maxAnisotropy', 'rtMaxDist', 'rtFoliage'],
   },
   {
     id: 'gfx-vram',

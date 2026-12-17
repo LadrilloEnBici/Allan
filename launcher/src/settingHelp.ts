@@ -262,6 +262,12 @@ const CURATED_HELP: Record<string, SettingHelpMeta> = {
     recommended: '50–75 m on 8 GB GPUs; Off (stock) on RTX 4080/5090.',
     advanced: true,
   },
+  nativeRtGi: {
+    what: 'Uses native translated RT/GI on the seven supported ray-query programs only when all structure view bindings match.',
+    helps: 'Lets the corrected LMB compiler run without the older replacements masking it. Other custom RT shaders remain available.',
+    recommended: 'On by default. Turn Off and restart for A/B testing or if rendering regresses. FPS gains require GPU validation.',
+    advanced: true,
+  },
   rtHalfRate: {
     what: 'Schedules RT passes across frames (Balanced keeps every transient pass 100% every frame to prevent ground squares).',
     helps: 'Balanced is artifact-free; Staggered/Half/Third trade visual cleanliness for raw FPS.',
