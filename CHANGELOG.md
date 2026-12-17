@@ -1,5 +1,20 @@
 # Changelog
 
+## 62.0.0-experimental.1 - EXPERIMENTAL / VODKA 0.7.7 backport
+
+- **VODKA 0.7.7** - SIMD XMA decoding and DSP convolution, silence handling, and PCM quantization improvements.
+- **VODKA 0.7.7** - Safer, faster GPU copy paths and libdeflate uninitialized-output API.
+- **Allan + VODKA** - Experimental persistent plain-ZLIB streaming cache (8 GiB cap, 4 GiB free-space floor), alongside BCPack.
+- **Allan + LMB** - Includes v61 native RT/GI options and ray-tile shader fixes.
+- **Unique to Allan** - Manual-only experimental package; no stable launcher update. Install separately. Additional VODKA engine changes are not included until validated.
+
+## 61.0.0 - Selective Native RT/GI and LMB Shader Fix Activation
+
+- **LMB v0.6.3** — Retired the two legacy ray-tile radix sort replacements so the corrected native compiler is actually used, including after in-place updates.
+- **Allan + LMB** — Prefer native hardware ray queries for seven supported RT/GI programs, including ScreenProbes TraceRays and IrradianceCache. Keep compatible replacements when the translation does not expose matching RT views; other Allan and Clancy shaders are unchanged.
+- **Unique to Allan** — Added **Native RT / GI (Selective)** in Advanced Graphics, enabled by default; disable and restart to compare the RT/GI replacement path. Shader preparation uses the same selection as gameplay.
+- **Allan** — Distinguish pipeline warm-cache identities across native/replacement modes and ignore obsolete shader sidecars after upgrades. Rendering and FPS gains still require in-game GPU validation.
+
 ## 60.0.0 — Native CS_SortRayTiles Compiler Fixes, WDDM Spill Guard, Checkered Shadow #916 Fix, WaveMatch Ray Binning, VRAM RT Counters, DLSS Reactive Mask Barriers & Stability Hardening
 
 - **Native `CS_SortRayTiles` & Radix Sort Compiler Fixes (from `larp-more-better v0.6.3`, `crates/larp-shader/src/emit/lower.rs`)**:
