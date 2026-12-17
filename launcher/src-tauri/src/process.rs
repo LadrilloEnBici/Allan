@@ -293,6 +293,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT_MAX_DIST",
     "LARP_RT_FOLIAGE",
     "LARP_RT_SKIP_FAR",
+    "LARP_NATIVE_RT_GI",
     "LARP_CITY_GOVERNOR",
     "LARP_MAX_ANISOTROPY",
     "LARP_IGPU_OFFLOAD",
@@ -418,6 +419,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         );
     };
     child.env("LARP_SHADER_REPLACE", &dir);
+    // Also set this for shader/pipeline preparation, so the warm cache uses
+    // exactly the same RT/GI selection as the subsequent game launch.
+    child.env("LARP_NATIVE_RT_GI", if config.launch.native_rt_gi { "1" } else { "0" });
     let loading_dir = if !paths.loading_screens.as_os_str().is_empty() && paths.loading_screens.is_dir() {
         Some(paths.loading_screens.clone())
     } else {
@@ -1781,6 +1785,35 @@ mod tests {
         for key in &set {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
+    }
+
+    #[test]
+    fn native_rt_gi_preference_is_used_for_game_and_shader_preparation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("allan");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("allan.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (enabled, expected) in [(true, "1"), (false, "0")] {
+            config.launch.native_rt_gi = enabled;
+            for kind in [Kind::Play, Kind::Shaders] {
+                let child = prepare_command(&config, &root, kind).unwrap();
+                let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+                assert_eq!(env[std::ffi::OsStr::new("LARP_NATIVE_RT_GI")], Some(std::ffi::OsStr::new(expected)));
+            }
+        }
+        assert!(is_managed_larp_env("LARP_NATIVE_RT_GI"));
     }
 
     #[test]

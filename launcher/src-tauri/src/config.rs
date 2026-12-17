@@ -80,6 +80,7 @@ pub struct LaunchOptions {
     pub rt_max_dist: String,
     pub rt_foliage: String,
     pub rt_skip_far: bool,
+    pub native_rt_gi: bool,
     pub city_governor: String,
     pub max_anisotropy: String,
     pub igpu_offload: bool,
@@ -145,6 +146,7 @@ impl Default for LaunchOptions {
             rt_max_dist: "50".into(),
             rt_foliage: "off".into(),
             rt_skip_far: false,
+            native_rt_gi: true,
             city_governor: "off".into(),
             max_anisotropy: "auto".into(),
             igpu_offload: false,
@@ -935,6 +937,9 @@ mod tests {
         assert!(!config.launch.neural_radiance_cache);
         assert!(!config.launch.downgrade_fp16_rt);
         assert!(!config.launch.async_compute);
+        assert!(config.launch.native_rt_gi);
+        assert!(!serde_json::from_str::<LaunchOptions>(r#"{"nativeRtGi":false}"#).unwrap().native_rt_gi);
+        assert!(serde_json::from_str::<LaunchOptions>("{}").unwrap().native_rt_gi);
         config.launch.rt_bypass = "radiance_cascades".into();
         config.launch.rt_bypass_gi_intensity = 0.12;
         config.launch.rt_bypass_hdr_clamp = 0.25;

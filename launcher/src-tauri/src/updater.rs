@@ -90,6 +90,10 @@ pub struct UpdateProgress {
 struct GitHubRelease {
     tag_name: String,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     body: String,
@@ -138,6 +142,22 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
 
 fn is_allan_tag(pre: &str) -> bool {
     pre.starts_with("allan.") || pre == "allan"
+}
+
+/// Experimental builds are manual installs, never an automatic update source or target.
+fn automatic_channel_allowed(current: &str, latest: &str, prerelease: bool, draft: bool) -> bool {
+    !prerelease && !draft
+        && !current.to_ascii_lowercase().contains("experimental")
+        && !latest.to_ascii_lowercase().contains("experimental")
+}
+
+#[test]
+fn experimental_channel_is_never_automatic() {
+    assert!(!automatic_channel_allowed("61.0.0", "62.0.0-experimental.1", false, false));
+    assert!(!automatic_channel_allowed("62.0.0-experimental.1", "63.0.0", false, false));
+    assert!(!automatic_channel_allowed("61.0.0", "62.0.0", true, false));
+    assert!(!automatic_channel_allowed("61.0.0", "62.0.0", false, true));
+    assert!(automatic_channel_allowed("61.0.0", "62.0.0", false, false));
 }
 
 impl Ord for SemVer {
@@ -452,7 +472,9 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             .build_id
             .as_deref()
             .is_some_and(|remote| is_newer_build(CURRENT_BUILD_ID, remote));
-    let update_available = (semver_newer || is_hotfix) && asset.is_some();
+    let update_available = automatic_channel_allowed(
+        CURRENT_VERSION, &latest_version, release.prerelease, release.draft,
+    ) && (semver_newer || is_hotfix) && asset.is_some();
     let highlights = extract_highlights(&release.body, 3);
 
     Ok(UpdateInfo {
