@@ -1513,6 +1513,61 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
     crate::resource::host_resource(resource)
 }
 
+// Adapted from Clancy 42c7341 (after LarpCity #1558 / VODKA 0585b408 / funk-larp 32cefbc76):
+// the title can leave the reactive mask in its producer's UAV layout. Transition it to
+// NON_PIXEL_SHADER_RESOURCE before DLSS RR/SR reads it and restore the producer layout after.
+const MASK_READ: u32 = 0x40; // D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+const MASK_OFFSET: usize = 0xD8;
+const MASK_STATE: usize = MASK_OFFSET + std::mem::offset_of!(crate::ffx::Resource, state);
+const _: () = assert!(MASK_STATE == 0x100);
+
+struct RestoreMask<F: Fn(u32, u32)> {
+    transition: F,
+    before: u32,
+}
+
+impl<F: Fn(u32, u32)> Drop for RestoreMask<F> {
+    fn drop(&mut self) {
+        (self.transition)(MASK_READ, self.before);
+    }
+}
+
+fn reactive_input<T, F: Fn(u32, u32)>(
+    state: Option<u32>,
+    placed_alias: bool,
+    transition: F,
+    input: impl FnOnce() -> Option<T>,
+) -> (Option<T>, Option<RestoreMask<F>>) {
+    let Some(state) = state else { return (None, None) };
+    let Some(before) = crate::ffx::texture_legacy_state(state) else {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                state = format_args!("{state:#x}"),
+                "DLSS: skipping title reactive mask with unsupported texture state (said once)"
+            );
+        }
+        return (None, None);
+    };
+    let restore = (!placed_alias && before & MASK_READ == 0).then(|| {
+        transition(before, MASK_READ);
+        RestoreMask { transition, before }
+    });
+    match input() {
+        Some(resource) => (Some(resource), restore),
+        None => (None, None),
+    }
+}
+
+/// NGX feature creation render size (Clancy b601c23): clamp `max_render` to `upscale`
+/// before covering the current `render` so NGX never refuses render dimensions > output.
+fn feature_render_size(max_render: [u32; 2], render: [u32; 2], upscale: [u32; 2]) -> [u32; 2] {
+    [
+        max_render[0].min(upscale[0]).max(render[0]),
+        max_render[1].min(upscale[1]).max(render[1]),
+    ]
+}
+
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
@@ -1538,7 +1593,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
-    let reactive = resource(0xD8);
+    let title_mask = resource(MASK_OFFSET);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
@@ -1780,12 +1835,20 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         let exposure = input(list, exposure);
-        let reactive = input(list, reactive);
+        let mask_state = (!title_mask.is_null() && crate::resource::host_side(title_mask).is_some())
+            .then(|| read::<u32>(desc, MASK_STATE));
+        let mask_alias = mask_state.and_then(|_| crate::resource::alias_of(title_mask));
+        let (reactive, restore_mask) = reactive_input(
+            mask_state,
+            mask_alias.is_some(),
+            |from, to| crate::barriers::title_transition(list, title_mask as usize, u32::MAX, from, to),
+            || input(list, title_mask),
+        );
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        let wanted_render = feature_render_size(ctx.max_render, render, upscale);
         let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
         let request = FeatureRequest { render: wanted_render, output: upscale, auto_exposure, packed: None };
         let hdr = ctx.flags & FFX_HDR != 0;
@@ -1978,6 +2041,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
             }
         }
+        // DLSS RR / SR borrow of the title's reactive mask is over: restore producer
+        // layout before post-upscale sharpening and Frame Generation passes.
+        drop(restore_mask);
 
         if code == FFX_OK {
             if let Some((src, strength, mode)) = sharpen_src {

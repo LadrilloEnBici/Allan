@@ -58,6 +58,8 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// One of its shaders draws the title's shadows, by its name ([`Pending::draws_shadows`]).
+    shadow: OnceLock<bool>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -80,6 +82,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: None,
+            shadow: OnceLock::new(),
         }
     }
 
@@ -98,6 +101,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: Some(base.clone()),
+            shadow: OnceLock::new(),
         }
     }
 
@@ -254,6 +258,12 @@ impl Pending {
     fn lasting(&self) -> bool {
         self.computes()
             || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+            || (self.base.is_none() && shadow_wait() && self.draws_shadows())
+    }
+
+    /// Whether one of its shaders draws the title's shadows (`Shadow` in its entry name).
+    fn draws_shadows(&self) -> bool {
+        *self.shadow.get_or_init(|| self.shaders.iter().any(|s| shadow_named(&s.container)))
     }
 
     /// Graphics state of this pipeline, following `base` for quad-mask
@@ -331,9 +341,28 @@ fn forget_described() {
     let _ = super::samplers::take_run_own();
 }
 
+/// Whether the title's name of the shader in `container` says it draws shadows
+/// (Clancy 88df448 / vodka-rdna 35afbfb).
+fn shadow_named(container: &[u8]) -> bool {
+    entry_name(container).is_some_and(|n| n.contains("Shadow"))
+}
+
+/// `LARP_SHADOW_WAIT` (default ON; `0` or `off` disables): shadow draws wait for their
+/// pipeline instead of being skipped so cached far shadow cascades never miss a caster.
+fn shadow_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_SHADOW_WAIT").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no")
+        );
+        tracing::info!(on, "pipelines: shadow draws wait for their pipeline (LARP_SHADOW_WAIT)");
+        on
+    })
+}
+
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
+/// container holds it.
 fn entry_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let end = container.windows(END.len()).position(|w| w == END)? + END.len();

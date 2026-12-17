@@ -191,6 +191,37 @@ enum Backend {
 ///   mismatched DXGI present counts (#224).
 /// - While NVIDIA DLSS Frame Generation through Streamline is enabled, promote
 ///   `Off` to `On` because DLSS-G requires Reflex.
+/// Consecutive pre-tick sleeps longer than `SLEEP_GUARD_LONG_US` trip the
+/// session sleep guard after `SLEEP_GUARD_LIMIT` ticks (Clancy 5182864).
+const SLEEP_GUARD_LONG_US: u64 = 250_000;
+const SLEEP_GUARD_LIMIT: u32 = 3;
+static LONG_SLEEP_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SLEEP_GUARD_TRIPPED: AtomicBool = AtomicBool::new(false);
+
+fn sleep_guard_step(streak: u32, us: u64) -> (u32, bool) {
+    if us > SLEEP_GUARD_LONG_US {
+        let next = streak.saturating_add(1);
+        (next, next >= SLEEP_GUARD_LIMIT)
+    } else {
+        (0, false)
+    }
+}
+
+fn effective_mode(wanted: u8, is_nvidia: bool, streamline_fg: bool, guard_tripped: bool) -> u8 {
+    if guard_tripped {
+        return if is_nvidia && streamline_fg {
+            if wanted == Mode::Off as u8 { Mode::On as u8 } else { wanted }
+        } else {
+            Mode::Off as u8
+        };
+    }
+    if wanted == Mode::Off as u8 && is_nvidia && streamline_fg {
+        Mode::On as u8
+    } else {
+        wanted
+    }
+}
+
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     if crate::xefg::on() && !reflex_with_xefg() {
@@ -204,11 +235,10 @@ fn wanted_now() -> u8 {
         }
         return Mode::Off as u8;
     }
-    if wanted == Mode::Off as u8 && crate::streamline::active() && crate::dlssfg::dlss_wanted() {
-        Mode::On as u8
-    } else {
-        wanted
-    }
+    let is_nvidia = crate::host::host().is_some_and(|h| h.is_discrete_nvidia());
+    let streamline_fg = crate::streamline::active() && crate::dlssfg::dlss_wanted();
+    let guard_tripped = SLEEP_GUARD_TRIPPED.load(Relaxed);
+    effective_mode(wanted, is_nvidia, streamline_fg, guard_tripped)
 }
 
 /// The calls while the mode is on. A change of what is asked for is given
@@ -361,6 +391,9 @@ pub(crate) fn interface() -> Result<Query, String> {
 
 fn load() -> Result<Api, String> {
     let host = crate::host::host().ok_or("no host device")?;
+    if !host.is_discrete_nvidia() {
+        return Err("host adapter is not NVIDIA".into());
+    }
     let query = interface()?;
     let find = |id: u32, name: &str| {
         // SAFETY: NVAPI's export ([`Query`]).
@@ -455,7 +488,7 @@ pub fn tick_begin() {
     let Some(api) = api() else { return };
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
-    {
+    if !SLEEP_GUARD_TRIPPED.load(Relaxed) {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let slept_ok = match api {
@@ -470,6 +503,17 @@ pub fn tick_begin() {
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        let prev = LONG_SLEEP_STREAK.load(Relaxed);
+        let (next, trip) = sleep_guard_step(prev, slept);
+        LONG_SLEEP_STREAK.store(next, Relaxed);
+        if trip && !SLEEP_GUARD_TRIPPED.swap(true, Relaxed) {
+            tracing::warn!(
+                streak = next,
+                last_ms = slept / 1000,
+                streamline_fg = crate::streamline::active(),
+                "Reflex: pre-tick sleep exceeded 250 ms 3 times in a row; disabling Reflex sleep for this session"
+            );
+        }
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);

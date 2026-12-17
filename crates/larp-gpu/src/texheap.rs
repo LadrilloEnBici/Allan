@@ -214,6 +214,9 @@ pub(crate) fn texture(
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
 ) -> Option<(ID3D12Resource, u64)> {
+    if crate::host::lost() {
+        return None;
+    }
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved, mut cookie) = (0u64, 0u32, 0u64, 0u64);
@@ -235,6 +238,9 @@ pub(crate) fn texture(
         )
     };
     if made.is_err() || texture.is_null() {
+        if made.is_err() && crate::host::creation_lost(&made.into(), "a placed texture's creation") {
+            return None;
+        }
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::error!(

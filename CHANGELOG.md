@@ -1,5 +1,36 @@
 # Changelog
 
+## 60.0.0 — Native CS_SortRayTiles Compiler Fixes, WDDM Spill Guard, Checkered Shadow #916 Fix, WaveMatch Ray Binning, VRAM RT Counters, DLSS Reactive Mask Barriers & Stability Hardening
+
+- **Native `CS_SortRayTiles` & Radix Sort Compiler Fixes (from `larp-more-better v0.6.3`, `crates/larp-shader/src/emit/lower.rs`)**:
+  - **LDS-Backed Post-Divergent-Loop Scans (`scan_blocks`, `lds_reduction`)**: executes wave prefix/active reductions after lane-divergent list loops through shared memory instead of wave intrinsics, eliminating black sky bars and blotches on RTX 20/30/40 GPUs even without full lane reconvergence.
+  - **Natural Loop-Limit Exit Folding (`guard_exits`, `fold_guard`)**: exits single-exit compute list loops cleanly through their own exit branch on `LOOP_LIMIT` instead of aborting the entire shader early.
+  - **Console-Accurate Group-Indexed LDS Bounds Clamping (`group_derived`)**: out-of-bounds group-indexed `ds_read`/`ds_write`/atomic accesses return `0` and drop writes without touching translator scratch LDS.
+- **WDDM Spill Guard & Stalled-Submission Immediate Spill Trim (from `larp-more-better v0.6.x`, `crates/larp-gpu/src/cardmem.rs`, `mips.rs`, `host.rs`)**:
+  - Monitors sustained VRAM over-budget usage on 7–17 GiB GPUs (12 consecutive looks, 30-look cooldown) and trims non-required caches (`mips::trim_kept_for_spill`, `heaps::trim_idle_card_spare`, `heaps::second`) outside the `MIPS` lock.
+  - Spawns a non-blocking `larp-spill-trim` thread immediately if any GPU submission wait exceeds 5 seconds, breaking WDDM paging storms before the title watchdog triggers.
+- **Checkered Shadows Fix (`#916`), `WaveMatch` Ray Binning & 64-Lane Local Shadow Tiles (from `Clancy v1.9.4`, `crates/larp-shader`, `crates/larp-gpu`, `shaders/replace`)**:
+  - Expanded typed `R32_UINT` tile-list & cascade SRV lowering (`UINT_TILE_LISTS` + `UINT_CASCADES`, `uint_srv`) across all 30 native tiled shadow shaders and updated the 4 tiled distant-shadow replacements (`17829ac71aab4e8d`, `a1b20bc47e3c9597`, `afeea48bbb9913ad`, `e8c962358d862e3f`) to read `RWBuffer<uint>` consistently.
+  - Added `LARP_SHADOW_WAIT` (default ON) in `crates/larp-gpu/src/pipeline/make.rs` so cached far shadow cascade draws wait for their pipeline instead of dropping casters.
+  - Upgraded `6d7fe7745ab9c6d8.compute.hlsl` ray binning from two serialized waterfall loops to single-instruction SM 6.5 `WaveMatch` binning.
+  - Upgraded all 6 local shadow tile replacement shaders (`002e93a6cc2aa355`, `07c93bfb77fecebb`, `0e64f14fae060d04`, `4e816e1ef600ddcf`, `96ccb14ef981fd85`, `dbdbf36298727135`) to full 64-lane cross-wave reductions and `WaveReadLaneAt` tile-entry propagation.
+- **DLSS Reactive Mask Barriers, NGX Clamp & Reflex Sleep Guard (from `Clancy v1.9.4`, `crates/larp-gpu/src/dlss.rs`, `ffx.rs`, `fsr.rs`, `reflex.rs`)**:
+  - Transitions the title's reactive mask from its producer layout to `NON_PIXEL_SHADER_RESOURCE` before DLSS RR/SR reads it and restores the producer layout via an RAII guard afterwards (`RestoreMask`).
+  - Clamps NGX feature render dimensions to output dimensions (`feature_render_size`) so NGX never refuses creation.
+  - Added the Reflex 3×250 ms pre-tick sleep guard (`SLEEP_GUARD_TRIPPED`) and non-NVIDIA NVAPI load guard.
+- **GPU VRAM RT Pass Counters, AS Copy Safety & `COPY_WAIT` Barriers (from `Clancy v1.9.4`, `crates/larp-gpu/src/rt.rs`, `barriers.rs`, `copyback/readbacks.rs`, `host.rs`)**:
+  - Places ray-tracing pass counters in GPU VRAM (`CountsIn::Card`, `LARP_RT_COUNTS=host` fallback) outside diagnostics builds so RT atomics no longer cross PCIe to system RAM on every ray pass.
+  - Refuses overlapping RTAS copies (`disjoint_copy`) while permitting shrunk BLAS compactions after intervening updates.
+  - Upgrades `Wait::CopyBefore`, `Wait::Dump`, and readback/fill copy barriers to explicit `COPY_WAIT` (`ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST` -> `ACCESS_COPY_SOURCE | ACCESS_COPY_DEST`) so NVIDIA drivers never reorder copies ahead of shader UAV writes.
+- **Shader Helper Lanes & Float UAV Scrubbing (`crates/larp-shader/src/emit/lower.rs`)**:
+  - Pixel shader helper lanes now take idempotent wave reductions (`Min`/`Max`/`And`/`Or`) and `v_readlane_b32` over their own value so helper lanes exit distinct-value loops cleanly.
+  - Extended `LARP_FP16_EXPORTS` to scrub arithmetic `NaN -> 0.0` and `±Inf -> ±FLT_MAX` on uncompressed float UAV `image_store`s (preserving `0xFFFF_FFFF` / `0x7FFF_FFFF` sentinels and integer stores) and clamp `d16` float `image_store`s to `±65504.0`.
+- **Stability & Preset Repairs (`apps/larp`, `crates/larp-hle`, `crates/larp-gpu`)**:
+  - Guarded empty 48-byte graphics record pool rebuilds against null-address writes (`apps/larp/src/heap_events.rs`, `larp#6419`).
+  - Added bounded save-file commit retries (`8 × 290 ms` on Windows errors `5 | 32 | 33`) in `crates/larp-hle/src/modules/xgamesave.rs`.
+  - Added immediate clean shutdown and dedicated-thread reporting on removed-device creation failures (`#1035`: `host::lost()` / `host::creation_lost()` across `host.rs`, `heaps.rs`, `texheap.rs`, `pipeline/host.rs`).
+  - Added in-memory Global Illumination Ultra preset repair (`apps/larp/src/gi_ultra.rs`, `run.rs`) copying Medium's three finite ranges into Ultra's empty shipped slots.
+
 ## 59.0.0 — Console FP16 Export Clamping, Quad/Wave Read Deduplication, RT BLAS Compaction Inheritance, Buffer Sequence Isolation, Reflex FG Fix, 8 GB DLSS-SR Auto-Release, DXCache Warm-Map & Hybrid Zero-RT Interior Rescue
 
 - **Console-Accurate FP16 Color Export Clamping (`LARP_FP16_EXPORTS=1`, default ON, `crates/larp-shader/src/emit/lower.rs`, `lib.rs`)**:

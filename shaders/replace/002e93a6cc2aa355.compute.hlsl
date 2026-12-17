@@ -4303,6 +4303,7 @@ void comp_main()
         float _17607 = min(_17606, 0.0f);
         uint _17616 = uint(((_17605 & 2147483647u) > 2139095040u) ? min(_17607, 64.0f) : max(_17607, min(max(_17606, 0.0f), 64.0f)));
         heap_rwtex2d(min(_54.Load<uint>((min((((_108 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_270, _271)] = asfloat(_17616).xxxx;
+        uint _17861 = _17485;
         if (0u == ((_106 << 2u) + _103))
         {
             uint _17633 = min((((_108 + 384u) >> 5u) << 2u), 2147483584u);
@@ -4438,8 +4439,7 @@ void comp_main()
             }
             bool _17858 = 4294967295u != _17819;
             uint _17859 = 256u + _17819;
-            uint _17861 = _17858 ? _17859 : _17485;
-            _79[512u] = _17861;
+            _17861 = _17858 ? _17859 : _17485;
             heap_rwtex2d(min(_54.Load<uint>((min((((_108 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_270, _271)] = asfloat(_17861).xxxx;
             heap_rwtex2d(min(_54.Load<uint>((min((((_108 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_270, _271)] = asfloat(_17858 ? _17859 : _17483).xxxx;
             heap_rwtex2d(min(_54.Load<uint>((min((((_108 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_270, _271)] = asfloat(_240).xxxx;
@@ -4450,8 +4450,10 @@ void comp_main()
         uint _17887 = min((((_108 + 608u) >> 5u) << 2u), 2147483584u);
         float _17888 = 0.5f + float(_17483);
         uint _17890 = uint(_17888);
-        uint _17895 = 4294967040u + _79[512u];
-        bool _17901 = (255u < _79[512u]) ? (!(_826 > _17895)) : true;
+        // Read the allocating lane's tile entry across the wave (lane 0) instead of unbarriered LDS (Clancy 1537706 / funk-larp e22008b).
+        uint tile_entry = WaveReadLaneAt(_17861, 0u);
+        uint _17895 = 4294967040u + tile_entry;
+        bool _17901 = (255u < tile_entry) ? (!(_826 > _17895)) : true;
         if (!_17901)
         {
             uint4 _17911 = asuint(table_cbv(_54.Load<uint>((_119 >> 2u) * 4 + 0), 5u));

@@ -351,6 +351,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
 // A zero reservation installs a whole spare. Failure to make a speculative
 // heap must never blacklist normal allocations.
 fn grow(device: &ID3D12Device, kind: Kind, len: u64, attempt: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    if crate::host::lost() {
+        return None;
+    }
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -371,6 +374,11 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64, attempt: u64) -> Option<(ID
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let Some(heap) = made.as_ref().ok().and(heap) else {
+        if let Err(e) = &made
+            && crate::host::creation_lost(e, "a heap of placed buffers' creation")
+        {
+            return None;
+        }
         if len == 0 {
             return None;
         }
@@ -592,7 +600,7 @@ pub(crate) fn buffer(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
     let len = size.max(1).next_multiple_of(STEP);
-    if len > MOST {
+    if len > MOST || crate::host::lost() {
         return None;
     }
     let (heap, number, at) = take(device, kind, len)?;
@@ -612,6 +620,11 @@ pub(crate) fn buffer(
     let placed = unsafe { device.CreatePlacedResource(&heap, at, &desc, state, None, &mut made) };
     let Some(buffer) = placed.as_ref().ok().and(made) else {
         give(kind, number, at, len);
+        if let Err(e) = &placed
+            && crate::host::creation_lost(e, "a placed buffer's creation")
+        {
+            return None;
+        }
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::warn!(

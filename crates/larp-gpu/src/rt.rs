@@ -610,11 +610,10 @@ fn make_ready() -> Option<Ready> {
     } else if !off() {
         tracing::info!("host ray tracing: on (zero-overhead lazy positions pool)");
     }
-    let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    let (counts, data) = counts_buffer(host)?;
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = data;
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -631,6 +630,47 @@ fn make_ready() -> Option<Ready> {
         counts_data: data as usize,
         copies,
     })
+}
+
+/// Where the ray-tracing pass counters buffer lies (Clancy 74c44ee / Darner aff4765):
+/// in GPU VRAM outside diagnostics builds so GPU atomics never cross PCIe to system RAM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountsIn {
+    Card,
+    System,
+}
+
+fn counts_in(diagnostics: bool, asked: Option<&str>) -> CountsIn {
+    if diagnostics || asked.is_some_and(|v| v.trim().eq_ignore_ascii_case("host")) {
+        CountsIn::System
+    } else {
+        CountsIn::Card
+    }
+}
+
+fn counts_buffer(host: &crate::host::Host) -> Option<(ID3D12Resource, *mut u8)> {
+    let bytes = u64::from(COUNTS_DWORDS) * 4;
+    let place = counts_in(cfg!(feature = "diagnostics"), std::env::var("LARP_RT_COUNTS").ok().as_deref());
+    if place == CountsIn::Card {
+        if let Some(counts) = host.uav_buffer(crate::hostmem::Pool::RayTracing, bytes) {
+            tracing::info!("host ray tracing: counters placed in GPU VRAM (LARP_RT_COUNTS=host for system RAM)");
+            return Some((counts, std::ptr::null_mut()));
+        }
+        tracing::warn!("host ray tracing: no VRAM buffer for counters; falling back to system RAM");
+    }
+    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, bytes)?;
+    // SAFETY: the mapping of a buffer of that many bytes.
+    unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
+    Some((counts, data))
+}
+
+/// Whether `[source, source + source_len)` and `[dest, dest + dest_len)` are non-empty and
+/// share no byte on the GPU (Clancy e71ee54 / VODKA 60e4ffd).
+fn disjoint_copy(source: u64, source_len: u64, dest: u64, dest_len: u64) -> bool {
+    let (Some(source_end), Some(dest_end)) = (source.checked_add(source_len), dest.checked_add(dest_len)) else {
+        return false;
+    };
+    source_len != 0 && dest_len != 0 && (source_end <= dest || dest_end <= source)
 }
 
 /// The pool (in unordered access for good: it is written on some lists and read on others,
@@ -3130,12 +3170,27 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             return;
         };
         // Sizing and recording take separate map locks. Never use a replacement
-        // source with a destination sized for the previous structure.
+        // source with a destination sized for the previous structure, and allow a
+        // compacted source that shrank after an intervening update (Clancy fc2425f).
         if from.gpu != source_gpu
             || from.top != source_top
-            || compact.unwrap_or(from.size) != size
-            || (compact.is_some() && (!from.compactable || from.compacted_size() != compact))
+            || (compact.is_none() && from.size != size)
+            || (compact.is_some()
+                && (!from.compactable || from.compacted_size().map_or(true, |n| Some(n) > compact)))
         {
+            gone(m, dest);
+            return;
+        }
+        // D3D12 forbids overlapping acceleration-structure copy ranges (Clancy e71ee54).
+        if !disjoint_copy(from.gpu, from.size, gpu, size) {
+            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(
+                    source = format_args!("{source:#x}"),
+                    dest = format_args!("{dest:#x}"),
+                    "host ray tracing: overlapping acceleration-structure copy refused"
+                );
+            }
             gone(m, dest);
             return;
         }

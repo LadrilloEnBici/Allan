@@ -51,7 +51,9 @@ float4 table_cbv(uint e, uint row)
     ByteAddressBuffer b = ResourceDescriptorHeap[min(placed ? HEAP_VIEW_SLOT : e, 999999u)];
     return asfloat(b.Load4((placed ? (e << 4u) : 0u) + (row << 4u)));
 }
-RWBuffer<float4> heap_rwbuf(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+// The tile list (table 0 dword 480, +0x780) is an R32_UINT view: read as unsigned integers
+// instead of a float handle (checkered shadows fix, Clancy #916 / VIne-xmem 0eb13b2).
+RWBuffer<uint> heap_rwbuf_uint(uint i) { RWBuffer<uint> r = ResourceDescriptorHeap[i]; return r; }
 RWTexture2D<float4> heap_rwtex2d(uint i) { RWTexture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 // The bytes (0, 4, 8 or 12) by which the raw view at each host view heap slot begins before the
 // console's view (larp_shader::emit::SLOT_SHIFTS, t253 space1): added to every byte offset through a
@@ -223,7 +225,7 @@ void comp_main()
     if (firstbitlow(WaveActiveBallot(true).x) == countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)))
     {
         uint _175 = min(_39.Load<uint>((min((((_89 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u);
-        uint _192 = WaveReadLaneFirst(asuint(heap_rwbuf(min(_39.Load<uint>((min((((_119 + 1920u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[min((heap_srv_raw(_175).Load<uint>(shifted(_175, (min(((asuint(table_cbv(_39.Load<uint>((min((((_89 + 352u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 0u)).x & 31u) << 3u), 2147483584u) >> 2u) * 4 + 0)) + (_75 >> 1u)), 134217727u)].xxxx.x));
+        uint _192 = WaveReadLaneFirst(heap_rwbuf_uint(min(_39.Load<uint>((min((((_119 + 1920u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[min((heap_srv_raw(_175).Load<uint>(shifted(_175, (min(((asuint(table_cbv(_39.Load<uint>((min((((_89 + 352u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 0u)).x & 31u) << 3u), 2147483584u) >> 2u) * 4 + 0)) + (_75 >> 1u)), 134217727u)]);
         _203 = (_192 >> 16u) & 65535u;
         _204 = ((_192 >> 8u) & 255u) << 4u;
         _205 = (_192 & 255u) << 4u;

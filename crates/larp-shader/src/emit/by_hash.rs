@@ -481,6 +481,48 @@ const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs")
 /// 5b8d3c9 (ka1qux, larp #4426), GPL-3.0.
 const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
 
+/// The shadow programs that read and write the packed tile list and flags (an `R32_UINT` buffer)
+/// through the typed view of table 0 dword 480 (user data 4): the tile classifiers, the raster
+/// classifiers and the tiled distant-shadow traces. Their typed accesses there are unsigned
+/// integers ([`Lowering::uint_buffer`]), not floats (checkered shadows fix, Clancy #916 / VIne-xmem 0eb13b2).
+const UINT_TILE_LISTS: &[u64] = &[
+    0x1580e5a72e54fcdf, // CS_ShadowTileSimpleClear
+    0x67353810417f6c19, // CS_CalcRTClassificationListCounts
+    0x4e9b58cc637d9272, // CS_WriteRTClassificationResults
+    0x9991e29feaa26e3e, // CS_ShadowTileClassify
+    0x7b2c3c1db2298f44, // CS_ShadowTileBalanceRTCost
+    0x0c028454b58543f0, // CS_ShadowUnifiedClearRaster
+    0xeae3498e6553afa8, // CS_CalcRasterClassificationListCounts
+    0xb8f3f7979d6bbc50, // CS_WriteRasterClassificationResults
+    0xa1b20bc47e3c9597, // CS_RTDistantShadowTrace32_Tiled
+    0x17829ac71aab4e8d, // CS_RTDistantShadowTraceTemporalUpsample4X32_Tiled
+    0xe8c962358d862e3f, // CS_RTDistantShadowTraceLeakPlug32_Tiled
+    0xafeea48bbb9913ad, // CS_RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled
+];
+
+/// The tiled cascade and misc shadow programs: the tile list of [`UINT_TILE_LISTS`], and an
+/// `R32_UINT` cascade view read through the typed view of table 0 dword 40 ([`Lowering::uint_srv`]).
+const UINT_CASCADES: &[u64] = &[
+    0x191ecaed66eea3b1, // CS_ShadowRenderTiledCascades
+    0xab5455fc6abb804f, // CS_ShadowRenderTiledCascadesAlpha
+    0xce79e9eba7ae0348, // CS_ShadowRenderTiledCascadesPPPC
+    0xbe6ce5d849d51127, // CS_ShadowRenderTiledCascadesCB
+    0xd7db57731ada919b, // CS_ShadowRenderTiledCascadesAlphaPPPC
+    0x922e1d0ee1e19a85, // CS_ShadowRenderTiledCascadesAlphaCB
+    0x20b78ee12ecdb57d, // CS_ShadowRenderTiledCascadesCBPPPC
+    0xf133e35efed2a48a, // CS_ShadowRenderTiledCascadesAlphaCBPPPC
+    0x804b342cb4b9d1e9, // CS_ShadowRenderTiledMiscCB
+    0x65de113e23fa4fdd, // CS_ShadowRenderTiledMisc
+    0x31d703207b51549a, // CS_ShadowRenderTiledMiscAlpha
+    0x240cb516c1af0bc3, // CS_ShadowRenderTiledMiscHair
+    0x1d44a723bdebbf27, // CS_ShadowRenderTiledMiscHairAlpha
+    0x56f3bf2d9388e5a7, // CS_ShadowRenderTiledMiscCBPPPC
+    0x466ec41d3f9d24c0, // CS_ShadowRenderTiledMiscPPPC
+    0xb4b0427232707598, // CS_ShadowRenderTiledMiscHairPPPC
+    0xabd7a22106898c66, // CS_ShadowRenderTiledMiscHairAlphaPPPC
+    0xfa0bd10a35bfef3c, // CS_ShadowRenderTiledMiscAlphaPPPC
+];
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -506,6 +548,9 @@ pub(super) struct Lowering {
     pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// Table view of a scalar unsigned SRV read through a typed load: user-data index and table
+    /// dword.
+    pub uint_srv: Option<(u8, u32)>,
 }
 
 /// The lowering details of the program in `c`.
@@ -514,6 +559,7 @@ pub(super) fn lowering(c: &Container) -> Lowering {
 }
 
 fn lowering_of(h: u64) -> Lowering {
+    let uint_on = classifier_uint();
     Lowering {
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
@@ -525,20 +571,23 @@ fn lowering_of(h: u64) -> Lowering {
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
         rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
-        // The shadow and raster classifiers access packed tile flags through R32_UINT.
-        // Off by default (LARP_CLASSIFIER_UINT=1 turns it back on): with it on the
-        // tiled shadows broke on the RTX 5060 (the scene lost most of its shadows).
-        uint_buffer: (classifier_uint()
-            && matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272))
+        // All 30 tiled shadow programs access packed tile flags (and the 18 cascade programs' SRV)
+        // consistently through R32_UINT, matching the four tiled distant-shadow replacements (#916).
+        uint_buffer: (uint_on && (UINT_TILE_LISTS.contains(&h) || UINT_CASCADES.contains(&h)))
             .then_some((4, 480)),
+        uint_srv: (uint_on && UINT_CASCADES.contains(&h)).then_some((4, 40)),
     }
 }
 
-/// Whether the classifiers' packed tile flags are typed R32_UINT
-/// (`LARP_CLASSIFIER_UINT`): off unless asked, see [`lowering_of`].
+/// Whether the 30 tiled shadow programs read/write packed tile lists as typed `R32_UINT`
+/// (`LARP_CLASSIFIER_UINT`, default ON; set `0`/`off` to fall back to float handles).
 fn classifier_uint() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_CLASSIFIER_UINT").is_some())
+    *ON.get_or_init(|| {
+        std::env::var("LARP_CLASSIFIER_UINT").ok().is_none_or(|v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
 }
 
 thread_local! {
@@ -556,6 +605,7 @@ thread_local! {
             bounded_scalar_reads: false,
             rounded_points: false,
             uint_buffer: None,
+            uint_srv: None,
         }) };
 }
 
@@ -702,7 +752,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, rounded_points, uint_buffer,
+            bounded_scalar_reads, rounded_points, uint_buffer, uint_srv,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -729,6 +779,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         if rounded_points {
             f.u64(10);
+        }
+        if let Some((user_data, dword)) = uint_srv {
+            f.u64(11);
+            f.u64(u64::from(user_data));
+            f.u32(dword);
         }
         any = true;
     }

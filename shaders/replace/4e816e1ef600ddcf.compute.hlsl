@@ -90,6 +90,11 @@ struct SPIRV_Cross_Input
 // Dword 0: the program's own (console LDS dword 0: 0xc4, 0x1ef0, 0x2238, 0x2334); dword 1: the host waves'
 // counter (two host waves of 32 per console wave take their first console lane from it).
 groupshared uint _65[2];
+// Cross-wave 64-lane local shadow tile exchange (Clancy 1537706 / Nerr 9be64da / gimzzy).
+groupshared uint tile_first_record;
+groupshared float tile_nearest[2];
+groupshared uint2 tile_code_range[2];
+groupshared float2 tile_sums[2];
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -1727,7 +1732,13 @@ void comp_main()
         _6086 = _7560;
     }
     uint _6087 = _2162 ? _2101 : _6079;
-    uint _6088 = WaveReadLaneFirst(_6087);
+    if (_204 == 0u)
+    {
+        tile_first_record = _6087;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint _6088 = tile_first_record;
+    uint tile_wave = _204 >> 5u;
     float _6089 = 1.0f / _2098;
     float _6093 = mad(spvUnpackHalf2x16(_430 >> 16u).x, 0.3333333432674407958984375f, 0.0f);
     float _6094 = asfloat(_6085);
@@ -1758,7 +1769,13 @@ void comp_main()
     float _6200 = ((_6127 == 0.0f) || (_6194 == 0.0f)) ? 0.0f : _6196;
     float _6205 = max(0.0f, _6200);
     float _6206 = _6205 * _6195;
-    float _6215 = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
+    float tile_wave_nearest = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
+    if (WaveIsFirstLane())
+    {
+        tile_nearest[tile_wave] = tile_wave_nearest;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float _6215 = min(tile_nearest[0u], tile_nearest[1u]);
     uint _6216 = _370 + 84u;
     uint _6217 = _6216 + _6113;
     uint _6268;
@@ -1783,21 +1800,18 @@ void comp_main()
     float _6294 = clamp(_6293, 0.0f, 1.0f);
     uint _6296 = 1u & _6290;
     float _6301 = asfloat((_6296 == 1u) ? 1097859072u : 1132396544u);
-    uint4 _6303 = WaveActiveBallot(true);
-    uint _6304 = _6303.x;
     bool _6305 = _204 >= 32u;
-    uint _6306 = _6305 ? 0u : _6304;
-    uint _6307 = _6305 ? _6304 : 0u;
-    uint _6309 = firstbitlow(_6307);
     uint _6315 = uint(mad(_6294, _6301, 0.5f));
-    uint _6317 = WaveReadLaneAt(_6315, ((_6306 != 0u) ? firstbitlow(_6306) : ((_6307 == 0u) ? _6309 : (_6309 + 32u))) & 31u);
-    uint4 _6320 = WaveActiveBallot(!(_6317 == _6315));
-    uint _6321 = _6320.x;
-    float _6329 = WaveActiveSum(_6294);
     float _6330 = _6294 * _6294;
     float _6332 = (_6294 == 0.0f) ? 0.0f : _6330;
     uint _6333 = asuint(_6332);
-    float _6334 = WaveActiveSum(_6332);
+    uint2 tile_wave_range = uint2(WaveActiveMin(_6315), WaveActiveMax(_6315));
+    float2 tile_wave_sums = float2(WaveActiveSum(_6294), WaveActiveSum(_6332));
+    if (WaveIsFirstLane())
+    {
+        tile_code_range[tile_wave] = tile_wave_range;
+        tile_sums[tile_wave] = tile_wave_sums;
+    }
     uint _6343 = table_lists.Load<uint>((min((((_102 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0);
     uint _6344 = min(_6343, 999999u);
     uint _6353 = view_shifts.Load<uint>((min((min(_6343, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
@@ -1805,12 +1819,14 @@ void comp_main()
     uint _6360 = min((((_102 + 160u) >> 5u) << 2u), 2147483584u);
     GroupMemoryBarrierWithGroupSync();
     uint _6363 = _65[0u];
+    float _6329 = tile_sums[0u].x + tile_sums[1u].x;
+    float _6334 = tile_sums[0u].y + tile_sums[1u].y;
     uint _6365 = _6355 + _6353;
     uint _6373 = heap_ByteAddressBuffer(_6344).Load<uint>((min(((_6365 < _6353) ? _6355 : _6365), 2147483584u) >> 2u) * 4 + 0);
     uint _6374 = _6355 + 4u;
     uint _6375 = _6374 + _6353;
     uint _6383 = heap_ByteAddressBuffer(_6344).Load<uint>((min(((_6375 < _6353) ? _6374 : _6375), 2147483584u) >> 2u) * 4 + 0);
-    bool _6384 = (((countbits(_6305 ? 0u : _6321) + countbits(_6305 ? _6321 : 0u)) != 0u) ? 0u : 1u) == 0u;
+    bool _6384 = min(tile_code_range[0u].x, tile_code_range[1u].x) != max(tile_code_range[0u].y, tile_code_range[1u].y);
     uint _6388 = min((((_102 + 192u) >> 5u) << 2u), 2147483584u);
     bool _6389 = 4294967295u == _6268;
     bool _6390 = 255u < (_190 ? _6363 : _6333);
@@ -1821,7 +1837,7 @@ void comp_main()
     if (_190 ? _6401 : true)
     {
         uint _6520 = _190 ? asuint(heap_RWBuffer_float4(min(table_lists.Load<uint>((_6360 >> 2u) * 4 + 0), 999999u))[min((_190 ? 3u : _6268), 134217727u)].xxxx.x) : _6080;
-        float _6526 = 1.0f / asfloat(_190 ? asuint(float((countbits(_6306) + countbits(_6307)) & 255u)) : _6268);
+        float _6526 = 1.0f / asfloat(_190 ? asuint(float(64u)) : _6268);
         float _6529 = asfloat(_190 ? asuint(_6526) : _6268);
         float _6530 = _6334 * _6529;
         bool _6532 = _6529 == 0.0f;
@@ -2123,7 +2139,7 @@ void comp_main()
             _7154 = _7551;
             _7155 = _7552;
         }
-        uint _7156 = WaveReadLaneFirst(_6087);
+        uint _7156 = _6088;
         uint _7157 = 4294967040u + _65[0u];
         uint _7162 = table_lists.Load<uint>((_144 >> 2u) * 4 + 0);
         uint _7163 = min(_7162, 999999u);

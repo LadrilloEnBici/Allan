@@ -22,11 +22,21 @@ pub fn run(
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let prepared = larp_loader::prepare(&original)?;
+    let mut prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
     match larp_game::identify(&hash) {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
+    }
+    if hash.as_str() == crate::gi_ultra::BUILD {
+        let start = prepared.info.rva_to_file_offset(crate::gi_ultra::TABLE);
+        let end = prepared.info.rva_to_file_offset(crate::gi_ultra::TABLE + crate::gi_ultra::SIZE as u32 - 1);
+        let table = start.zip(end).and_then(|(lo, hi)| prepared.bytes.get_mut(lo as usize..=hi as usize));
+        if table.is_some_and(crate::gi_ultra::repair) {
+            println!("reflections    GI Ultra preset repaired (Medium finite ranges applied)");
+        } else {
+            tracing::warn!("reflections: GI preset table did not match expected 1.0.2.1 layout, left untouched");
+        }
     }
 
     let images = cfg.cache_subdir("images")?;

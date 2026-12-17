@@ -283,6 +283,55 @@ fn stage_kept(
     Ok(())
 }
 
+/// Retries a save commit up to 8 × 290 ms when Windows reports another program (antivirus,
+/// indexer, backup tool) holds the file (errors 5, 32, 33; Clancy d7085e9 / ReVIctory 330fd13).
+const SAVE_RETRIES: u32 = 8;
+const SAVE_RETRY_MS: u64 = 290;
+
+fn held_by_another(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn retried<T>(
+    mut op: impl FnMut() -> std::io::Result<T>,
+    mut wait: impl FnMut(std::time::Duration),
+    mut said: impl FnMut(&std::io::Error, u32),
+) -> std::io::Result<T> {
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Err(e) if attempt < SAVE_RETRIES && held_by_another(&e) => {
+                attempt += 1;
+                said(&e, attempt);
+                wait(std::time::Duration::from_millis(SAVE_RETRY_MS));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn commit_retried(
+    dir: &Path,
+    number: u64,
+    name: &str,
+    display: &str,
+    blobs: &[(&str, Source<'_>)],
+) -> std::io::Result<()> {
+    retried(
+        || commit(dir, number, name, display, blobs),
+        std::thread::sleep,
+        |e, attempt| {
+            tracing::warn!(
+                dir = %dir.display(),
+                error = %e,
+                attempt,
+                retries = SAVE_RETRIES,
+                "game save: file held by another program; retrying"
+            );
+        },
+    )
+}
+
 /// Writes version `number` of the container in `dir` and commits it.
 fn commit(
     dir: &Path,
@@ -366,7 +415,7 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
             .iter()
             .map(|(n, d)| (n.as_str(), Source::Data(d)))
             .collect();
-        commit(&dir, 1, name, &display, &sources).ok()?;
+        commit_retried(&dir, 1, name, &display, &sources).ok()?;
     }
     std::fs::remove_dir_all(old).ok()?;
     tracing::debug!(container = name, "game save: moved to the versioned layout");
@@ -522,7 +571,7 @@ impl Update {
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
         let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
-        if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
+        if let Err(e) = commit_retried(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
         }
         // The old version is garbage now; a crash here leaves it for later.

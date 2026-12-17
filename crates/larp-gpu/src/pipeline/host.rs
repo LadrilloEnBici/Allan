@@ -801,6 +801,9 @@ impl HostPipeline {
         fallback: bool,
         allow_fixed: bool,
     ) -> Option<HostPipeline> {
+        if crate::host::lost() {
+            return None;
+        }
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
@@ -1102,6 +1105,7 @@ impl HostPipeline {
         let flags = root_flags(compute.is_some(), mesh.is_some(), has_pixel, has_inputs, host.mesh_shaders());
         let (root, root_blob) = match root_signature(&host.device, &params, &samplers, flags) {
             Ok(root) => root,
+            Err(e) if crate::host::creation_lost(&e, "a root signature's creation") => return None,
             Err(e) if bound.iter().any(|s| s.fixed_list.is_some()) => {
                 tracing::warn!(error = %e, ?shaders, "fixed list signature refused, retrying bounded table");
                 return Self::build(shaders, g, quad, fallback, false);
@@ -1161,6 +1165,7 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
+                Err(e) if crate::host::creation_lost(&e, "a compute pipeline's creation") => return None,
                 Err(e) if bound[0].fixed_list.is_some() => {
                     tracing::warn!(error = %e, ?shaders, "fixed list pipeline refused, retrying bounded table");
                     return Self::build(shaders, g, quad, fallback, false);
@@ -1252,6 +1257,7 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
+                Err(e) if crate::host::creation_lost(&e, "a mesh pipeline's creation") => return None,
                 Err(e) if can_fallback => {
                     tracing::warn!(
                         error = %e,
@@ -1399,6 +1405,7 @@ impl HostPipeline {
         }
         let pso = match made {
             Ok(pso) => pso,
+            Err(e) if crate::host::creation_lost(&e, "a graphics pipeline's creation") => return None,
             Err(e) if can_fallback => {
                 tracing::warn!(
                     error = %e,

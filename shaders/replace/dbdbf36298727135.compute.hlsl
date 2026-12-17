@@ -8262,6 +8262,7 @@ void comp_main()
                 float _33353 = min(_33352, 0.0f);
                 uint _33362 = uint(((_33351 & 2147483647u) > 2139095040u) ? min(_33353, 64.0f) : max(_33353, min(max(_33352, 0.0f), 64.0f)));
                 heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_106 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_360, _361)] = asfloat(_33362).xxxx;
+                uint _33649 = _33228;
                 if (0u == ((_104 << 2u) + _101))
                 {
                     uint _33379 = min((((_106 + 384u) >> 5u) << 2u), 2147483584u);
@@ -8408,8 +8409,7 @@ void comp_main()
                     }
                     bool _33646 = 4294967295u != _33607;
                     uint _33647 = 256u + _33607;
-                    uint _33649 = _33646 ? _33647 : _33228;
-                    _77[512u] = _33649;
+                    _33649 = _33646 ? _33647 : _33228;
                     heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_106 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_360, _361)] = asfloat(_33649).xxxx;
                     heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_106 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_360, _361)] = asfloat(_33646 ? _33647 : _33231).xxxx;
                     heap_RWTexture2D_float4(min(table_lists.Load<uint>((min((((_106 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0), 999999u))[uint2(_360, _361)] = asfloat(_330).xxxx;
@@ -8420,8 +8420,10 @@ void comp_main()
                 uint _33675 = min((((_106 + 608u) >> 5u) << 2u), 2147483584u);
                 float _33676 = 0.5f + float(_33231);
                 uint _33678 = uint(_33676);
-                uint _33683 = 4294967040u + _77[512u];
-                bool _33689 = (255u < _77[512u]) ? (!(_963 > _33683)) : true;
+                // Read the allocating lane's tile entry across the wave (lane 0) instead of unbarriered LDS (Clancy 1537706 / funk-larp e22008b).
+                uint tile_entry = WaveReadLaneAt(_33649, 0u);
+                uint _33683 = 4294967040u + tile_entry;
+                bool _33689 = (255u < tile_entry) ? (!(_963 > _33683)) : true;
                 if (!_33689)
                 {
                     uint _33694 = table_lists.Load<uint>((_117 >> 2u) * 4 + 0);

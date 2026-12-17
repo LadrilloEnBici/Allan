@@ -200,6 +200,137 @@ fn refresh_look(l: &mut Look) {
                 );
             }
         }
+        check_wddm_spill_guard(f);
+    }
+}
+
+/// WDDM spill guard (after larp-more-better v0.6.x): watches 7–17 GiB GPUs for sustained
+/// over-budget VRAM usage (`used > system`) and triggers a cooldown-gated non-required cache trim.
+const SPILL_GUARD_MIN_DEDICATED: u64 = 7 << 30;
+const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
+const SPILL_SUSTAINED_LOOKS: u32 = 12;
+const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
+
+#[inline]
+const fn spill_guard_eligible(dedicated: u64) -> bool {
+    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WddmSpillAction {
+    warn: bool,
+    trim: bool,
+    sustained: u32,
+}
+
+#[derive(Default)]
+struct WddmSpillGuard {
+    over_streak: u32,
+    cooldown: u32,
+    warned: bool,
+}
+
+impl WddmSpillGuard {
+    const fn new() -> Self {
+        Self { over_streak: 0, cooldown: 0, warned: false }
+    }
+
+    fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
+        if !spill_guard_eligible(dedicated) {
+            self.over_streak = 0;
+            return WddmSpillAction::default();
+        }
+        if figures.system > 0 && figures.used > figures.system {
+            self.over_streak = self.over_streak.saturating_add(1);
+            if self.over_streak >= SPILL_SUSTAINED_LOOKS {
+                let warn = !self.warned;
+                self.warned = true;
+                let trim = self.cooldown == 0;
+                if trim {
+                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                } else {
+                    self.cooldown -= 1;
+                }
+                return WddmSpillAction { warn, trim, sustained: self.over_streak };
+            }
+        } else {
+            self.over_streak = 0;
+            self.cooldown = self.cooldown.saturating_sub(1);
+        }
+        WddmSpillAction { warn: false, trim: false, sustained: self.over_streak }
+    }
+}
+
+static WDDM_SPILL_GUARD: Mutex<WddmSpillGuard> = Mutex::new(WddmSpillGuard::new());
+static SPILL_TRIM_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SPILL_TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn check_wddm_spill_guard(figures: Figures) {
+    let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+    if !spill_guard_eligible(dedicated) {
+        return;
+    }
+    let action = WDDM_SPILL_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .observe(dedicated, figures);
+    if action.warn {
+        tracing::warn!(
+            used_mb = figures.used >> 20,
+            budget_mb = figures.system >> 20,
+            dedicated_mb = dedicated >> 20,
+            sustained_looks = action.sustained,
+            "WDDM VRAM budget exceeded; trimming non-required caches"
+        );
+    }
+    if action.trim {
+        SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Runs a requested WDDM spill cache trim outside the `MIPS` lock (`crate::mips::submission`).
+pub(crate) fn trim_spill() {
+    if !SPILL_TRIM_ASKED.load(Relaxed)
+        || !SPILL_TRIM_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
+    trim_spill_caches();
+}
+
+fn trim_spill_caches() {
+    // Only trim non-required caches; never evict live or required title resources.
+    crate::mips::trim_kept_for_spill();
+    crate::heaps::trim_idle_card_spare();
+    crate::heaps::second();
+}
+
+struct SpillTrimRunning;
+
+impl Drop for SpillTrimRunning {
+    fn drop(&mut self) {
+        SPILL_TRIM_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Immediately trims non-required VRAM/upload caches on a helper thread when a GPU submission
+/// stalls >= 5 s (breaks WDDM paging storms without blocking the waiting thread).
+pub(crate) fn trim_spill_now() {
+    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let running = SpillTrimRunning;
+    let spawned = std::thread::Builder::new().name("larp-spill-trim".into()).spawn(move || {
+        let _running = running;
+        let started = Instant::now();
+        trim_spill_caches();
+        tracing::info!(
+            "card memory: stalled-submission WDDM spill trim took {} ms",
+            started.elapsed().as_millis()
+        );
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "card memory: no thread for stalled-submission spill trim");
     }
 }
 

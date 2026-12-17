@@ -1661,6 +1661,62 @@ fn vkd3d_reports_faults() -> Option<String> {
 
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
+/// Set once any D3D12 creation finds the host device removed (Clancy 0a004a2 / #1035):
+/// stops subsequent buffer/heap/texture/pipeline creations immediately instead of spinning
+/// until the driver crashes.
+static LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn lost() -> bool {
+    LOST.load(Ordering::Acquire)
+}
+
+fn is_device_lost_code(code: windows::core::HRESULT) -> bool {
+    matches!(
+        code,
+        DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_DEVICE_HUNG
+            | DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+fn loss_of(e: &windows::core::Error, removed: impl FnOnce() -> windows::core::Result<()>) -> bool {
+    if is_device_lost_code(e.code()) {
+        return true;
+    }
+    matches!(removed(), Err(r) if is_device_lost_code(r.code()))
+}
+
+/// Checks whether a failed D3D12 creation means the GPU device was removed (`#1035`).
+/// The first thread to discover device loss spawns a dedicated reporter thread (falling back
+/// inline if spawning fails) so the caller releases its own locks cleanly before shutdown.
+pub(crate) fn creation_lost(e: &windows::core::Error, what: &str) -> bool {
+    if lost() {
+        return true;
+    }
+    // SAFETY: plain query on an already-initialized live D3D12 device.
+    let removed = || {
+        HOST.get()
+            .and_then(Option::as_ref)
+            .map_or(Ok(()), |host| unsafe { host.device.GetDeviceRemovedReason() })
+    };
+    if !loss_of(e, removed) {
+        return false;
+    }
+    if !LOST.swap(true, Ordering::AcqRel) {
+        let text = format!("host GPU failure: {what} on a removed device: {e}");
+        let inline = text.clone();
+        if std::thread::Builder::new()
+            .name("allan-device-lost".into())
+            .spawn(move || fail(format_args!("{text}")))
+            .is_err()
+        {
+            fail(format_args!("{inline}"));
+        }
+    }
+    true
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -7171,6 +7227,7 @@ impl Host {
                             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                             ..Default::default()
                         }]);
+                        crate::barriers::copy_wait_on(list);
                         for (chunk, at, shadow, from, len) in fills {
                             list.CopyBufferRegion(&chunk, at, &shadow.buffer, from, len);
                             if chunks.insert(chunk.as_raw() as usize) {
@@ -7270,6 +7327,7 @@ impl Host {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                     ..Default::default()
                 }]);
+                crate::barriers::copy_wait_on(&list);
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
                     list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
@@ -11094,6 +11152,7 @@ impl Host {
                         let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
                         let _noted = crate::stall::doing(crate::stall::Doing::CardWait, this_submission);
                         let on_slow = || {
+                            crate::cardmem::trim_spill_now();
                             #[cfg(feature = "diagnostics")]
                             {
                                 let held = if timing() { &runs[i..=i] } else { &runs[..] };
@@ -11123,6 +11182,7 @@ impl Host {
                             match WaitSlice::from_win32(WaitForSingleObject(self.event, 5000)) {
                                 WaitSlice::Signaled => {}
                                 WaitSlice::TimedOut => {
+                                    crate::cardmem::trim_spill_now();
                                     tracing::warn!(submission = this_submission, "host submission: not finished after 5 s");
                                     wait_long(self.event, "a host submission");
                                     tracing::warn!(ms = started.elapsed().as_millis(), submission = this_submission, "host submission: finished after all");
@@ -14341,6 +14401,9 @@ impl Host {
             note_buffer("read-back", &buffer, size);
             return Some(buffer);
         }
+        if lost() {
+            return None;
+        }
         crate::made::at("read-back buffer", size);
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_READBACK,
@@ -14376,6 +14439,7 @@ impl Host {
                 crate::hostmem::committed(pool, &heap, b);
                 note_buffer("read-back", b, size);
             }),
+            Err(e) if creation_lost(&e, "a read-back buffer's creation") => None,
             Err(e) => {
                 tracing::warn!(error = %e, size, "host buffers: no read-back buffer");
                 None
@@ -14387,6 +14451,9 @@ impl Host {
     /// (`crate::hostmem`).
     #[track_caller]
     pub(crate) fn upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if lost() {
+            return None;
+        }
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         // A piece of a heap of ours (`crate::heaps`): the CPU fills what it
@@ -14405,6 +14472,9 @@ impl Host {
                 note_buffer("upload", &buffer, size);
                 return Some((buffer, data.cast()));
             }
+        }
+        if lost() {
+            return None;
         }
         crate::made::at("upload buffer", size);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -14450,6 +14520,7 @@ impl Host {
                 })?,
                 data.cast(),
             )),
+            Err(e) if creation_lost(&e, "an upload buffer's creation") => None,
             Err(e) => {
                 tracing::warn!(error = %e, size, "host buffers: no upload buffer");
                 None

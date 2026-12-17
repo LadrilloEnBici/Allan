@@ -2117,6 +2117,30 @@ pub(crate) fn submission() {
         return;
     }
     with_mips(|m| m.store.trim());
+    crate::cardmem::trim_spill();
+}
+
+/// Drops unreferenced kept mip textures during a WDDM VRAM spill or stalled submission
+/// (always called outside the `MIPS` lock).
+pub(crate) fn trim_kept_for_spill() {
+    let frame = crate::frame::current();
+    let (dropped, bytes) = with_mips(|m| {
+        m.store.trim();
+        let mut count = 0u64;
+        let mut total = 0u64;
+        while let Some(b) = m.store.drop_oldest(frame) {
+            count += 1;
+            total += b;
+        }
+        (count, total)
+    });
+    if dropped > 0 {
+        tracing::info!(
+            dropped,
+            mib = (bytes as f64) / ((1 << 20) as f64),
+            "card memory: WDDM spill trim dropped kept mip textures"
+        );
+    }
 }
 
 /// Under active VRAM pressure relief (`LARP_VRAM_PRESSURE_RELIEF=1`), drop all

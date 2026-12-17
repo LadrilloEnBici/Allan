@@ -1171,6 +1171,22 @@ pub(crate) fn describe(count: u32, groups: *const u8, read: &Read, recorded: &st
     text
 }
 
+/// Wait before a copy on the card (Clancy cdace97 / VODKA 17b0a51 / mandy d16e4e2):
+/// explicitly names `ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST` -> `ACCESS_COPY_SOURCE | ACCESS_COPY_DEST`
+/// because NVIDIA drivers treat `ACCESS_COMMON` paired with `SYNC_COPY` as no-access and can
+/// reorder copies ahead of preceding shader atomic writes.
+const COPY_WAIT: Global = Global {
+    sync: [SYNC_ALL, SYNC_COPY],
+    access: [ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST, ACCESS_COPY_SOURCE | ACCESS_COPY_DEST],
+};
+
+/// Records [`COPY_WAIT`] on a raw command list ahead of copies reading shader-written data.
+pub(crate) fn copy_wait_on(list: &ID3D12GraphicsCommandList) {
+    if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
+        record(&list7, &[COPY_WAIT], &[]);
+    }
+}
+
 /// A wait of the layer's own: what follows it, and why.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wait {
@@ -1205,7 +1221,7 @@ impl Wait {
     /// it), so such a wait names what follows by its sync.
     fn global(self) -> Global {
         match self {
-            Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::CopyBefore => COPY_WAIT,
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
             Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] },
             Wait::NeuralDenoiserSkip => Global {
@@ -1213,7 +1229,7 @@ impl Wait {
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS],
             },
             #[cfg(feature = "diagnostics")]
-            Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
+            Wait::Dump => COPY_WAIT,
         }
     }
 
