@@ -26,6 +26,8 @@ Use the launcher’s built-in updater to keep your settings, saves, caches and r
 
 **Native RT / GI (Selective)** (Allan + LMB v0.6.3) is enabled by default in Advanced Graphics. It prefers native ray queries for seven supported programs when their translated structure bindings match, retaining compatible fallback shaders and the other custom replacements. Turn it off and restart for A/B testing (`LARP_NATIVE_RT_GI=0` for direct engine launches). The two obsolete radix-sort overrides stay retired in both modes. Do not delete the entire `shader-replace` folder: Allan uses it for other features. Performance gains need GPU validation.
 
+**Experimental VRAM / streaming (v63)** — GPU copy slabs also pack small uploaded buffers; size/producer bins activate on tight memory budgets. Idle heaps are reclaimed under pressure. DirectStorage avoids redundant initialization of intermediate decompression buffers. Optional `LARP_COPY_SLAB_REUSE=1` enables range recycling for manual testing; leave it unset for normal use. Set `LARP_SHADOW_SLABS=0` to disable the new uploaded-buffer slab path. Experimental archives are manual installs, not launcher updates.
+
 ## Features
 
 ### Unique to Allan

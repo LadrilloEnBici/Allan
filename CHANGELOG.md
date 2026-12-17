@@ -1,5 +1,13 @@
 # Changelog
 
+## 63.0.0-experimental.1 - EXPERIMENTAL / VRAM and streaming improvements
+
+- **VODKA 0.7.7 + Allan** - Pack small GPU-owned and uploaded buffer copies into shared heaps, with size/producer bins on tight VRAM budgets and idle slab reclamation.
+- **VODKA 0.7.7 + Allan** - Optional reusable copy-slab ranges (`LARP_COPY_SLAB_REUSE=1`), retired after GPU completion and cleared before reuse. Off by default pending game/driver validation.
+- **Unique to Allan** - Faster reclamation of completely empty VRAM heaps on any over-budget GPU while preserving the last spare during allocation failure recovery.
+- **VODKA + Allan** - DirectStorage libdeflate writes intermediate decompression output straight into its allocated capacity, avoiding redundant zero-fill and handling allocation failures.
+- **Unique to Allan** - Manual-only experimental build; install separately. Stable updater remains unaffected. Performance and visual results need in-game validation.
+
 ## 62.0.0-experimental.1 - EXPERIMENTAL / VODKA 0.7.7 backport
 
 - **VODKA 0.7.7** - SIMD XMA decoding and DSP convolution, silence handling, and PCM quantization improvements.
