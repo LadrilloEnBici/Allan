@@ -136,7 +136,10 @@ if (-not $version -or @($versions.Values | Select-Object -Unique).Count -ne 1) {
 
 $revMatch = [regex]::Match($version, '-allan\.(\d+)$')
 $majorMatch = [regex]::Match($version, '^(\d+)\.0\.0$')
-$launcherName = if ($revMatch.Success) {
+$experimental = $version -match '-experimental(?:\.|$)'
+$launcherName = if ($experimental) {
+    "Allan Launcher v$($version.Split('.')[0]) EXPERIMENTAL.exe"
+} elseif ($revMatch.Success) {
     "Allan Launcher v$($revMatch.Groups[1].Value).exe"
 } elseif ($majorMatch.Success) {
     "Allan Launcher v$($majorMatch.Groups[1].Value).exe"
@@ -256,9 +259,11 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
-$package = 'allan_win64'
+$package = if ($experimental) { 'allan_experimental_win64' } else { 'allan_win64' }
 $zipName = "$package.zip"
-$dist = Join-Path $repo 'dist'
+$dist = if ($experimental) { Join-Path $repo 'dist\experimental' } else { Join-Path $repo 'dist' }
+$sumsName = if ($experimental) { 'SHA256SUMS.experimental.txt' } else { 'SHA256SUMS.txt' }
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
@@ -352,7 +357,7 @@ try {
     }
 
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-    $sums = Join-Path $stage 'SHA256SUMS.txt'
+    $sums = Join-Path $stage $sumsName
     Set-Content -LiteralPath $sums -Value "$hash  $zipName" -Encoding ascii
 
     if (Test-Path -LiteralPath $release) { [IO.Directory]::Move($release, $backup) }
@@ -363,7 +368,7 @@ try {
         throw
     }
     Move-Item -LiteralPath $zip -Destination (Join-Path $dist $zipName) -Force
-    Move-Item -LiteralPath $sums -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
+    Move-Item -LiteralPath $sums -Destination (Join-Path $dist $sumsName) -Force
 } finally {
     $preserveBackup = (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $release)
     if ($preserveBackup) {
@@ -376,5 +381,9 @@ try {
     }
 }
 
-Write-Host "Wrote $(Join-Path $dist $zipName) and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
-Write-Host "Release body flags: <!-- allan-launcher-update: true --> <!-- allan-build: $buildId -->"
+Write-Host "Wrote $(Join-Path $dist $zipName) and $sumsName : v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+if ($experimental) {
+    Write-Host 'Experimental prerelease only: <!-- allan-launcher-update: false -->'
+} else {
+    Write-Host "Release body flags: <!-- allan-launcher-update: true --> <!-- allan-build: $buildId -->"
+}
